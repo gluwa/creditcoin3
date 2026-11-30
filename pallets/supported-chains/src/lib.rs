@@ -18,25 +18,6 @@ pub mod chains_count;
 pub mod migrations;
 pub mod weights;
 
-/// The write-ability chain key an attestor derives for a chain with no config: the chain key as a
-/// big-endian `u64` in the low 8 bytes (`chain_key_to_bytes32` in `common/write-ability`).
-pub(crate) fn default_write_ability_chain_key(
-    chain_key: attestor_primitives::ChainKey,
-) -> [u8; 32] {
-    let mut key = [0u8; 32];
-    key[24..].copy_from_slice(&chain_key.to_be_bytes());
-    key
-}
-
-/// Whether `key` is in the default-key range (24 leading zero bytes) without being `chain_key`'s
-/// own default. A chain without a config runs on its default, so that key is another chain's.
-pub(crate) fn is_reserved_for_another_chain(
-    key: &[u8; 32],
-    chain_key: attestor_primitives::ChainKey,
-) -> bool {
-    key[..24].iter().all(|byte| *byte == 0) && *key != default_write_ability_chain_key(chain_key)
-}
-
 #[frame_support::pallet]
 pub mod pallet {
     use super::*;
@@ -59,7 +40,7 @@ pub mod pallet {
     };
 
     /// The in-code storage version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]
@@ -178,18 +159,6 @@ pub mod pallet {
         QueryKind = OptionQuery,
     >;
 
-    /// The chain each `write_ability_chain_key` is bound to. Attestor EVM keys are shared across
-    /// chains, so two chains on one key would accept each other's message-attestation quorums.
-    /// A binding is permanent: it outlives a re-key or `remove_chain`, so a key a chain once used
-    /// is never handed to another chain, whatever the old quorums signed under it could do there.
-    #[pallet::storage]
-    pub type WriteAbilityChainKeyOwners<T> = StorageMap<
-        Hasher = Blake2_128Concat,
-        Key = [u8; 32],
-        Value = ChainKey,
-        QueryKind = OptionQuery,
-    >;
-
     /// Per-chain USC write-ability core (protocol) fee, charged by the Outbox on every
     /// `publishMessage`. Read live by the EVM through the chain-info precompile
     /// (`get_core_fee(uint32)`), so a governance change takes effect on the next publish with no
@@ -207,9 +176,9 @@ pub mod pallet {
     #[derive(frame_support::DefaultNoBound)]
     pub struct GenesisConfig<T> {
         pub supported_chains: Vec<(ChainId, Vec<u8>, ChainEncodingVersion, String)>,
-        /// Optional per-chain write-ability seeds: `(chain_key, write_ability_chain_key, enabled)`.
+        /// Optional per-chain write-ability seeds: `(chain_key, message_attestation_enabled)`.
         /// Chain keys are assigned in `supported_chains` order starting at `GENESIS_CHAIN_KEY`.
-        pub write_ability_configs: Vec<(ChainKey, [u8; 32], bool)>,
+        pub write_ability_configs: Vec<(ChainKey, bool)>,
         /// Optional per-chain Outbox Factory address seeds: `(chain_key, address)`.
         /// Chain keys are assigned in `supported_chains` order starting at `GENESIS_CHAIN_KEY`.
         pub outbox_factories: Vec<(ChainKey, H160)>,
@@ -249,34 +218,14 @@ pub mod pallet {
             }
             ChainKeyValue::<T>::put(chain_key);
 
-            for (chain_key, write_ability_chain_key, message_attestation_enabled) in
-                &self.write_ability_configs
-            {
-                // Mirror the `set_write_ability_config` guard: a zero key would break messageHash
-                // binding and Outbox resolution, so a chainspec must not seed one either.
-                assert!(
-                    *write_ability_chain_key != [0u8; 32],
-                    "Genesis write_ability_configs has a zero write_ability_chain_key for chain_key {chain_key:?}"
-                );
-                // Same for the rest of the rules: the reserved default range, one entry per chain,
-                // and no key shared between chains.
-                assert!(
-                    !is_reserved_for_another_chain(write_ability_chain_key, *chain_key),
-                    "Genesis write_ability_configs gives chain_key {chain_key:?} the default key of another chain"
-                );
+            for (chain_key, message_attestation_enabled) in &self.write_ability_configs {
                 assert!(
                     !WriteAbilityConfigs::<T>::contains_key(chain_key),
                     "Genesis write_ability_configs has more than one entry for chain_key {chain_key:?}"
                 );
-                assert!(
-                    !WriteAbilityChainKeyOwners::<T>::contains_key(write_ability_chain_key),
-                    "Genesis write_ability_configs repeats a write_ability_chain_key (chain_key {chain_key:?})"
-                );
-                WriteAbilityChainKeyOwners::<T>::insert(write_ability_chain_key, chain_key);
                 WriteAbilityConfigs::<T>::insert(
                     chain_key,
                     WriteAbilityConfig {
-                        write_ability_chain_key: *write_ability_chain_key,
                         message_attestation_enabled: *message_attestation_enabled,
                     },
                 );
@@ -347,7 +296,6 @@ pub mod pallet {
         /// The USC write-ability config for a supported chain has been set.
         WriteAbilityConfigSet {
             chain_key: ChainKey,
-            write_ability_chain_key: [u8; 32],
             message_attestation_enabled: bool,
         },
 
@@ -406,8 +354,8 @@ pub mod pallet {
         /// rejected to fail loudly instead of silently disabling write-ability for the chain.
         ZeroOutboxFactoryAddress,
 
-        /// The write-ability chain key is all zero bytes. It is bound into every `messageHash`, so a
-        /// zero key would break cross-chain attestation; rejected to fail loudly at configuration time.
+        /// Unused: the write-ability chain key is no longer configurable. Kept so the errors
+        /// declared after it keep their `DispatchError::Module` index.
         ZeroWriteAbilityChainKey,
 
         /// The Outbox discovery-registry address is the zero address. A zero registry cannot be
@@ -427,20 +375,6 @@ pub mod pallet {
         /// [`Config::MaxSupportedChains`] chains are already registered. Remove one before
         /// registering another.
         TooManyChains,
-
-        /// Another chain is, or once was, bound to this write-ability chain key. Keys are unique
-        /// across chains, since attestor EVM keys are shared across chains, and a binding outlives
-        /// a re-key or `remove_chain`.
-        WriteAbilityChainKeyInUse,
-
-        /// The chain's write-ability chain key cannot change while message attestation is enabled
-        /// for it. Disable attestation first (re-submit the current key with `false`), then change
-        /// the key.
-        WriteAbilityChainKeyLocked,
-
-        /// The key is another chain's default key (24 leading zero bytes). A chain without a
-        /// config runs on `bytes32(chain_key)`, so only that chain may be given such a key.
-        WriteAbilityChainKeyReserved,
     }
 
     #[pallet::call]
@@ -553,7 +487,6 @@ pub mod pallet {
 
             OutboxDiscoveries::<T>::remove(chain_key);
 
-            // The key stays bound to this chain (`WriteAbilityChainKeyOwners` is permanent).
             WriteAbilityConfigs::<T>::remove(chain_key);
 
             CoreFees::<T>::remove(chain_key);
@@ -642,14 +575,14 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Sets the USC write-ability config for a supported chain. Only accounts in the Operators
-        /// membership (or root) can call this extrinsic.
+        /// Sets the USC write-ability config for a supported chain: whether attestors produce
+        /// message-attestation votes for it. Only accounts in the Operators membership (or root)
+        /// can call this extrinsic.
         #[pallet::call_index(3)]
         #[pallet::weight(T::WeightInfo::set_write_ability_config())]
         pub fn set_write_ability_config(
             origin: OriginFor<T>,
             chain_key: ChainKey,
-            write_ability_chain_key: [u8; 32],
             message_attestation_enabled: bool,
         ) -> DispatchResult {
             T::OperatorsOrigin::ensure_origin(origin)?;
@@ -658,41 +591,16 @@ pub mod pallet {
                 SupportedChains::<T>::contains_key(chain_key),
                 Error::<T>::ChainNotSupported
             );
-            ensure!(
-                write_ability_chain_key != [0u8; 32],
-                Error::<T>::ZeroWriteAbilityChainKey
-            );
-
-            ensure!(
-                !is_reserved_for_another_chain(&write_ability_chain_key, chain_key),
-                Error::<T>::WriteAbilityChainKeyReserved
-            );
-            if let Some(existing) = WriteAbilityConfigs::<T>::get(chain_key) {
-                ensure!(
-                    existing.write_ability_chain_key == write_ability_chain_key
-                        || !existing.message_attestation_enabled,
-                    Error::<T>::WriteAbilityChainKeyLocked
-                );
-            }
-            // A key stays bound to the first chain that used it: only that chain may take it again.
-            ensure!(
-                WriteAbilityChainKeyOwners::<T>::get(write_ability_chain_key)
-                    .is_none_or(|owner| owner == chain_key),
-                Error::<T>::WriteAbilityChainKeyInUse
-            );
-            WriteAbilityChainKeyOwners::<T>::insert(write_ability_chain_key, chain_key);
 
             WriteAbilityConfigs::<T>::insert(
                 chain_key,
                 WriteAbilityConfig {
-                    write_ability_chain_key,
                     message_attestation_enabled,
                 },
             );
 
             Self::deposit_event(Event::WriteAbilityConfigSet {
                 chain_key,
-                write_ability_chain_key,
                 message_attestation_enabled,
             });
 
