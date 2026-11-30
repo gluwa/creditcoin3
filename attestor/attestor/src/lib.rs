@@ -366,6 +366,9 @@ impl Attestor {
             .with_attestation_interval(interval_attestation)
             .build();
         let metrics = metrics::Metrics::new(metrics_cfg);
+        // Seed the balance so /metrics never exposes the gauge's default 0 before the balance
+        // task starts.
+        tasks::balance::refresh(&cc3, &account_id, &metrics).await;
         // Un-degrade /metrics: the early-spawned api task serves 503 until this lands.
         let _ = api_metrics.set(metrics.clone());
 
@@ -565,6 +568,11 @@ impl Attestor {
                     .await
                     .map(|_| "runtime_updater")
             });
+        }
+
+        {
+            let shared = shared.clone();
+            set.spawn(async move { tasks::balance::run(shared).await.map(|_| "balance") });
         }
 
         tracing::info!("✅ all services online");

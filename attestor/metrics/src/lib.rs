@@ -232,6 +232,26 @@ struct Store {
         labels::LabelFailedState,
         prometheus_client::metrics::counter::Counter<u64, std::sync::atomic::AtomicU64>,
     >,
+
+    /// Free native balance of the attestor account, in CTC. Every `commit_attestation` is paid
+    /// from this balance, so a steady decline means the attestor is being charged fees.
+    ///
+    /// See [`set_free_balance`] for implementation details.
+    ///
+    /// ✅ A **flat value** indicates commits are not paying fees.
+    ///
+    /// ❌ A **steadily decreasing value** indicates fees are draining the account; the attestor
+    /// stops committing once it runs out.
+    ///
+    /// [`set_free_balance`]: Self::set_free_balance
+    pub metrics_balance:
+        prometheus_client::metrics::gauge::Gauge<f64, std::sync::atomic::AtomicU64>,
+
+    /// Unix timestamp (seconds) of the last successful [`metrics_balance`] update. Lets a stale
+    /// balance be told apart from a flat one.
+    ///
+    /// [`metrics_balance`]: Self::metrics_balance
+    pub metrics_balance_updated: prometheus_client::metrics::gauge::Gauge,
 }
 
 impl Metrics {
@@ -254,6 +274,10 @@ impl Metrics {
             prometheus_client::metrics::gauge::Gauge::<u64, std::sync::atomic::AtomicU64>::default(
             );
         let metrics_error = prometheus_client::metrics::family::Family::default();
+        let metrics_balance =
+            prometheus_client::metrics::gauge::Gauge::<f64, std::sync::atomic::AtomicU64>::default(
+            );
+        let metrics_balance_updated = prometheus_client::metrics::gauge::Gauge::default();
 
         registry.register(
             "attestor",
@@ -314,6 +338,18 @@ impl Metrics {
             metrics_error.clone(),
         );
 
+        registry.register(
+            "attestor_free_balance_ctc",
+            "Free native balance of the attestor account, in CTC",
+            metrics_balance.clone(),
+        );
+
+        registry.register(
+            "attestor_free_balance_updated_seconds",
+            "Unix timestamp of the last successful attestor balance update",
+            metrics_balance_updated.clone(),
+        );
+
         let metrics = Self(std::sync::Arc::new(Store {
             registry,
             metrics_production,
@@ -324,6 +360,8 @@ impl Metrics {
             metrics_p2p_messages,
             metrics_connected_peers,
             metrics_error,
+            metrics_balance,
+            metrics_balance_updated,
         }));
 
         let attestation_latest_cc3 = config
@@ -597,6 +635,15 @@ impl Metrics {
 }
 
 impl Metrics {
+    /// Record the attestor account's free balance, given in the chain's smallest unit (1 CTC =
+    /// 10^18), and stamp the update time.
+    pub fn set_free_balance(&self, free: u128, updated_unix_secs: i64) {
+        self.0.metrics_balance.set(free as f64 / 1e18);
+        self.0.metrics_balance_updated.set(updated_unix_secs);
+    }
+}
+
+impl Metrics {
     /// Finalization-delay histogram: time from first vote to on-chain finalization.
     pub fn update_attestation_delay_finalization(&self, delay: std::time::Duration) {
         self.0
@@ -704,5 +751,41 @@ mod labels {
     #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
     pub struct LabelFailedState {
         pub failed_state: FailedState,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metrics() -> Metrics {
+        let config = ConfigBuilder::new()
+            .with_name("test".to_string())
+            .with_address(cc_client::AccountId32::from([0u8; 32]))
+            .with_peer_id(libp2p::PeerId::random())
+            .with_chain_key(1u64)
+            .with_start_height(0u64)
+            .with_start_attestation(None)
+            .with_genesis(0u64)
+            .with_attestation_latest_eth(0u64)
+            .with_attestation_interval(std::num::NonZero::new(1u64).unwrap())
+            .build();
+        Metrics::new(config)
+    }
+
+    #[test]
+    fn free_balance_is_encoded_in_ctc() {
+        let metrics = metrics();
+        metrics.set_free_balance(12_500_000_000_000_000_000, 1_700_000_000);
+
+        let encoded = metrics.encode();
+        assert!(
+            encoded.contains("attestor_free_balance_ctc 12.5\n"),
+            "{encoded}"
+        );
+        assert!(
+            encoded.contains("attestor_free_balance_updated_seconds 1700000000\n"),
+            "{encoded}"
+        );
     }
 }
