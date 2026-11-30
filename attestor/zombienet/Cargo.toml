@@ -47,4 +47,4 @@ anyhow = { workspace = true }
 
 # Other
 chrono = "0.4.42"
-rand = { version = "0.8.5" }
+rand = { version = "0.10.4" }
