@@ -838,6 +838,24 @@ impl pallet_utility::Config for Runtime {
 }
 
 parameter_types! {
+    // Reserved from the account that opens a multisig operation, refunded on execution/cancel.
+    pub const MultisigDepositBase: Balance = 10 * CENTS;
+    pub const MultisigDepositFactor: Balance = CENTS;
+    pub const MaxSignatories: u32 = 20;
+}
+
+impl pallet_multisig::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type RuntimeCall = RuntimeCall;
+    type Currency = Balances;
+    type DepositBase = MultisigDepositBase;
+    type DepositFactor = MultisigDepositFactor;
+    type MaxSignatories = MaxSignatories;
+    type WeightInfo = pallet_multisig::weights::SubstrateWeight<Runtime>;
+    type BlockNumberProvider = frame_system::Pallet<Runtime>;
+}
+
+parameter_types! {
     pub const ProxyDepositBase: Balance = CENTS;
     pub const ProxyDepositFactor: Balance = CENTS;
     pub const MaxProxies: u32 = 64;
@@ -1210,6 +1228,9 @@ construct_runtime!(
         Operators: pallet_membership::<Instance1>,
 
         MultiBlockMigrations: pallet_migrations,
+
+        // Keep new pallets at the end: indices are implicit, inserting earlier shifts them.
+        Multisig: pallet_multisig,
     }
 );
 
