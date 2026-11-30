@@ -27,7 +27,6 @@ use creditcoin3_runtime::{
     SupportedChainsConfig, WASM_BINARY,
 };
 // Writability
-use write_ability::protocol::chain_key_to_bytes32;
 
 // The URL for the telemetry server.
 // const STAGING_TELEMETRY_URL: &str = "wss://telemetry.polkadot.io/submit/";
@@ -549,12 +548,12 @@ fn devnet_genesis(
                 ),
             ],
             write_ability_configs: vec![
-                (1, *chain_key_to_bytes32(1), true),
-                (2, *chain_key_to_bytes32(2), true),
-                (3, *chain_key_to_bytes32(3), true),
-                (4, *chain_key_to_bytes32(4), true),
-                (5, *chain_key_to_bytes32(5), true),
-                (6, *chain_key_to_bytes32(6), true),
+                (1, true),
+                (2, true),
+                (3, true),
+                (4, true),
+                (5, true),
+                (6, true),
             ],
             // Left empty on purpose: factories are registered post-genesis via
             // `set_outbox_factory_addr` once deployed (the extrinsic rejects zero addresses, so

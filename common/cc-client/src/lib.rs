@@ -649,8 +649,8 @@ impl Client {
     /// exposes the trait without them. We detect this via the live metadata's presence of the
     /// `write_ability_config` runtime-API method — equivalent to `api_version >= 2`, but read from
     /// metadata (subxt does not surface the numeric API version). Callers use this to refuse to
-    /// enable message attestation against an incompatible runtime instead of silently falling back
-    /// to a locally-derived chain key that may diverge from on-chain governance.
+    /// enable message attestation against an incompatible runtime instead of silently ignoring
+    /// on-chain governance.
     #[must_use]
     pub fn supports_write_ability(&self) -> bool {
         let metadata = self.api().metadata();
@@ -1801,7 +1801,6 @@ impl From<CcSupportedChain> for SupportedChain {
 impl From<CcWriteAbilityConfig> for WriteAbilityConfig {
     fn from(config: CcWriteAbilityConfig) -> Self {
         WriteAbilityConfig {
-            write_ability_chain_key: config.write_ability_chain_key,
             message_attestation_enabled: config.message_attestation_enabled,
         }
     }

@@ -3266,7 +3266,6 @@ dependencies = [
  "supported-chains-primitives",
  "thiserror 1.0.69",
  "tokio",
- "write-ability",
 ]
 
 [[package]]

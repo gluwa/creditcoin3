@@ -10,7 +10,8 @@
 //      already holds a key — then that key is reused. The live extrinsic shape is checked against
 //      `api.tx.supportedChains.registerChain.meta.args` before submitting.
 //   b. supportedChains.setOutboxFactoryAddr(chainKey, factory)     (factory = source.factory)
-//   c. supportedChains.setWriteAbilityConfig(chainKey, bytes32(chainKey), true)
+//   c. supportedChains.setWriteAbilityConfig(chainKey, true)  (chainKey, bytes32(chainKey), true on
+//      runtimes that still take the key, asc-devnet <= 147)
 //   d. supportedChains.setCoreFee(chainKey, CORE_FEE_WEI)          (only when CORE_FEE_WEI is set)
 //   e. supportedChains.setOutboxDiscoveryAddr(chainKey, source.outboxDiscovery) when the runtime
 //      exposes it (#1292) and the deploy JSON has the address; otherwise skipped with a message.
@@ -163,17 +164,20 @@ if (curFactory.isSome && curFactory.unwrap().toString().toLowerCase() === factor
   await submit(`setOutboxFactoryAddr(${chainKey}, ${factory})`, api.tx.supportedChains.setOutboxFactoryAddr(chainKey, factory));
 }
 
-// (c) WriteAbilityConfig — bytes32 chain key with the value in the low 8 bytes (chain_key_to_bytes32).
+// (c) WriteAbilityConfig. Runtimes that still take the write-ability chain key (asc-devnet <= 147)
+// get bytes32(chainKey): the value in the low 8 bytes (chain_key_to_bytes32).
 const chainKeyBytes32 = "0x" + chainKey.toString(16).padStart(64, "0");
+const waTakesKey = api.tx.supportedChains.setWriteAbilityConfig.meta.args.length === 3;
+const waArgs = waTakesKey ? [chainKey, chainKeyBytes32, true] : [chainKey, true];
 const curWa = await api.query.supportedChains.writeAbilityConfigs(chainKey);
 const waOk = curWa.isSome &&
-  curWa.unwrap().writeAbilityChainKey.toHex().toLowerCase() === chainKeyBytes32 &&
+  (!waTakesKey || curWa.unwrap().writeAbilityChainKey.toHex().toLowerCase() === chainKeyBytes32) &&
   curWa.unwrap().messageAttestationEnabled.isTrue;
 if (waOk) {
-  console.log(`✅ writeAbilityConfigs(${chainKey}) already {${chainKeyBytes32}, enabled}`);
+  console.log(`✅ writeAbilityConfigs(${chainKey}) already enabled`);
 } else {
-  await submit(`setWriteAbilityConfig(${chainKey}, ${chainKeyBytes32}, true)`,
-    api.tx.supportedChains.setWriteAbilityConfig(chainKey, chainKeyBytes32, true));
+  await submit(`setWriteAbilityConfig(${waArgs.join(", ")})`,
+    api.tx.supportedChains.setWriteAbilityConfig(...waArgs));
 }
 
 // (d) core fee (optional).
