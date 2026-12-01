@@ -27,6 +27,7 @@ pub struct Config {
 /// - [delay]: aggregates the elapsed time throughout an attestation’s life cycle.
 /// - [p2p]: monitors p2p network health.
 /// - [errors]: counts failed state.
+/// - [balance]: tracks the attestor account's spendable balance, which pays commit fees.
 ///
 /// [hardware]: Store::metrics_hardware
 /// [production]: Store::metrics_production
@@ -34,6 +35,7 @@ pub struct Config {
 /// [delay]: Store::metrics_delay
 /// [p2p]: Store::metrics_p2p
 /// [errors]: Store::metrics_error
+/// [balance]: Store::metrics_balance_spendable
 #[derive(Debug, Clone)]
 pub struct Metrics(std::sync::Arc<Store>);
 
@@ -233,24 +235,17 @@ struct Store {
         prometheus_client::metrics::counter::Counter<u64, std::sync::atomic::AtomicU64>,
     >,
 
-    /// Free native balance of the attestor account, in CTC. Every `commit_attestation` is paid
-    /// from this balance, so a steady decline means the attestor is being charged fees.
-    ///
-    /// See [`set_free_balance`] for implementation details.
-    ///
-    /// ✅ A **flat value** indicates commits are not paying fees.
-    ///
-    /// ❌ A **steadily decreasing value** indicates fees are draining the account; the attestor
-    /// stops committing once it runs out.
-    ///
-    /// [`set_free_balance`]: Self::set_free_balance
-    pub metrics_balance:
+    /// Free balance of the attestor account, in CTC. Includes frozen funds.
+    pub metrics_balance_free:
         prometheus_client::metrics::gauge::Gauge<f64, std::sync::atomic::AtomicU64>,
 
-    /// Unix timestamp (seconds) of the last successful [`metrics_balance`] update. Lets a stale
-    /// balance be told apart from a flat one.
+    /// Spendable balance of the attestor account, in CTC. Pays `commit_attestation` fees.
     ///
-    /// [`metrics_balance`]: Self::metrics_balance
+    /// See [`cc_client::AccountBalance::spendable`].
+    pub metrics_balance_spendable:
+        prometheus_client::metrics::gauge::Gauge<f64, std::sync::atomic::AtomicU64>,
+
+    /// Unix timestamp (seconds) of the last successful balance read.
     pub metrics_balance_updated: prometheus_client::metrics::gauge::Gauge,
 }
 
@@ -274,7 +269,10 @@ impl Metrics {
             prometheus_client::metrics::gauge::Gauge::<u64, std::sync::atomic::AtomicU64>::default(
             );
         let metrics_error = prometheus_client::metrics::family::Family::default();
-        let metrics_balance =
+        let metrics_balance_free =
+            prometheus_client::metrics::gauge::Gauge::<f64, std::sync::atomic::AtomicU64>::default(
+            );
+        let metrics_balance_spendable =
             prometheus_client::metrics::gauge::Gauge::<f64, std::sync::atomic::AtomicU64>::default(
             );
         let metrics_balance_updated = prometheus_client::metrics::gauge::Gauge::default();
@@ -340,12 +338,18 @@ impl Metrics {
 
         registry.register(
             "attestor_free_balance_ctc",
-            "Free native balance of the attestor account, in CTC",
-            metrics_balance.clone(),
+            "Free balance of the attestor account, frozen funds included, in CTC",
+            metrics_balance_free.clone(),
         );
 
         registry.register(
-            "attestor_free_balance_updated_seconds",
+            "attestor_spendable_balance_ctc",
+            "Spendable balance of the attestor account (free minus frozen not covered by reserved), in CTC",
+            metrics_balance_spendable.clone(),
+        );
+
+        registry.register(
+            "attestor_balance_last_update_timestamp_seconds",
             "Unix timestamp of the last successful attestor balance update",
             metrics_balance_updated.clone(),
         );
@@ -360,7 +364,8 @@ impl Metrics {
             metrics_p2p_messages,
             metrics_connected_peers,
             metrics_error,
-            metrics_balance,
+            metrics_balance_free,
+            metrics_balance_spendable,
             metrics_balance_updated,
         }));
 
@@ -368,6 +373,16 @@ impl Metrics {
             .start_attestation
             .map(|info| info.height)
             .unwrap_or(config.genesis);
+
+        // Export the failure series at 0 so increase() sees the first failure.
+        drop(
+            metrics
+                .0
+                .metrics_error
+                .get_or_create(&labels::LabelFailedState {
+                    failed_state: labels::FailedState::BalanceFetch,
+                }),
+        );
 
         metrics.set_attestation_finalized(attestation_latest_cc3);
         metrics.set_attestation_local(attestation_latest_cc3);
@@ -632,14 +647,26 @@ impl Metrics {
             })
             .inc();
     }
+
+    /// Count a failed or timed-out attestor balance read.
+    pub fn increase_balance_fetch_failure_count(&self) {
+        self.0
+            .metrics_error
+            .get_or_create(&labels::LabelFailedState {
+                failed_state: labels::FailedState::BalanceFetch,
+            })
+            .inc();
+    }
 }
 
 impl Metrics {
-    /// Record the attestor account's free balance, given in the chain's smallest unit (1 CTC =
-    /// 10^18), and stamp the update time.
-    pub fn set_free_balance(&self, free: u128, updated_unix_secs: i64) {
-        self.0.metrics_balance.set(free as f64 / 1e18);
-        self.0.metrics_balance_updated.set(updated_unix_secs);
+    /// Record the attestor account's balances (1 CTC = 10^18) as read at `read_at_unix_secs`.
+    pub fn set_balance(&self, balance: &cc_client::AccountBalance, read_at_unix_secs: i64) {
+        self.0.metrics_balance_free.set(balance.free as f64 / 1e18);
+        self.0
+            .metrics_balance_spendable
+            .set(balance.spendable() as f64 / 1e18);
+        self.0.metrics_balance_updated.set(read_at_unix_secs);
     }
 }
 
@@ -746,6 +773,8 @@ mod labels {
         /// so it can never subscribe to a topic or deliver a vote. Alertable, unlike a
         /// `tracing` line.
         GossipsubUnsupportedPeer,
+        /// A failed or timed-out read of the attestor account balance.
+        BalanceFetch,
     }
 
     #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -773,10 +802,17 @@ mod tests {
         Metrics::new(config)
     }
 
+    const CTC: u128 = 1_000_000_000_000_000_000;
+
     #[test]
-    fn free_balance_is_encoded_in_ctc() {
+    fn balances_are_encoded_in_ctc() {
         let metrics = metrics();
-        metrics.set_free_balance(12_500_000_000_000_000_000, 1_700_000_000);
+        let balance = cc_client::AccountBalance {
+            free: 25 * CTC / 2,
+            reserved: 0,
+            frozen: 10 * CTC,
+        };
+        metrics.set_balance(&balance, 1_700_000_000);
 
         let encoded = metrics.encode();
         assert!(
@@ -784,8 +820,25 @@ mod tests {
             "{encoded}"
         );
         assert!(
-            encoded.contains("attestor_free_balance_updated_seconds 1700000000\n"),
+            encoded.contains("attestor_spendable_balance_ctc 2.5\n"),
             "{encoded}"
         );
+        assert!(
+            encoded.contains("attestor_balance_last_update_timestamp_seconds 1700000000\n"),
+            "{encoded}"
+        );
+    }
+
+    #[test]
+    fn balance_fetch_failures_start_at_zero_and_count() {
+        let metrics = metrics();
+        let failures = "failed_states_total{failed_state=\"BalanceFetch\"}";
+
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{failures} 0\n")), "{encoded}");
+
+        metrics.increase_balance_fetch_failure_count();
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{failures} 1\n")), "{encoded}");
     }
 }
