@@ -13,7 +13,7 @@
 #   passed run for the commit     PASS
 #   run still going               wait for it, then PASS or FAIL
 #   failed run                    FAIL with its link; re-run its failed jobs, then promote again
-#   no run, may-dispatch=true     dispatch one on <source-ref> (whose head must be the commit),
+#   no run, may-dispatch=true     dispatch one on <source-ref> (a branch or tag at the commit),
 #                                 wait for it, then PASS or FAIL
 #   no run, may-dispatch=false    FAIL (the pull_request self-test never dispatches)
 #
@@ -113,16 +113,34 @@ fi
 # rather than waiting five minutes for an exact-SHA run that will never appear.
 before_ids=$(branch_runs | jq -c '[.[].databaseId]')
 
-# workflow_dispatch resolves the live branch, not checkout's remote-tracking ref. Read
+# workflow_dispatch resolves the live ref, not checkout's remote-tracking ref. Read
 # origin immediately before dispatch, then check the new run's SHA to cover the race left
-# between this read and GitHub accepting the dispatch.
-if ! head_sha=$(read_with_retry git ls-remote --exit-code origin "refs/heads/${source_ref}" | cut -f1); then
-  echo "FAIL: cannot read live branch ${source_ref}. Dispatch requires a branch at ${source_sha}."
+# between this read and GitHub accepting the dispatch. SOURCE_REF may be a branch, a tag
+# or a raw SHA; ci.yml can only be dispatched on the first two. No --exit-code: a missing
+# ref is an answer, not a read failure to retry.
+if ! remote_refs=$(read_with_retry git ls-remote origin "$source_ref"); then
+  echo "FAIL: cannot read ${source_ref} from origin. Nothing was dispatched."
+  exit 1
+fi
+ref_sha() { awk -v r="$1" '$2 == r { print $1 }' <<<"$remote_refs"; }
+head_sha=$(ref_sha "refs/heads/${source_ref}")
+ref_kind=branch
+if [ -z "$head_sha" ]; then
+  # An annotated tag lists its own object and, peeled, the commit it points at.
+  head_sha=$(ref_sha "refs/tags/${source_ref}^{}")
+  head_sha=${head_sha:-$(ref_sha "refs/tags/${source_ref}")}
+  ref_kind=tag
+fi
+if [ -z "$head_sha" ]; then
+  echo "FAIL: ${source_ref} is not a branch or tag on origin, and ci.yml can only be"
+  echo "      dispatched on one. Nothing was dispatched. Dispatch ci.yml with"
+  echo "      promotion_target=${target} on a branch or tag at ${source_sha}, or promote"
+  echo "      through such a ref."
   exit 1
 fi
 if [ "$head_sha" != "$source_sha" ]; then
-  echo "FAIL: source branch ${source_ref} moved or is not at the requested commit."
-  echo "      Expected ${source_sha}, live head is ${head_sha}. Nothing was dispatched."
+  echo "FAIL: source ${ref_kind} ${source_ref} moved or is not at the requested commit."
+  echo "      Expected ${source_sha}, live ${ref_kind} is at ${head_sha}. Nothing was dispatched."
   echo "      Resolve the source again and restart promotion."
   exit 1
 fi
@@ -146,7 +164,7 @@ if [ -z "$run" ]; then
   exit 1
 fi
 if [ "$(jq -r .headSha <<<"$run")" != "$source_sha" ]; then
-  echo "FAIL: source branch ${source_ref} moved during dispatch."
+  echo "FAIL: source ref ${source_ref} moved during dispatch."
   echo "      Expected ${source_sha}; dispatched $(jq -r .headSha <<<"$run"): $(jq -r .url <<<"$run")"
   echo "      This run cannot authorize promotion. Resolve the source again and restart."
   exit 1

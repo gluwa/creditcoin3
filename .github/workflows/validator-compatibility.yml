@@ -519,7 +519,20 @@ jobs:
           .github/resource-monitor.sh report validator-compatibility
 
       - name: Scan SUT node logs for errors
+        id: sut-logs
         if: always()
+        env:
+          # When compatibility is advisory, errors a historical peer can put in the SUT's
+          # own log (its block failing import, the GRANDPA voter failing alongside it) are
+          # a compatibility verdict, reported by the next step. Any other SUT error blocks.
+          ERROR_ALLOWLIST: ${{ inputs.informational && 'Block import error:|block import error:|GRANDPA voter error:' || '' }}
+        run: |
+          .github/check-logs-for-error.sh "${LOG_DIR}/node-sut-alice.log"
+
+      - name: Scan SUT node logs for peer-induced errors
+        id: sut-peer-logs
+        if: ${{ always() && inputs.informational && steps.sut-logs.outcome == 'success' }}
+        continue-on-error: true
         run: |
           .github/check-logs-for-error.sh "${LOG_DIR}/node-sut-alice.log"
 
@@ -545,6 +558,7 @@ jobs:
             elected=${{ steps.elected.outcome }}
             agreement=${{ steps.agreement.outcome }}
             logs=${{ steps.historical-logs.outcome }}
+            sut-peer-logs=${{ steps.sut-peer-logs.outcome }}
           AGREEMENT: ${{ steps.agreement.outcome }}
         run: |
           FAILED=$(tr ' ' '\n' <<< "$OUTCOMES" | grep '=failure$' | cut -d= -f1 | paste -sd, - || true)

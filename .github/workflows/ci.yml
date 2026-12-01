@@ -52,18 +52,21 @@ jobs:
       # Read this instead of github.base_ref, which is empty on a promotion check.
       target_ref: ${{ steps.mode.outputs.target_ref }}
       changes: ${{ steps.filter.outputs.changes }}
-      archiver: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.archiver) || 'false' }}
-      attestor_cli_testing: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.attestor_cli_testing) || 'false' }}
-      attestor_network_testing: ${{ (steps.mode.outputs.soak == 'true' || steps.mode.outputs.promotion == 'true') && 'true' || steps.filter.outputs.attestor_network_testing }}
-      cc3_indexer: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.cc3_indexer) || 'false' }}
-      docs_smart_contract: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.docs_smart_contract) || 'false' }}
-      integration_test_blockchain: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.integration_test_blockchain) || 'false' }}
-      integration_test_cli: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.integration_test_cli) || 'false' }}
-      regenerate_metadata: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.regenerate_metadata) || 'false' }}
-      extrinsics: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.extrinsics) || 'false' }}
-      attestor_compatibility: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.attestor_compatibility) || 'false' }}
-      validator_compatibility: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.validator_compatibility) || 'false' }}
-      proof_gen: ${{ steps.mode.outputs.soak != 'true' && (steps.mode.outputs.promotion == 'true' && 'true' || steps.filter.outputs.proof_gen) || 'false' }}
+      # Every suite output below reads steps.mode.outputs.suites, never soak or promotion
+      # directly: 'changed' follows the path filters, 'all' (a promotion check) runs every
+      # suite and 'soak' runs only the attestor-network suite. A new suite copies this shape.
+      archiver: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.archiver == 'true' }}
+      attestor_cli_testing: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.attestor_cli_testing == 'true' }}
+      attestor_network_testing: ${{ steps.mode.outputs.suites != 'changed' || steps.filter.outputs.attestor_network_testing == 'true' }}
+      cc3_indexer: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.cc3_indexer == 'true' }}
+      docs_smart_contract: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.docs_smart_contract == 'true' }}
+      integration_test_blockchain: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.integration_test_blockchain == 'true' }}
+      integration_test_cli: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.integration_test_cli == 'true' }}
+      regenerate_metadata: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.regenerate_metadata == 'true' }}
+      extrinsics: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.extrinsics == 'true' }}
+      attestor_compatibility: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.attestor_compatibility == 'true' }}
+      validator_compatibility: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.validator_compatibility == 'true' }}
+      proof_gen: ${{ steps.mode.outputs.suites == 'all' || steps.mode.outputs.suites == 'changed' && steps.filter.outputs.proof_gen == 'true' }}
       devnet_release_tag: ${{ steps.devnet-env.outputs.release_tag }}
     steps:
       - name: Is this a soak run or a promotion check
@@ -82,17 +85,25 @@ jobs:
             echo "::error::soak and promotion_target cannot be combined" >&2
             exit 1
           fi
+          if [ "$SOAK" = "true" ]; then
+            SUITES=soak
+          elif [ "$PROMOTION" = "true" ]; then
+            SUITES=all
+          else
+            SUITES=changed
+          fi
           {
             echo "soak=${SOAK}"
             echo "target_ref=${TARGET_REF}"
             echo "promotion=${PROMOTION}"
+            echo "suites=${SUITES}"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
 
       # The nightly soak has no diff to filter; should-run's outputs pick its suite instead.
       - name: "Examine which files have been modified by this PR"
-        if: ${{ steps.mode.outputs.soak != 'true' && steps.mode.outputs.promotion != 'true' }}
+        if: ${{ steps.mode.outputs.suites == 'changed' }}
         uses: dorny/paths-filter@v4.0.2
         id: filter
         with:
