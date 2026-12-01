@@ -1324,8 +1324,8 @@ declare module '@polkadot/api-base/types/events' {
              **/
             WriteAbilityConfigSet: AugmentedEvent<
                 ApiType,
-                [chainKey: u64, writeAbilityChainKey: U8aFixed, messageAttestationEnabled: bool],
-                { chainKey: u64; writeAbilityChainKey: U8aFixed; messageAttestationEnabled: bool }
+                [chainKey: u64, messageAttestationEnabled: bool],
+                { chainKey: u64; messageAttestationEnabled: bool }
             >;
             /**
              * Generic event
