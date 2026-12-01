@@ -559,6 +559,10 @@ export async function outboxRotation(stack: Stack): Promise<unknown> {
       await follow("relayer-down-before-default-change");
     });
 
+    // Messages still in flight here are deliberate: the backlog has to cross the boundary. The
+    // jump moves chain time past their deliveryDeadline, which only bounds top-ups and opens the
+    // payer's refund. claimDelivery and submitAcknowledgment have no deadline, and no publisher
+    // asks for a refund, so a late proof still settles. The same holds at the removal below.
     await sealer.holdAt(defaultChange - 2, PACE);
     requireEvidence(
       (await currentDefault()).name === "A",
