@@ -1546,7 +1546,6 @@ declare module '@polkadot/types/lookup' {
         readonly isWriteAbilityConfigSet: boolean;
         readonly asWriteAbilityConfigSet: {
             readonly chainKey: u64;
-            readonly writeAbilityChainKey: U8aFixed;
             readonly messageAttestationEnabled: bool;
         } & Struct;
         readonly isCoreFeeSet: boolean;
@@ -3743,7 +3742,6 @@ declare module '@polkadot/types/lookup' {
         readonly isSetWriteAbilityConfig: boolean;
         readonly asSetWriteAbilityConfig: {
             readonly chainKey: u64;
-            readonly writeAbilityChainKey: U8aFixed;
             readonly messageAttestationEnabled: bool;
         } & Struct;
         readonly isSetCoreFee: boolean;
@@ -4622,7 +4620,6 @@ declare module '@polkadot/types/lookup' {
 
     /** @name SupportedChainsPrimitivesWriteAbilityConfig (467) */
     interface SupportedChainsPrimitivesWriteAbilityConfig extends Struct {
-        readonly writeAbilityChainKey: U8aFixed;
         readonly messageAttestationEnabled: bool;
     }
 
@@ -4643,9 +4640,6 @@ declare module '@polkadot/types/lookup' {
         readonly isZeroOutboxDiscoveryAddress: boolean;
         readonly isChainNameUnchanged: boolean;
         readonly isTooManyChains: boolean;
-        readonly isWriteAbilityChainKeyInUse: boolean;
-        readonly isWriteAbilityChainKeyLocked: boolean;
-        readonly isWriteAbilityChainKeyReserved: boolean;
         readonly type:
             | 'ChainAlreadyRegistered'
             | 'ChainNotSupported'
@@ -4656,10 +4650,7 @@ declare module '@polkadot/types/lookup' {
             | 'ZeroWriteAbilityChainKey'
             | 'ZeroOutboxDiscoveryAddress'
             | 'ChainNameUnchanged'
-            | 'TooManyChains'
-            | 'WriteAbilityChainKeyInUse'
-            | 'WriteAbilityChainKeyLocked'
-            | 'WriteAbilityChainKeyReserved';
+            | 'TooManyChains';
     }
 
     /** @name PalletRandomnessError (473) */
