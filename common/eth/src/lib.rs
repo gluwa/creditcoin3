@@ -364,17 +364,21 @@ impl Error {
 
     /// True when fetching the same block from the same endpoint again cannot succeed: the node
     /// does not implement the method (JSON-RPC `-32601`, e.g. raw-RLP mode against a node
-    /// without the `debug` namespace), or it served bytes this client cannot decode. A node
-    /// stores a block's bytes once, so a decode or sender-recovery failure repeats on every
+    /// without the `debug` namespace), it served bytes this client cannot decode, or the block
+    /// holds a transaction this client cannot attest ([`Error::PostExecTransactionUnsupported`]).
+    /// A node stores a block's bytes once, so a decode or sender-recovery failure repeats on every
     /// attempt. A block fetch still tries the other endpoints, but stops once every endpoint
-    /// failed this way, and callers should fail rather than reconnect and fetch it again.
+    /// failed this way, and callers should fail rather than reconnect and fetch it again. The
+    /// post-exec error is raised while building the block, so the fetch gives up at the first
+    /// endpoint.
     pub fn is_unrecoverable(&self) -> bool {
         use alloy::transports::RpcError;
         match self {
             Error::RawBlockDecode(..)
             | Error::RawReceiptDecode(..)
             | Error::SenderRecovery(..)
-            | Error::FetchModeUnsupported { .. } => true,
+            | Error::FetchModeUnsupported { .. }
+            | Error::PostExecTransactionUnsupported { .. } => true,
             Error::EthError(RpcError::ErrorResp(payload)) => {
                 payload.code == JSON_RPC_METHOD_NOT_FOUND
             }
@@ -645,6 +649,10 @@ impl OrderedBlock {
     /// `family` decides which transaction types are admitted and how deposits are handled; see
     /// [`ChainFamily`]. A transaction type the family does not support is a hard
     /// [`Error::UnsupportedTransactionType`] — a misconfigured chain family, not a flaky peer.
+    /// On `op-stack`, Lagoon's post-exec type `0x7d` is [`Error::PostExecTransactionUnsupported`]
+    /// instead: the family is right, this client cannot parse it yet. That detection is
+    /// best-effort until real Lagoon blocks confirm their JSON-RPC shape; a node that omits the
+    /// transaction's receipt fails the count check first.
     ///
     /// A block carrying more than [`MAX_BLOCK_TRANSACTIONS`] transactions or receipts, or
     /// [`MAX_BLOCK_LOGS`] logs, is refused before any of that work starts.
@@ -3915,8 +3923,10 @@ mod chain_family_block_tests {
             message.contains("Lagoon") && message.contains("0x7d"),
             "{message}"
         );
-        // Every endpoint serves the same block, so trying another one would not help.
+        // Every endpoint serves the same block, so trying another one would not help, and
+        // refetching it never succeeds: the stream must end instead of reconnecting forever.
         assert!(!err.inconsistent_block_payload_for_fallback());
+        assert!(err.is_unrecoverable() && err.is_block_level());
     }
 
     #[test]
@@ -4047,6 +4057,7 @@ mod error_classification_tests {
         assert!(Error::RawBlockDecode(7, "unexpected end".into()).is_unrecoverable());
         assert!(Error::RawReceiptDecode(7, 0, "unexpected end".into()).is_unrecoverable());
         assert!(Error::SenderRecovery(7, 0, "bad signature".into()).is_unrecoverable());
+        assert!(Error::PostExecTransactionUnsupported { block: 7 }.is_unrecoverable());
     }
 
     #[test]
