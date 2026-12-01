@@ -104,7 +104,7 @@ jobs:
       # The nightly soak has no diff to filter; should-run's outputs pick its suite instead.
       - name: "Examine which files have been modified by this PR"
         if: ${{ steps.mode.outputs.suites == 'changed' }}
-        uses: dorny/paths-filter@v4.0.2
+        uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
           filters: |
@@ -143,6 +143,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - "cli/src/test/archiver-tests/**"
               - "cli/src/test/archiver-tests.config.ts"
               - "cli/src/test/archiverSetup.ts"
@@ -174,6 +175,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - "cli/src/test/junitReporters.ts"
               - ".github/seal-blocks.sh"
               - ".github/wait-for-creditcoin.sh"
@@ -196,6 +198,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - "cli/src/test/attestation-tests.config.ts"
               - "cli/src/test/attestationSetup.ts"
               - "cli/src/test/junitReporters.ts"
@@ -222,6 +225,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - "cli/src/test/cc3-indexer-tests.config.ts"
               - "cli/src/test/alphabeticalSequencer.js"
               - "cli/src/test/junitReporters.ts"
@@ -234,6 +238,7 @@ jobs:
               - "docs/smart-contract-development/**"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - ".github/wait-for-creditcoin.sh"
             integration_test_blockchain:
               - "common/**"
@@ -251,6 +256,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - "cli/src/test/blockchain-tests.config.ts"
               - "cli/src/test/blockchainSetup.ts"
               - "cli/src/test/junitReporters.ts"
@@ -278,6 +284,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
               - "cli/src/test/junitReporters.ts"
               - ".github/seal-blocks.sh"
             # Carried over verbatim from attestor-compatibility.yml's own pull_request
@@ -308,6 +315,7 @@ jobs:
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
             # What the runtime's call metadata is built from, including the FRAME pallets
             # that come in through Cargo.lock.
             extrinsics:
@@ -319,11 +327,13 @@ jobs:
               - ".github/check-extrinsics.sh"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
             regenerate_metadata:
               - "**.rs"
               - "**Cargo**"
               - ".github/workflows/ci.yml"
               - ".github/workflows/build-native.yml"
+              - ".github/install-protoc.sh"
 
       - name: Devnet ENV
         id: devnet-env
@@ -949,12 +959,15 @@ jobs:
           # logs "Creditcoin reconnect failed ... Connection refused". The gate matches "error:"
           # case-insensitively anywhere in a line, and the subxt error text inside that WARN
           # contains it, so the same benign restart would otherwise fail the gate.
+          # The archiver's root-stream reconnect loop retries `eth::Client::new` on a backoff and
+          # logs each failed attempt as "failed to connect WS client: ..." wrapping the same IO
+          # error while anvil is still down.
           # Allowlist ONLY these three documented errors, and ONLY from those known reconnect
           # sources, scoped to THIS step via ERROR_ALLOWLIST so the shared gate stays strict
           # everywhere else (e.g. the archiver-testing job, which never restarts eth). Any other
           # error from those sources still fails the gate; functional correctness is asserted
           # separately (checkpoint compare).
-          export ERROR_ALLOWLIST='(alloy_transport_ws|alloy_pubsub|stream_eth|Eth connection error|Creditcoin reconnect failed).*(Connection reset by peer \(os error 104\)|Connection refused \(os error 111\)|Connection reset without closing handshake)'
+          export ERROR_ALLOWLIST='(alloy_transport_ws|alloy_pubsub|stream_eth|Eth connection error|Creditcoin reconnect failed|failed to connect WS client).*(Connection reset by peer \(os error 104\)|Connection refused \(os error 111\)|Connection reset without closing handshake)'
           .github/check-logs-for-error.sh /var/tmp/integration-test-attestor-network/archiver.log
 
       - name: Check attestor logs for errors
@@ -972,6 +985,11 @@ jobs:
           # designed behavior — the gate is for everything else (task failures, submission
           # errors, invalid event mappings).
           ALLOWLIST='Failed to reconnect to CC3|Reconnected but at_latest failed|connection (error|lost)|Subscription error while fetching next block|Failed to start finalized-block subscription|ping failed'
+          # alloy >= 1.0 tracks the keepalive reply (`expecting_pong`, alloy-transport-ws) and
+          # errors when a ping goes unanswered for 10s; 0.11 never noticed. Anvil and the CC3 node
+          # stall past that under CI load and the attestors reconnect normally. Scoped to the
+          # transport that emits it.
+          ALLOWLIST="$ALLOWLIST"'|WS server missed a pong.*alloy_transport_ws'
           shopt -s nullglob
           LOGS=(./logs/attestor-*.json.*)
           if [ "${#LOGS[@]}" -eq 0 ]; then
@@ -1380,13 +1398,18 @@ jobs:
             1:pallets/attestation/attest
             1:pallets/attestation/authorize-attestor
             1:pallets/attestation/chill
+            1:pallets/attestation/commit-attestation-pool-tag
+            1:pallets/attestation/commit-attestation-stale-anchor
             1:pallets/attestation/force-apply-updates
             1:pallets/attestation/force-election
             1:pallets/attestation/interval-ceilings
             1:pallets/attestation/kick-active-attestor
+            1:pallets/attestation/proof-of-possession
             1:pallets/attestation/register-attestor
             1:pallets/attestation/register-invulnerable
             1:pallets/attestation/remove-authorized-attestor
+            1:pallets/attestation/revert-to-batched-cleanup
+            1:pallets/attestation/remove-chain-batched-cleanup
             1:pallets/attestation/set-attestations-per-checkpoint
             1:pallets/attestation/set-chain-attestation-interval
             1:pallets/attestation/set-election-policy
@@ -1396,6 +1419,7 @@ jobs:
             1:pallets/attestation/set-min-bond-requirement
             1:pallets/attestation/set-target-sample-size
             1:pallets/attestation/unregister-attestor
+            1:pallets/attestation/unregister-full-unlocking-queue
             1:pallets/attestation/unregister-invulnerable
             1:pallets/attestation/withdraw-unbonded
             1:pallets/supported-chains/register-chain
@@ -1403,9 +1427,19 @@ jobs:
             1:pallets/supported-chains/remove-chain
             2:block-hash-block-param
             2:danger-will-brick-the-blockchain
+            2:eth-estimate-gas-shortcut
+            2:eth-new-heads
+            2:evm-call-proof-size
+            2:eth-base-fee-history
+            2:evm-blockhash-window
+            2:evm-authorization-list-limit
+            2:evm-gasprice-opcode
             2:evm-priority-fee
+            2:evm-revert-extra-data
+            2:evm-state-overrides
             2:evm-tracing
             2:gas-estimation
+            2:grandpa-key-ownership-proof
             2:pallets/identity/identityOf
             2:pallets/operators/add-member
             2:pallets/operators/change-key
@@ -2276,7 +2310,7 @@ jobs:
         run: git status --short --untracked-files=no
 
       - name: Commit typedefs and metadata changes
-        uses: EndBug/add-and-commit@v10
+        uses: EndBug/add-and-commit@v11
         with:
           add: "cli/creditcoin.json cli/src/lib/interfaces/ common/cc-client/artifacts/metadata.scale"
           author_name: gluwa-bot

@@ -7,6 +7,7 @@ edition = { workspace = true }
 license = { workspace = true }
 publish = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [package.metadata.docs.rs]
@@ -258,6 +259,7 @@ try-runtime = [
     "pallet-offences/try-runtime",
     "pallet-proxy/try-runtime",
     "pallet-randomness/try-runtime",
+    "pallet-supported-chains/try-runtime",
     "pallet-session/try-runtime",
     "pallet-staking/try-runtime",
     "pallet-sudo/try-runtime",

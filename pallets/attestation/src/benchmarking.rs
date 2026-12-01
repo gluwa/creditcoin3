@@ -212,6 +212,8 @@ fn setup_commit<T: Config>(m: u32) -> (Vec<Attestor<T>>, BenchAttestation<T>) {
 mod benchmarks {
     use super::*;
 
+    const PEER_KEY_TYPE: sp_core::crypto::KeyTypeId = sp_core::crypto::KeyTypeId(*b"atpr");
+
     pub const MAX_SPAN: u32 = COMMIT_BENCHMARK_MAX_SPAN; // continuity blocks, up to the default MaxCatchup
     /// Smallest `commit_attestation` span that takes the catch-up path at the benchmark's
     /// checkpoint width of 100 (`2 * width`). Sampling `s` only on that path keeps the step from
@@ -224,6 +226,9 @@ mod benchmarks {
     // `MAX_ATTESTORS - 1` keeps the worst case at exactly `MAX_ATTESTORS`, which is the
     // `set_max_attestors` / `MaxAttestationNodes` ceiling.
     const MAX_ATTESTORS_PARAM: u32 = MAX_ATTESTORS - 1;
+    // Upper bound for the chain count `force_apply_updates` is measured over; the runtime's
+    // `MaxSupportedChains` must not exceed it.
+    const MAX_CHAINS: u32 = crate::MAX_BENCHMARKED_SUPPORTED_CHAINS;
 
     #[benchmark]
     fn set_chain_attestation_interval() {
@@ -322,7 +327,8 @@ mod benchmarks {
 
     #[benchmark]
     fn unregister_attestor() {
-        // Setup: worst case retains BLS key in `RetiredAttestorBlsKeys` + updates `ActiveAttestors`
+        // Worst case retains the BLS key, updates ActiveAttestors, and deletes both peer-key
+        // indexes. An unregistered networking key would skip the reverse-index read/write.
         let stash_id = create_funded_user_with_balance::<T>("stash", 0);
         let attestor_id: T::AccountId = create_funded_user_with_balance::<T>("attestor", 4);
         let att = Attestor::<T>::new(stash_id, attestor_id.clone(), 0);
@@ -342,14 +348,23 @@ mod benchmarks {
         .expect("attest() required so unregister stores a retired BLS key");
         Attestation::<T>::chill(att.stash_origin.clone(), DEV_CHAIN_KEY, attestor_id.clone())
             .expect("chill() required before unregister");
+        let peer_key = [9; 32];
+        AttestorPeerKeys::<T>::insert(DEV_CHAIN_KEY, &attestor_id, peer_key);
+        PeerKeyOwner::<T>::insert(DEV_CHAIN_KEY, peer_key, &attestor_id);
         let signed_origin = att.stash_origin;
 
         #[extrinsic_call]
         _(
             signed_origin as <T as frame_system::Config>::RuntimeOrigin,
             DEV_CHAIN_KEY,
-            attestor_id,
-        )
+            attestor_id.clone(),
+        );
+
+        assert!(!AttestorPeerKeys::<T>::contains_key(
+            DEV_CHAIN_KEY,
+            &attestor_id
+        ));
+        assert!(!PeerKeyOwner::<T>::contains_key(DEV_CHAIN_KEY, peer_key));
     }
 
     #[benchmark]
@@ -357,6 +372,10 @@ mod benchmarks {
         // Setup
         let root_origin = <T as frame_system::Config>::RuntimeOrigin::root();
         let new_max: u32 = 20;
+        // A roster at the new limit, so the roster floor reads real entries.
+        let roster: Vec<T::AccountId> = (0..new_max).map(|i| account("roster", i, SEED)).collect();
+        AttestorsCount::<T>::insert(DEV_CHAIN_KEY, new_max);
+        ActiveAttestors::<T>::insert(DEV_CHAIN_KEY, roster);
 
         #[extrinsic_call]
         _(
@@ -538,7 +557,7 @@ mod benchmarks {
 
     #[benchmark]
     fn attest() {
-        // Setup
+        // Enforcement adds a peer-key lookup that the rollout/default-disabled path skips.
         let stash_id = create_funded_user_with_balance::<T>("stash", 0);
         let attestor_id: T::AccountId = create_funded_user_with_balance::<T>("attestor", 1);
         let attestor = Attestor::<T>::new(stash_id, attestor_id.clone(), 0);
@@ -546,8 +565,12 @@ mod benchmarks {
         assert_ok!(Attestation::<T>::register_attestor(
             attestor.stash_origin.clone(),
             DEV_CHAIN_KEY,
-            attestor_id,
+            attestor_id.clone(),
         ));
+        let peer_key = [9; 32];
+        AttestorPeerKeys::<T>::insert(DEV_CHAIN_KEY, &attestor_id, peer_key);
+        PeerKeyOwner::<T>::insert(DEV_CHAIN_KEY, peer_key, &attestor_id);
+        PeerRegistrationRequired::<T>::insert(DEV_CHAIN_KEY, true);
 
         let signed_origin = attestor.attestor_origin;
 
@@ -557,7 +580,137 @@ mod benchmarks {
             DEV_CHAIN_KEY,
             attestor.public_key,
             attestor.signature,
-        )
+        );
+
+        assert_eq!(
+            Attestors::<T>::get(DEV_CHAIN_KEY, attestor_id)
+                .unwrap()
+                .status,
+            attestor_primitives::AttestorStatus::Waiting
+        );
+    }
+
+    #[benchmark]
+    fn set_attestor_peer_key() {
+        let stash = create_funded_user_with_balance::<T>("stash", 0);
+        let controller = create_funded_user_with_balance::<T>("attestor", 1);
+        assert_ok!(Attestation::<T>::register_attestor(
+            T::RuntimeOrigin::signed(stash),
+            DEV_CHAIN_KEY,
+            controller.clone()
+        ));
+        // Rotation takes the maximum storage-write path. The proof is checked in WASM with
+        // `verify_strict`, not a host call, so this benchmark prices the curve arithmetic too.
+        // Use the benchmark host's keystore so WASM does not enable native full_crypto.
+        let old = sp_io::crypto::ed25519_generate(PEER_KEY_TYPE, None).0;
+        AttestorPeerKeys::<T>::insert(DEV_CHAIN_KEY, &controller, old);
+        PeerKeyOwner::<T>::insert(DEV_CHAIN_KEY, old, &controller);
+        let public = sp_io::crypto::ed25519_generate(PEER_KEY_TYPE, None);
+        let genesis = frame_system::Pallet::<T>::block_hash(
+            frame_system::pallet_prelude::BlockNumberFor::<T>::default(),
+        );
+        let message = attestor_primitives::peer_key_proof_message(
+            genesis.as_ref(),
+            DEV_CHAIN_KEY,
+            &controller.encode(),
+            &public.0,
+        );
+        let proof = sp_io::crypto::ed25519_sign(PEER_KEY_TYPE, &public, &message)
+            .expect("benchmark host holds the generated key")
+            .0;
+        let public = public.0;
+
+        #[extrinsic_call]
+        _(
+            T::RuntimeOrigin::signed(controller.clone()),
+            DEV_CHAIN_KEY,
+            public,
+            proof,
+            Some(old),
+        );
+
+        assert_eq!(
+            AttestorPeerKeys::<T>::get(DEV_CHAIN_KEY, &controller),
+            Some(public)
+        );
+        assert_eq!(
+            PeerKeyOwner::<T>::get(DEV_CHAIN_KEY, public),
+            Some(controller)
+        );
+        assert!(!PeerKeyOwner::<T>::contains_key(DEV_CHAIN_KEY, old));
+    }
+
+    #[benchmark]
+    fn set_peer_registration_required(a: Linear<1, MAX_ATTESTORS>) {
+        let mut active = Vec::new();
+        for j in 0..a {
+            let stash = create_funded_user_with_balance::<T>("stash", j);
+            let controller = create_funded_user_with_balance::<T>("attestor", j + 100);
+            let attestor = Attestor::<T>::new(stash, controller.clone(), j);
+            assert_ok!(Attestation::<T>::register_attestor(
+                attestor.stash_origin,
+                DEV_CHAIN_KEY,
+                controller.clone()
+            ));
+            assert_ok!(Attestation::<T>::attest(
+                attestor.attestor_origin,
+                DEV_CHAIN_KEY,
+                attestor.public_key,
+                attestor.signature
+            ));
+            let public = sp_io::crypto::ed25519_generate(PEER_KEY_TYPE, None).0;
+            AttestorPeerKeys::<T>::insert(DEV_CHAIN_KEY, &controller, public);
+            PeerKeyOwner::<T>::insert(DEV_CHAIN_KEY, public, &controller);
+            active.push(controller);
+        }
+        ActiveAttestors::<T>::insert(DEV_CHAIN_KEY, active);
+
+        #[extrinsic_call]
+        _(T::RuntimeOrigin::root(), DEV_CHAIN_KEY, true);
+
+        assert!(PeerRegistrationRequired::<T>::get(DEV_CHAIN_KEY));
+    }
+
+    #[cfg(test)]
+    mod peer_registration_benchmark_tests {
+        use super::*;
+        use crate::mock::{ExtBuilder, Test};
+
+        fn new_ext() -> sp_io::TestExternalities {
+            let mut ext = ExtBuilder.build();
+            ext.register_extension(sp_keystore::KeystoreExt::new(
+                sp_keystore::testing::MemoryKeystore::new(),
+            ));
+            ext
+        }
+
+        #[test]
+        fn peer_key_rotation_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"set_attestor_peer_key").unwrap();
+            });
+        }
+
+        #[test]
+        fn peer_registration_policy_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"set_peer_registration_required").unwrap();
+            });
+        }
+
+        #[test]
+        fn unregister_with_peer_key_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"unregister_attestor").unwrap();
+            });
+        }
+
+        #[test]
+        fn attest_with_peer_registration_required_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"attest").unwrap();
+            });
+        }
     }
 
     #[benchmark]
@@ -645,6 +798,8 @@ mod benchmarks {
 
     #[benchmark]
     fn forward_patch_checkpoints() {
+        let stash_id = create_funded_user_with_balance::<T>("stash", 1);
+        let attestor_id: T::AccountId = create_funded_user_with_balance::<T>("attestor", 4);
         let root_origin = <T as frame_system::Config>::RuntimeOrigin::root();
         let mock_checkpoints: Vec<AttestationCheckpoint> = (0..100u8)
             .map(|i| AttestationCheckpoint {
@@ -653,11 +808,44 @@ mod benchmarks {
             })
             .collect();
 
+        // The call clears at most one `MAX_ATTESTATIONS_CLEARED_PER_BLOCK` batch and persists a
+        // cursor for the rest, so seed one row more than that to measure the full batch.
+        let attestor = Attestor::new(stash_id, attestor_id, 0);
+        for i in 0..=clear_or_revert::MAX_ATTESTATIONS_CLEARED_PER_BLOCK as u64 {
+            let a = create_signed_attestation::<T>(
+                Vec::from([attestor.clone()]),
+                DEV_CHAIN_KEY,
+                1,
+                i * 10,
+                None,
+            );
+            Attestations::<T>::insert(DEV_CHAIN_KEY, a.digest(), a);
+        }
+
+        // `wipe_suffix` also drops the tip's bucket synchronously and queues the buckets above it
+        // for `on_initialize`, so seed old checkpoints above the tip in the same bucket plus a
+        // later one that forces the pruning state to be written.
+        for i in 100..200u64 {
+            Checkpoints::<T>::insert(DEV_CHAIN_KEY, i, H256::from([1; 32]));
+            CheckpointBuckets::<T>::insert(
+                (DEV_CHAIN_KEY, Pallet::<T>::compute_block_index_for(i), i),
+                (),
+            );
+        }
+        let far_height = 2 * CHECKPOINT_BUCKET_SIZE;
+        LastCheckpoint::<T>::insert(
+            DEV_CHAIN_KEY,
+            AttestationCheckpoint {
+                block_number: far_height,
+                digest: H256::from([1; 32]),
+            },
+        );
+
         #[extrinsic_call]
         _(
             root_origin as <T as frame_system::Config>::RuntimeOrigin,
             DEV_CHAIN_KEY,
-            false,
+            true,
             mock_checkpoints.try_into().unwrap(),
         )
     }
@@ -798,17 +986,25 @@ mod benchmarks {
     }
 
     #[benchmark]
-    fn force_apply_updates() {
-        // Setup: populate pending storage items for all supported chains
+    fn force_apply_updates(c: Linear<1, MAX_CHAINS>) {
+        // Setup: every one of `c` chains carries a pending value in all three maps, the
+        // per-chain worst case. The maps are keyed by chain key and applying does not look the
+        // chain up, so the keys need no registered chain.
         let root_origin = <T as frame_system::Config>::RuntimeOrigin::root();
 
-        // Set pending values that will be applied
-        PendingAttestationInterval::<T>::insert(DEV_CHAIN_KEY, 200u64);
-        PendingTargetSampleSize::<T>::insert(DEV_CHAIN_KEY, 10u32);
-        PendingMaxCatchup::<T>::insert(DEV_CHAIN_KEY, 50u32);
+        for i in 0..c {
+            let chain_key: ChainKey = DEV_CHAIN_KEY + u64::from(i);
+            PendingAttestationInterval::<T>::insert(chain_key, 200u64);
+            PendingTargetSampleSize::<T>::insert(chain_key, 10u32);
+            PendingMaxCatchup::<T>::insert(chain_key, 50u32);
+        }
 
         #[extrinsic_call]
-        _(root_origin as <T as frame_system::Config>::RuntimeOrigin)
+        _(root_origin as <T as frame_system::Config>::RuntimeOrigin);
+
+        assert!(PendingAttestationInterval::<T>::iter().next().is_none());
+        assert!(PendingTargetSampleSize::<T>::iter().next().is_none());
+        assert!(PendingMaxCatchup::<T>::iter().next().is_none());
     }
 
     #[benchmark]

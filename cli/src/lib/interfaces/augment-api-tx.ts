@@ -150,13 +150,17 @@ declare module '@polkadot/api-base/types/submittable' {
              *
              * Clears **[`Attestations`]**, **[`CheckpointingQueues`]**, **[`AttestationRemovalQueues`]**, and
              * **[`LastDigest`]** for this `chain_key` first so stale attestations cannot contradict the patched
-             * ladder (see [`crate::pallet::Pallet::purge_attestations_for_forward_patch`]).
+             * ladder (see [`crate::pallet::Pallet::purge_attestations_for_forward_patch`]). Only one
+             * batch of attestations is cleared here; the rest drains over the following blocks, during
+             * which commits for the chain are rejected and a further patch is refused.
              *
              * Does **not** unregister attestors or alter bonding ledger entries — attestors resume committing
              * attestations after recovery.
              *
-             * When `wipe_suffix` is true, every checkpoint strictly above the batch tip is removed in this
-             * dispatch (bounded by [`crate::impls::MAX_CHECKPOINT_SUFFIX_WIPE_TOTAL`]).
+             * When `wipe_suffix` is true, every checkpoint strictly above the batch tip is removed: those in
+             * the tip's bucket here, the rest by `on_initialize` a bounded batch per block through
+             * [`CheckpointPruningStates`], like `revert_to`. Until that drains, commits for the chain are
+             * rejected and a further patch is refused.
              **/
             forwardPatchCheckpoints: AugmentedSubmittable<
                 (
@@ -242,6 +246,18 @@ declare module '@polkadot/api-base/types/submittable' {
                 ) => SubmittableExtrinsic<ApiType>,
                 [u64, u32]
             >;
+            /**
+             * Register or rotate the signing controller's Ed25519 networking identity.
+             **/
+            setAttestorPeerKey: AugmentedSubmittable<
+                (
+                    chainKey: u64 | AnyNumber | Uint8Array,
+                    publicKey: U8aFixed | string | Uint8Array,
+                    proofOfPossession: U8aFixed | string | Uint8Array,
+                    expectedPreviousKey: Option<U8aFixed> | null | Uint8Array | U8aFixed | string,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u64, U8aFixed, U8aFixed, Option<U8aFixed>]
+            >;
             setChainAttestationInterval: AugmentedSubmittable<
                 (
                     chainKey: u64 | AnyNumber | Uint8Array,
@@ -272,8 +288,8 @@ declare module '@polkadot/api-base/types/submittable' {
             /**
              * Set the maximum catchup bound (in **blocks**) for a given chain.
              * During catchup, continuity proofs will span at most this many
-             * blocks per attestation. Must be greater than zero. Takes effect
-             * at the next checkpoint.
+             * blocks per attestation. Must be greater than zero and at most
+             * [`Config::MaxCatchupCeiling`]. Takes effect at the next checkpoint.
              **/
             setMaxCatchup: AugmentedSubmittable<
                 (
@@ -295,6 +311,16 @@ declare module '@polkadot/api-base/types/submittable' {
                     minBondRequirement: u128 | AnyNumber | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
                 [u64, u128]
+            >;
+            /**
+             * Enable after active/waiting attestors have backfilled their networking keys.
+             **/
+            setPeerRegistrationRequired: AugmentedSubmittable<
+                (
+                    chainKey: u64 | AnyNumber | Uint8Array,
+                    required: bool | boolean | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u64, bool]
             >;
             /**
              * Set the per-chain [`TargetSampleSize`]. Applies at the next epoch via

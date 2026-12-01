@@ -33,6 +33,9 @@ pub enum RemovedChainCleanupPhase {
     RetiredKeys,
     BlsKeyOwners,
     Invulnerables,
+    // Append to preserve the encoding of cleanup cursors already stored on-chain.
+    PeerKeys,
+    PeerKeyOwners,
 }
 
 #[derive(Encode, Decode, Clone, PartialEq, Eq, RuntimeDebug, TypeInfo, MaxEncodedLen)]
@@ -73,18 +76,7 @@ impl<T: Config> Pallet<T> {
             digest,
         };
 
-        // Remove all entries with height > checkpoint_height from bucket containing `checkpoint_height`
-        let checkpoint_pivot = Self::compute_block_index_for(checkpoint_height);
-        // Expected upper bound here is `CHECKPOINT_BUCKET_SIZE / (attestation_interval * checkpoint_interval`
-        // So in practice this should be fewer than 20 keys
-        let block_heights: Vec<u64> =
-            CheckpointBuckets::<T>::iter_key_prefix((chain_key, checkpoint_pivot)).collect();
-        for block_number in block_heights {
-            if block_number > checkpoint_height {
-                Checkpoints::<T>::remove(chain_key, block_number);
-                CheckpointBuckets::<T>::remove((chain_key, checkpoint_pivot, block_number));
-            }
-        }
+        let checkpoint_pivot = Self::purge_bucket_above(chain_key, checkpoint_height);
 
         let pruning_state = CheckpointPruningState {
             stop_height: last_checkpoint.block_number,
@@ -100,6 +92,25 @@ impl<T: Config> Pallet<T> {
         LastDigest::<T>::set(chain_key, Some((checkpoint_height, digest)));
 
         Ok(digest)
+    }
+
+    /// Removes the checkpoints above `height` from the bucket containing `height` and returns that
+    /// bucket's pivot. Only that one bucket is read, so the work is bounded by
+    /// `CHECKPOINT_BUCKET_SIZE` however long the history is; callers drain the buckets above it
+    /// through [`CheckpointPruningStates`].
+    pub(crate) fn purge_bucket_above(chain_key: ChainKey, height: u64) -> u64 {
+        let pivot = Self::compute_block_index_for(height);
+        // Expected upper bound here is `CHECKPOINT_BUCKET_SIZE / (attestation_interval * checkpoint_interval`
+        // So in practice this should be fewer than 20 keys
+        let block_heights: Vec<u64> =
+            CheckpointBuckets::<T>::iter_key_prefix((chain_key, pivot)).collect();
+        for block_number in block_heights {
+            if block_number > height {
+                Checkpoints::<T>::remove(chain_key, block_number);
+                CheckpointBuckets::<T>::remove((chain_key, pivot, block_number));
+            }
+        }
+        pivot
     }
 
     /// Helpers to keep on_initialize readable ///
@@ -199,7 +210,7 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn removal_cleanup_step_weight() -> Weight {
         let items = u64::from(MAX_REMOVAL_CLEANUP_ITEMS_PER_BLOCK);
         T::DbWeight::get().reads_writes(
-            items.saturating_mul(3).saturating_add(6),
+            items.saturating_mul(3).saturating_add(8),
             items.saturating_mul(3).saturating_add(1),
         )
     }
@@ -260,9 +271,31 @@ impl<T: Config> Pallet<T> {
                 }
                 RemovedChainCleanupPhase::Invulnerables => {
                     let cleared = Invulnerables::<T>::clear_prefix(chain_key, budget, None);
+                    budget = budget.saturating_sub(cleared.unique);
+                    if cleared.maybe_cursor.is_some() {
+                        return Some(RemovedChainCleanupPhase::Invulnerables);
+                    }
+                    RemovedChainCleanupPhase::PeerKeys
+                }
+                RemovedChainCleanupPhase::PeerKeys => {
+                    let rows: Vec<_> = AttestorPeerKeys::<T>::iter_key_prefix(chain_key)
+                        .take((budget as usize).saturating_add(1))
+                        .collect();
+                    let finished = rows.len() <= budget as usize;
+                    for controller in rows.into_iter().take(budget as usize) {
+                        Self::clear_attestor_peer_key(chain_key, &controller);
+                        budget = budget.saturating_sub(1);
+                    }
+                    if !finished {
+                        return Some(RemovedChainCleanupPhase::PeerKeys);
+                    }
+                    RemovedChainCleanupPhase::PeerKeyOwners
+                }
+                RemovedChainCleanupPhase::PeerKeyOwners => {
+                    let cleared = PeerKeyOwner::<T>::clear_prefix(chain_key, budget, None);
                     return cleared
                         .maybe_cursor
-                        .map(|_| RemovedChainCleanupPhase::Invulnerables);
+                        .map(|_| RemovedChainCleanupPhase::PeerKeyOwners);
                 }
             };
         }
@@ -391,6 +424,7 @@ impl<T: Config> Pallet<T> {
 impl<T: Config> ChainRemovalListener for Pallet<T> {
     fn on_supported_chain_removed(chain_key: ChainKey, remove_checkpoints: bool) {
         ActiveAttestors::<T>::remove(chain_key);
+        PeerRegistrationRequired::<T>::remove(chain_key);
 
         // Chilling, retired keys, BLS key owners (keyed by `(chain_key, bls_pubkey)`) and
         // invulnerables scale with retained state, so they run in bounded batches: the first
@@ -485,6 +519,6 @@ impl<T: Config> ChainRemovalListenerWeight for Pallet<T> {
 
         Pallet::<T>::removal_cleanup_step_weight()
             .saturating_add(T::DbWeight::get().reads_writes(clears, clears))
-            .saturating_add(T::DbWeight::get().reads_writes(8, 30))
+            .saturating_add(T::DbWeight::get().reads_writes(8, 31))
     }
 }

@@ -103,6 +103,7 @@ impl Server {
                 chain,
                 &checkpoint_intervals,
                 &last_checkpoint_blocks,
+                &prom_metrics,
             )
             .await?;
             builders.push(builder);
@@ -128,6 +129,7 @@ impl Server {
         chain: &ChainConfig,
         checkpoint_intervals: &Arc<RwLock<HashMap<u64, u64>>>,
         last_checkpoint_blocks: &Arc<RwLock<HashMap<u64, u64>>>,
+        prom_metrics: &Arc<ProofGenMetrics>,
     ) -> Result<(
         Arc<ContinuityBuilder>,
         Option<Arc<eth::mem_block_cache::MemBlockCache>>,
@@ -149,7 +151,7 @@ impl Server {
 
         // Source-chain block encoding from CC3 metadata, rather than assuming V1.
         let chain_encoding =
-            usc_abi_encoding::common::EncodingVersion::from(supported_chain.chain_encoding);
+            attestcoin_abi_encoding::common::EncodingVersion::from(supported_chain.chain_encoding);
 
         let eth_fallback_urls: &[String] = &chain.eth_rpc_fallback_urls;
 
@@ -247,20 +249,23 @@ impl Server {
             continuity::rpc::ReconnectingEthRpcProvider::new(eth_client, chain_encoding),
         );
 
-        let eth_provider: continuity::rpc::SharedEthProvider =
-            if let Some(ref archiver_url) = chain.archiver_url {
-                debug!(
-                    chain_key,
-                    archiver_url = %redact_url_query(archiver_url),
-                    "🚀 [startup] wrapping ETH client with archiver HTTP provider"
-                );
-                Arc::new(continuity::archiver::ArchiverEthProvider::new(
-                    archiver_url.clone(),
-                    reconnecting,
-                ))
-            } else {
-                reconnecting
-            };
+        let eth_provider: continuity::rpc::SharedEthProvider = if let Some(ref archiver_url) =
+            chain.archiver_url
+        {
+            debug!(
+                chain_key,
+                archiver_url = %redact_url_query(archiver_url),
+                "🚀 [startup] wrapping ETH client with archiver HTTP provider"
+            );
+            // Counts the requests the archiver could not serve, so their ranges were built from
+            // the source RPC instead, by reason and outcome.
+            Arc::new(
+                continuity::archiver::ArchiverEthProvider::new(archiver_url.clone(), reconnecting)
+                    .with_fallback_observer(prom_metrics.archiver_fallback_observer(chain_key)),
+            )
+        } else {
+            reconnecting
+        };
 
         debug!(
             chain_key,

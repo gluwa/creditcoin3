@@ -139,12 +139,20 @@ pub mod opaque {
 }
 
 mod version;
+mod weights;
 pub use version::VERSION;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod ethereum_finalize_benchmarking;
 #[cfg(feature = "runtime-benchmarks")]
 use ethereum_finalize_benchmarking::Pallet as EthereumFinalizeBench;
+#[cfg(any(
+    feature = "runtime-benchmarks",
+    all(test, not(any(feature = "devnet", feature = "fast-runtime")))
+))]
+mod evm_block_benchmarking;
+#[cfg(feature = "runtime-benchmarks")]
+use evm_block_benchmarking::Pallet as EvmBlockBench;
 
 macro_rules! prod_devnet_fast {
     ($prod: expr, $devnet: expr, $fast: expr) => {
@@ -247,6 +255,10 @@ impl frame_system::Config for Runtime {
         // executed on devnet/testnet (version 1). Remove once mainnet runs a runtime that
         // includes it.
         pallet_randomness::migrations::MigrateRandomnessByEpochIndexV0ToV1<Runtime>,
+        // Initialises `SupportedChainsCount`. Not version-gated, so it also works where the
+        // pallet's storage version differs. Remove once every network runs a runtime that
+        // includes it.
+        pallet_supported_chains::chains_count::InitSupportedChainsCount<Runtime>,
         // NOTE: all other historical migrations are intentionally NOT registered:
         // - pallet_attestation::MigrateAttestationContinuityProofV0ToV1 and
         //   MigrateAttestorsCountV1ToV2: executed everywhere (on-chain storage version 2
@@ -532,6 +544,7 @@ impl pallet_ethereum::Config for Runtime {
     type StateRoot = pallet_ethereum::IntermediateStateRoot<Self::Version>;
     type PostLogContent = PostBlockAndTxnHashes;
     type ExtraDataLength = ConstU32<30>;
+    type EthereumWeightInfo = weights::EthereumWeightInfo;
 }
 
 parameter_types! {
@@ -594,7 +607,7 @@ impl pallet_babe::Config for Runtime {
         pallet_babe::EquivocationReportSystem<Self, Offences, Historical, ReportLongevity>;
     type WeightInfo = ();
     type MaxAuthorities = MaxAuthorities;
-    type DisabledValidators = ();
+    type DisabledValidators = Session;
     type MaxNominators = MaxNominatorRewardedPerValidator;
 }
 
@@ -705,9 +718,11 @@ impl pallet_staking::Config for Runtime {
     type MaxUnlockingChunks = frame_support::traits::ConstU32<32>;
     type HistoryDepth = frame_support::traits::ConstU32<84>;
     type BenchmarkingConfig = StakingBenchmarkingConfig;
-    type WeightInfo = ();
+    type WeightInfo = pallet_staking::weights::SubstrateWeight<Runtime>;
     type NominationsQuota = pallet_staking::FixedNominationsQuota<16>;
-    type EventListeners = (); // TODO: should be pools when nomination pools are added
+    // Nomination pools track staking events (`on_slash`, `on_withdraw`) to keep their
+    // sub-pool balances and `TotalValueLocked` in sync with staking.
+    type EventListeners = NominationPools;
     type MaxExposurePageSize = MaxExposurePageSize;
     type MaxControllersInDeprecationBatch = MaxControllersInDeprecationBatch;
     type OldCurrency = Balances;
@@ -820,12 +835,12 @@ impl pallet_utility::Config for Runtime {
 }
 
 parameter_types! {
-    pub const ProxyDepositBase: u128 = 500;
-    pub const ProxyDepositFactor: u128 = 500;
+    pub const ProxyDepositBase: Balance = CENTS;
+    pub const ProxyDepositFactor: Balance = CENTS;
     pub const MaxProxies: u32 = 64;
     pub const MaxPending: u32 = 64;
-    pub const AnnouncementDepositBase: u128 = 500;
-    pub const AnnouncementDepositFactor: u128 = 500;
+    pub const AnnouncementDepositBase: Balance = CENTS;
+    pub const AnnouncementDepositFactor: Balance = CENTS;
 
 }
 
@@ -911,9 +926,8 @@ pub const fn deposit(items: u32, bytes: u32) -> Balance {
 }
 
 parameter_types! {
-    pub const BasicDeposit: Balance = 500;
-    pub const FieldDeposit: Balance = 500;
-    pub const SubAccountDeposit: Balance = 500;
+    pub const BasicDeposit: Balance = CENTS;
+    pub const SubAccountDeposit: Balance = CENTS;
     pub const MaxSubAccounts: u32 = 10;
     pub const MaxRegistrars: u32 = 15;
     pub const ByteDeposit: Balance = deposit(0, 1); //todo ???
@@ -946,7 +960,7 @@ impl pallet_identity::Config for Runtime {
 }
 
 parameter_types! {
-    pub const FastUnstakeDeposit: u128 = 500;
+    pub const FastUnstakeDeposit: Balance = CENTS;
     pub const FastUnstakeBatchSize: u32 = 100;
     pub const MaxErasToCheckPerBlock: u32 = 100;
 }
@@ -1021,6 +1035,9 @@ parameter_types! {
     /// each attestation's continuity proof spans at most this many
     /// blocks, bounding proof size to protect runtime validation.
     pub const DefaultMaxCatchup: u32 = 500;
+    /// Ceiling for the per-chain `MaxCatchup`. A catch-up commit's declared weight grows with it,
+    /// and must fit the smallest `Normal` extrinsic limit; `integrity_test` checks that.
+    pub const MaxCatchupCeiling: u32 = 2_000;
     /// Per-chain ceiling on the attestor set (`MaxAttestationNodes`).
     ///
     /// Sits below RFC-0174's ~120 committee-sortition floor, so a committee large enough to need
@@ -1055,6 +1072,7 @@ impl pallet_attestation::Config for Runtime {
     type MaxChainAttestationInterval = MaxChainAttestationInterval;
     type DefaultTargetSampleSize = DefaultTargetSampleSize;
     type DefaultMaxCatchup = DefaultMaxCatchup;
+    type MaxCatchupCeiling = MaxCatchupCeiling;
     type RuntimeEvent = RuntimeEvent;
     type WeightInfo = pallet_attestation::weights::WeightInfo<Runtime>;
     // TODO make this setting useful
@@ -1081,6 +1099,10 @@ impl pallet_attestation::Config for Runtime {
 
 parameter_types! {
     pub const DefaultMaturityStrategy: &'static str = MATURITY_EVM_SAFE;
+    /// Ceiling on registered chains. The epoch hook elects attestors for every chain in one
+    /// mandatory block, so `MaxSupportedChains` x `MaxAttestors` bounds that work; see the
+    /// `epoch_hook_worst_case_fits_block` test before raising either.
+    pub const MaxSupportedChains: u32 = 32;
 }
 
 impl pallet_supported_chains::Config for Runtime {
@@ -1090,6 +1112,7 @@ impl pallet_supported_chains::Config for Runtime {
     type ChainRegistrationHandler = pallet_attestation::Pallet<Runtime>;
     type DefaultMaturityStrategy = DefaultMaturityStrategy;
     type OperatorsOrigin = EnsureRootOrOperators;
+    type MaxSupportedChains = MaxSupportedChains;
 }
 
 parameter_types! {
@@ -1251,6 +1274,9 @@ type Migrations = (
         pallet_session::migrations::v1::InitOffenceSeverity<Runtime>,
     >,
     pallet_staking::migrations::v16::MigrateV15ToV16<Runtime>,
+    // Re-derives `TotalValueLocked` from the staking ledgers of all bonded pools.
+    // Unversioned and idempotent, so it can stay in the tuple.
+    pallet_nomination_pools::migration::unversioned::TotalValueLockedSync<Runtime>,
 );
 
 pub type Executive = frame_executive::Executive<
@@ -1339,6 +1365,7 @@ mod benches {
         [pallet_randomness, Randomness]
         [pallet_membership, Operators]
         [pallet_ethereum, EthereumFinalizeBench::<Runtime>]
+        [evm_block, EvmBlockBench::<Runtime>]
     );
 }
 
@@ -1712,6 +1739,10 @@ impl_runtime_apis! {
 
         fn active_attestor_set(chain_key: ChainKey) -> Vec<AccountId> {
             Attestation::active_attestor_set(chain_key)
+        }
+
+        fn attestor_peer_registry(chain_key: ChainKey) -> attestor_primitives::PeerRegistry<AccountId> {
+            Attestation::attestor_peer_registry(chain_key)
         }
 
         fn attestation_checkpoint_interval(chain_key: ChainKey) -> u32 {
@@ -2112,7 +2143,7 @@ impl_runtime_apis! {
 
 #[cfg(test)]
 mod tests {
-    use super::{BondingDuration, Runtime, SlashDeferDuration, WeightPerGas};
+    use super::{BondingDuration, NominationPools, Runtime, SlashDeferDuration, WeightPerGas};
 
     /// Every deployed environment must keep the 7-era unbonding period.
     ///
@@ -2137,6 +2168,36 @@ mod tests {
         assert!(
             SlashDeferDuration::get() < BondingDuration::get(),
             "slash defer duration must be less than bonding duration",
+        );
+    }
+
+    /// The epoch hook elects attestors for every supported chain and applies every pending update
+    /// in a mandatory block, which no weight limit can refuse. With the chain count and per-chain
+    /// attestor count capped, its worst case is a fixed number; this keeps that number from
+    /// outgrowing the block. Half the block leaves room for the rest of `on_initialize` and the
+    /// block's extrinsics under every build profile (the devnet/testnet profile has the smallest
+    /// block).
+    #[test]
+    fn epoch_hook_worst_case_fits_block() {
+        use super::{BlockWeights, MaxAttestors, MaxSupportedChains};
+        use pallet_attestation::{WeightInfo as _, MAX_BENCHMARKED_SUPPORTED_CHAINS};
+
+        type Weights = <Runtime as pallet_attestation::Config>::WeightInfo;
+
+        let chains = MaxSupportedChains::get();
+        assert!(
+            chains <= MAX_BENCHMARKED_SUPPORTED_CHAINS,
+            "the chain cap is past the range the epoch-hook weights are benchmarked over",
+        );
+
+        let worst = Weights::force_election(MaxAttestors::get())
+            .saturating_mul(u64::from(chains))
+            .saturating_add(Weights::force_apply_updates(chains));
+        let limit = BlockWeights::get().max_block / 2;
+
+        assert!(
+            worst.all_lt(limit),
+            "epoch hook worst case {worst:?} must stay under half the block ({limit:?})",
         );
     }
 
@@ -2434,6 +2495,20 @@ mod tests {
         }
     }
 
+    /// Nomination pools receive staking events through `pallet_staking::Config::EventListeners`.
+    /// Behavioural coverage lives in `pallet_nomination_pools`' own tests; this checks the
+    /// runtime wires the listener up.
+    #[test]
+    fn nomination_pools_are_registered_as_staking_event_listeners() {
+        use core::any::TypeId;
+
+        assert_eq!(
+            TypeId::of::<<Runtime as pallet_staking::Config>::EventListeners>(),
+            TypeId::of::<NominationPools>(),
+            "pallet_staking::Config::EventListeners must be NominationPools",
+        );
+    }
+
     #[test]
     fn configured_base_extrinsic_weight_is_evm_compatible() {
         let min_ethereum_transaction_weight = WeightPerGas::get() * 21_000;
@@ -2441,6 +2516,27 @@ mod tests {
             .get(frame_support::dispatch::DispatchClass::Normal)
             .base_extrinsic;
         assert!(base_extrinsic.ref_time() <= min_ethereum_transaction_weight.ref_time());
+    }
+
+    #[test]
+    fn babe_follows_session_disabled_validators() {
+        use frame_support::traits::DisabledValidators as _;
+        use sp_runtime::BuildStorage as _;
+
+        let storage = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap();
+        sp_io::TestExternalities::new(storage).execute_with(|| {
+            let validators: Vec<super::AccountId> =
+                (1u8..=4).map(|i| super::AccountId::from([i; 32])).collect();
+            pallet_session::Validators::<Runtime>::put(validators);
+
+            type Babe = <Runtime as pallet_babe::Config>::DisabledValidators;
+            assert!(!Babe::is_disabled(1));
+            assert!(pallet_session::Pallet::<Runtime>::disable_index(1));
+            assert!(Babe::is_disabled(1));
+            assert!(!Babe::is_disabled(0));
+        });
     }
 }
 

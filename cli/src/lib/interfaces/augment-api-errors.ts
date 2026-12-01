@@ -69,7 +69,8 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             CheckpointMaintenanceInProgress: AugmentedError<ApiType>;
             /**
-             * More checkpoints sit above the patch tip than allowed by [`MAX_CHECKPOINT_SUFFIX_WIPE_TOTAL`].
+             * No longer returned: the suffix above the patch tip is drained across blocks. Kept so
+             * later variants keep their SCALE index.
              **/
             CheckpointSuffixWipeTooLarge: AugmentedError<ApiType>;
             CheckpointTargetNotFound: AugmentedError<ApiType>;
@@ -120,13 +121,22 @@ declare module '@polkadot/api-base/types/errors' {
             InvalidBlsSignature: AugmentedError<ApiType>;
             /**
              * Tried to set per-chain `MaxAttestors` above the runtime-level `MaxAttestationNodes`
-             * ceiling, or to zero. The ceiling is what `commit_attestation`'s benchmarked weight
-             * bound is measured against, so a per-chain value above it would undercharge weight.
-             * (`ActiveAttestors` is an unbounded `Vec`, so lowering the ceiling cannot invalidate
-             * stored state; the weight path clamps a stale per-chain value with `.min()`.)
+             * ceiling, to zero, or below the chain's registered or active attestor count. The
+             * ceiling is what `commit_attestation`'s benchmarked weight bound is measured against,
+             * so a per-chain value above it would undercharge weight.
              **/
             InvalidMaxAttestors: AugmentedError<ApiType>;
+            /**
+             * Tried to set `MaxCatchup` to zero, below the attestation interval, or above the
+             * runtime-level `MaxCatchupCeiling`.
+             **/
             InvalidMaxCatchup: AugmentedError<ApiType>;
+            /**
+             * Tried to set per-chain `MaxInvulnerables` to zero or above the runtime-level
+             * `MaxAttestationNodes` ceiling. Mirrors [`Error::InvalidMaxAttestors`].
+             **/
+            InvalidMaxInvulnerables: AugmentedError<ApiType>;
+            InvalidPeerKeyProof: AugmentedError<ApiType>;
             InvalidProofOfPossession: AugmentedError<ApiType>;
             InvalidTargetSampleSize: AugmentedError<ApiType>;
             /**
@@ -153,6 +163,9 @@ declare module '@polkadot/api-base/types/errors' {
             NotStash: AugmentedError<ApiType>;
             NotYourAttestor: AugmentedError<ApiType>;
             OversizedContinuityProof: AugmentedError<ApiType>;
+            PeerKeyAlreadyRegistered: AugmentedError<ApiType>;
+            PeerKeyNotRegistered: AugmentedError<ApiType>;
+            PeerKeyRegistrationChanged: AugmentedError<ApiType>;
             /**
              * Too many retired attestor key entries are queued for this stash
              **/
@@ -163,7 +176,8 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             TooManyAttestations: AugmentedError<ApiType>;
             /**
-             * More attestations remain on-chain than this dispatch can clear; splits/recovery tooling needed.
+             * No longer returned: leftover attestations are drained across blocks. Kept so later
+             * variants keep their SCALE index.
              **/
             TooManyAttestationsForForwardPatchClear: AugmentedError<ApiType>;
             /**
@@ -274,6 +288,10 @@ declare module '@polkadot/api-base/types/errors' {
             [key: string]: AugmentedError<ApiType>;
         };
         evm: {
+            /**
+             * The EIP-7702 authorization list exceeds the maximum number of entries.
+             **/
+            AuthorizationListTooLarge: AugmentedError<ApiType>;
             /**
              * Not enough balance to perform action
              **/
@@ -1005,6 +1023,11 @@ declare module '@polkadot/api-base/types/errors' {
              * archivers is due, and a no-op write would call for a restart that is not needed.
              **/
             MaturityStrategyUnchanged: AugmentedError<ApiType>;
+            /**
+             * [`Config::MaxSupportedChains`] chains are already registered. Remove one before
+             * registering another.
+             **/
+            TooManyChains: AugmentedError<ApiType>;
             /**
              * Generic error
              **/

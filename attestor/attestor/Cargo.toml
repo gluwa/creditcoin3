@@ -5,6 +5,7 @@ license.workspace = true
 name = "attestor"
 publish.workspace = true
 repository.workspace = true
+rust-version.workspace = true
 version.workspace = true
 
 [lib]
@@ -21,6 +22,7 @@ common = { path = "../common" }
 metrics = { path = "../metrics" }
 
 # Substrate / CC
+attestcoin-abi-encoding = { workspace = true }
 attestor-primitives = { workspace = true }
 bip39 = { version = "2.2.0", features = ["rand", "serde", "zeroize"] }
 bls-signatures = { workspace = true }
@@ -31,7 +33,6 @@ sp-core = { workspace = true }
 stream = { workspace = true }
 subxt = { workspace = true }
 supported-chains-primitives = { workspace = true }
-usc-abi-encoding = { workspace = true }
 
 # Ethereum
 eth = { workspace = true, default-features = true }
@@ -44,10 +45,12 @@ tokio-tungstenite = { workspace = true, features = ["url"] }
 tokio-util = "0.7"
 
 # P2P
+# gossipsub resolves to the vendored copy in attestor/vendor (see its README).
 libp2p = { workspace = true, features = [
     "tokio",
     "macros",
     "ed25519",
+    "serde",
     "dns",
     "quic",
     "tcp",
@@ -79,3 +82,6 @@ axum = { workspace = true }
 # Misc
 rand = { workspace = true, features = ["std_rng"] }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

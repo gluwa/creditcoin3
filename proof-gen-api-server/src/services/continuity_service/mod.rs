@@ -46,6 +46,27 @@ pub struct ChainState {
     /// Heights currently being filled, so concurrent misses for one block share a single
     /// fetch+build instead of each doing their own.
     pub in_flight_fills: std::sync::Mutex<HashMap<u64, Arc<tokio::sync::Notify>>>,
+    /// When this chain's source-chain probe (archiver readiness + source tip read) last
+    /// passed. `None` until the first pass. Lets `/health` ride out short source-RPC blips: a
+    /// failing probe only counts once it has been failing for [`SOURCE_PROBE_GRACE`].
+    pub last_source_probe_ok: std::sync::Mutex<Option<Instant>>,
+}
+
+/// How long a chain's source probe may keep failing, after its last pass, before `/health`
+/// and `/readyz` report it. Single misses of the 2 s tip read made the Better Stack monitor
+/// page on cc3-testnet while every replica kept serving proofs; a source chain that stays
+/// unreachable for longer than this still turns the replica degraded and not ready.
+pub const SOURCE_PROBE_GRACE: Duration = Duration::from_secs(180);
+
+/// Whether a chain whose source probe just failed still counts as healthy: it passed within
+/// the last `grace`. A chain that never passed gets no grace, so a replica that boots against
+/// a dead source chain reports it at once.
+pub(crate) fn within_source_probe_grace(
+    last_ok: Option<Instant>,
+    now: Instant,
+    grace: Duration,
+) -> bool {
+    last_ok.is_some_and(|ok| now.saturating_duration_since(ok) < grace)
 }
 
 impl ChainState {
@@ -235,7 +256,23 @@ pub struct Readiness {
 /// Bounded retry for the startup snapshot reads. A transient cc3 blip must not turn into an
 /// empty cache; a persistent failure is fatal so the orchestrator restarts a replica that
 /// cannot seed instead of it serving wrong `BlockNotReady`s until someone notices.
-async fn retry_startup<T, F, Fut>(what: &str, mut op: F) -> anyhow::Result<T>
+///
+/// An on-chain attestation clear still draining is not a failure: it ends on its own after
+/// many blocks, so those reads wait up to [`CLEANUP_WAIT_LIMIT`] without using up the attempts.
+async fn retry_startup<T, F, Fut>(what: &str, op: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    retry_startup_with(what, op, CLEANUP_WAIT_INTERVAL, CLEANUP_WAIT_LIMIT).await
+}
+
+async fn retry_startup_with<T, F, Fut>(
+    what: &str,
+    mut op: F,
+    cleanup_interval: Duration,
+    cleanup_limit: Duration,
+) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
@@ -243,9 +280,21 @@ where
     const ATTEMPTS: usize = 5;
     let mut delay = Duration::from_millis(250);
     let mut last_err = None;
-    for attempt in 1..=ATTEMPTS {
+    let mut cleanup_wait_started: Option<Instant> = None;
+    let mut attempt = 1;
+    while attempt <= ATTEMPTS {
         match op().await {
             Ok(value) => return Ok(value),
+            Err(err) if is_cleanup_in_progress(&err) => {
+                let started = *cleanup_wait_started.get_or_insert_with(Instant::now);
+                if started.elapsed() >= cleanup_limit {
+                    return Err(err.context(format!(
+                        "{what}: attestation cleanup still running after {cleanup_limit:?}"
+                    )));
+                }
+                tracing::warn!(what, error = %err, "⚠️ 🔗 attestation cleanup draining, waiting");
+                tokio::time::sleep(cleanup_interval).await;
+            }
             Err(err) => {
                 tracing::warn!(
                     what,
@@ -259,12 +308,89 @@ where
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(Duration::from_secs(2));
                 }
+                attempt += 1;
             }
         }
     }
     Err(last_err
         .unwrap_or_else(|| anyhow::anyhow!("no error captured"))
         .context(format!("{what}: failed after {ATTEMPTS} attempts")))
+}
+
+/// Longest a startup read waits for an on-chain attestation clear to finish draining.
+const CLEANUP_WAIT_LIMIT: Duration = Duration::from_secs(10 * 60);
+const CLEANUP_WAIT_INTERVAL: Duration = Duration::from_secs(5);
+
+fn is_cleanup_in_progress(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<cc_client::Error>(),
+            Some(cc_client::Error::AttestationCleanupInProgress(_))
+        )
+    })
+}
+
+#[cfg(test)]
+mod retry_startup_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn cleanup_err() -> anyhow::Error {
+        anyhow::Error::new(cc_client::Error::AttestationCleanupInProgress(7))
+            .context("Failed to fetch attestations")
+    }
+
+    #[tokio::test]
+    async fn waits_through_cleanup_without_using_attempts() {
+        let calls = AtomicUsize::new(0);
+        let out = retry_startup_with(
+            "attestations",
+            || async {
+                // More cleanup errors than `ATTEMPTS`: they must not count against it.
+                if calls.fetch_add(1, Ordering::SeqCst) < 8 {
+                    Err(cleanup_err())
+                } else {
+                    Ok(42)
+                }
+            },
+            Duration::from_millis(1),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(out.unwrap(), 42);
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_cleanup_outlasts_the_limit() {
+        let err = retry_startup_with::<(), _, _>(
+            "attestations",
+            || async { Err(cleanup_err()) },
+            Duration::from_millis(1),
+            Duration::from_millis(20),
+        )
+        .await
+        .unwrap_err();
+        assert!(is_cleanup_in_progress(&err));
+    }
+
+    #[tokio::test]
+    async fn other_errors_still_exhaust_attempts() {
+        let calls = AtomicUsize::new(0);
+        let err = retry_startup_with::<(), _, _>(
+            "attestations",
+            || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(anyhow::anyhow!("boom"))
+            },
+            Duration::from_millis(1),
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(!is_cleanup_in_progress(&err));
+    }
 }
 
 /// Result of [`ContinuityService::cc3_cache_freshness`].
@@ -487,6 +613,7 @@ impl ContinuityService {
                     checkpoint_interval: AtomicU64::new(checkpoint_interval),
                     attestation_interval: AtomicU64::new(attestation_interval),
                     last_cache_advance: std::sync::Mutex::new(Instant::now()),
+                    last_source_probe_ok: std::sync::Mutex::new(None),
                     fill_permits: Arc::new(tokio::sync::Semaphore::new(
                         cache_config.max_concurrent_block_fills.get(),
                     )),
@@ -1055,7 +1182,7 @@ impl ContinuityService {
         };
 
         if let Some(&header_number) = header_numbers.iter().find(|h| **h > latest_attested) {
-            tracing::warn!(
+            tracing::debug!(
                 requested_block = header_number,
                 latest_attested,
                 chain_key,
@@ -1197,19 +1324,54 @@ impl ContinuityService {
         }
     }
 
-    /// Health check for ETH RPC connectivity
+    /// Health check for source-chain connectivity on every chain.
+    ///
+    /// The chains are probed concurrently, so one slow chain cannot run out the caller's
+    /// budget for the others. A chain whose probe fails within [`SOURCE_PROBE_GRACE`] of its
+    /// last pass is logged and still counted as healthy; only a chain that has been failing
+    /// for longer (or never passed) fails the check.
     pub async fn check_eth_connectivity(&self) -> anyhow::Result<()> {
-        for (chain_key, chain) in &self.chains {
-            chain
-                .builder
-                .eth_provider
-                .is_healthy()
-                .await
-                .map_err(|e| anyhow::anyhow!("eth RPC chain {chain_key}: {e}"))?
-                .then_some(())
-                .ok_or_else(|| anyhow::anyhow!("eth RPC chain {chain_key} is unhealthy"))?;
+        let probes = self.chains.iter().map(|(chain_key, chain)| async move {
+            (
+                *chain_key,
+                chain,
+                chain.builder.eth_provider.is_healthy().await,
+            )
+        });
+        let results = futures::future::join_all(probes).await;
+
+        let now = Instant::now();
+        let mut failing = Vec::new();
+        for (chain_key, chain, result) in results {
+            let mut last_ok = chain
+                .last_source_probe_ok
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let error = match result {
+                Ok(true) => {
+                    *last_ok = Some(now);
+                    continue;
+                }
+                Ok(false) => "unhealthy".to_owned(),
+                Err(err) => format!("{err:#}"),
+            };
+            if within_source_probe_grace(*last_ok, now, SOURCE_PROBE_GRACE) {
+                tracing::warn!(
+                    chain_key,
+                    %error,
+                    failing_for_secs = last_ok.map(|ok| now.saturating_duration_since(ok).as_secs()),
+                    grace_secs = SOURCE_PROBE_GRACE.as_secs(),
+                    "🩺 source-chain probe failed; within grace, still reported healthy"
+                );
+            } else {
+                failing.push(format!("eth RPC chain {chain_key}: {error}"));
+            }
         }
-        Ok(())
+        if failing.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(failing.join("; ")))
+        }
     }
 
     /// Returns the latest attested height in the in-memory cache for a chain.

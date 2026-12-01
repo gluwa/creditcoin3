@@ -163,6 +163,33 @@ declare module '@polkadot/api-base/types/storage' {
                 [u64]
             > &
                 QueryableStorageEntry<ApiType, [u64]>;
+            /**
+             * Stake bonded for each attestor at registration, settled on unregistration. Attestors
+             * registered before this map existed have no entry and fall back to the current
+             * [`MinBondRequirement`].
+             **/
+            attestorCollateral: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: u64 | AnyNumber | Uint8Array,
+                    arg2: AccountId32 | string | Uint8Array,
+                ) => Observable<Option<u128>>,
+                [u64, AccountId32]
+            > &
+                QueryableStorageEntry<ApiType, [u64, AccountId32]>;
+            /**
+             * Separate maps preserve the SCALE layout of existing Attestors records. Missing keys
+             * are allowed during rollout; registration is optional until an operator enables it.
+             **/
+            attestorPeerKeys: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: u64 | AnyNumber | Uint8Array,
+                    arg2: AccountId32 | string | Uint8Array,
+                ) => Observable<Option<U8aFixed>>,
+                [u64, AccountId32]
+            > &
+                QueryableStorageEntry<ApiType, [u64, AccountId32]>;
             attestors: AugmentedQuery<
                 ApiType,
                 (
@@ -331,6 +358,24 @@ declare module '@polkadot/api-base/types/storage' {
             minBondRequirement: AugmentedQuery<
                 ApiType,
                 (arg: u64 | AnyNumber | Uint8Array) => Observable<u128>,
+                [u64]
+            > &
+                QueryableStorageEntry<ApiType, [u64]>;
+            /**
+             * One controller per networking identity on each source chain.
+             **/
+            peerKeyOwner: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: u64 | AnyNumber | Uint8Array,
+                    arg2: U8aFixed | string | Uint8Array,
+                ) => Observable<Option<AccountId32>>,
+                [u64, U8aFixed]
+            > &
+                QueryableStorageEntry<ApiType, [u64, U8aFixed]>;
+            peerRegistrationRequired: AugmentedQuery<
+                ApiType,
+                (arg: u64 | AnyNumber | Uint8Array) => Observable<bool>,
                 [u64]
             > &
                 QueryableStorageEntry<ApiType, [u64]>;
@@ -1792,6 +1837,12 @@ declare module '@polkadot/api-base/types/storage' {
                 [u64]
             > &
                 QueryableStorageEntry<ApiType, [u64]>;
+            /**
+             * Number of entries in [`SupportedChains`], kept in lock-step with it so the
+             * [`Config::MaxSupportedChains`] check in `register_chain` is O(1).
+             **/
+            supportedChainsCount: AugmentedQuery<ApiType, () => Observable<u32>, []> &
+                QueryableStorageEntry<ApiType, []>;
             /**
              * Generic query
              **/

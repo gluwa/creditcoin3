@@ -96,23 +96,22 @@ jobs:
           # This workflow sets the build environment (CXXFLAGS, toolchain setup), and it also
           # holds the workspace-opt-level override generation, which the key covers only
           # through this hash. If that generation moves into a script, add the script here.
-          SELF=$(git ls-files -s -- .github/workflows/build-native.yml | sha256sum | cut -c1-12)
+          # The pinned compiler installer also affects the generated build inputs.
+          SELF=$(git ls-files -s -- .github/workflows/build-native.yml .github/install-protoc.sh | sha256sum | cut -c1-12)
           OPTS=$(printf '%s' "$BUILD_OPTIONS" | sha256sum | cut -c1-12)
           echo "key=native-bins-v1-${RUNNER_OS}-${RUNNER_ARCH}-${OPTS}-${SELF}-${SOURCES}" >> "$GITHUB_OUTPUT"
 
       - name: Restore binaries built from the same sources
         id: bin-cache
         if: ${{ steps.bin-key.outputs.key != '' }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.NATIVE_OUTPUTS }}
           key: ${{ steps.bin-key.outputs.key }}
 
       - name: Install protobuf
         if: ${{ steps.bin-cache.outputs.cache-hit != 'true' }}
-        uses: arduino/setup-protoc@v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/install-protoc.sh
 
       - name: Install libclang
         if: ${{ steps.bin-cache.outputs.cache-hit != 'true' }}
@@ -181,7 +180,7 @@ jobs:
 
       - name: Restore the wasm build
         if: ${{ steps.bin-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: target/*/wbuild
           key: ${{ steps.wasm-key.outputs.key }}
@@ -243,14 +242,14 @@ jobs:
 
       - name: Save the wasm build
         if: ${{ steps.bin-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.ref_type != 'tag' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: target/*/wbuild
           key: ${{ steps.wasm-key.outputs.key }}
 
       - name: Save the binaries for identical source trees
         if: ${{ inputs.reuse-binaries && steps.bin-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.ref_type != 'tag' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.NATIVE_OUTPUTS }}
           key: ${{ steps.bin-key.outputs.key }}
@@ -274,7 +273,7 @@ jobs:
       - name: Restore subxt binary
         id: subxt-cache
         if: ${{ inputs.build-subxt }}
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/subxt
           key: subxt-cli-0.44.3-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTC_VERSION }}

@@ -32,7 +32,9 @@ use crate::pallet::{Call, Config, MaxCatchup, Pallet};
 ///
 /// * calls signed by accounts that are not in the active attestor set for the target chain, and
 /// * calls for an attestation digest that is already stored on chain (or has been superseded by a
-///   later checkpoint).
+///   later checkpoint), and
+/// * calls whose continuity proof builds on a digest other than the chain's latest one (a rival
+///   quorum on an anchor another attestation has already extended).
 ///
 /// These rejections happen *before* fees are charged, eliminating the drain vector where
 /// attestors lose a race and still pay the inclusion fee.
@@ -58,6 +60,39 @@ use crate::pallet::{Call, Config, MaxCatchup, Pallet};
 /// Other calls are passed through untouched. The extension carries no implicit payload and no
 /// state between `validate` and dispatch, so `Implicit`, `Val` and `Pre` are all `()` and all the
 /// logic lives in `validate`.
+///
+/// # Maintaining this extension (read before editing, including AI assistants)
+///
+/// This extension decides who pays for a failed `commit_attestation`, and mistakes here cost
+/// attestors real money. #1445 tightened the continuity rule in dispatch without mirroring it
+/// here, so lost races were included, failed with `InvalidAttestationContinuityProofTail`, and
+/// paid the full fee, which steadily drained honest attestors' balances.
+///
+/// Invariants to keep:
+///
+/// 1. **Mirror every race-loser rule.** Any dispatch check that an *honest, active* attestor can
+///    fail just by losing a submission race (already-attested digest, height at or below
+///    `LastDigest`, proof built on a superseded anchor) must also reject here with
+///    `InvalidTransaction::Stale`. When you tighten `validate_attestation` or
+///    `validate_attestation_continuity`, ask whether a race loser can now hit the new error; if
+///    yes, add the cheap check here. Call a pallet helper rather than reimplementing the rule, so
+///    the two sides cannot drift.
+/// 2. **Cheap checks run for every source, including `InBlock`.** That is what lets the block
+///    builder skip a loser once the winner is applied earlier in the same block. Do not gate them
+///    on `source`.
+/// 3. **Expensive checks stay out of `InBlock`.** The extension declares zero weight; the full
+///    `validate_attestation` (BLS aggregate) is pool-only and must not make a transaction invalid,
+///    only withhold the tag.
+/// 4. **Non-active signers are never rejected before dispatch.** They must reach dispatch and pay,
+///    otherwise anyone could spam the pool for free. Keep the race-loser rejections behind
+///    `is_active`.
+///
+/// Tests that pin this behaviour; do not weaken them to make a change pass:
+/// * unit: `prevalidate_attestation_commit_extension` in `tests.rs`, especially
+///   `prevalidate_rejects_a_rival_built_on_a_superseded_anchor`;
+/// * integration: `cli/src/test/blockchain-tests/pallets/attestation/commit-attestation-pool-tag`
+///   and `commit-attestation-stale-anchor` (`.test.ts`), which run against a real node and check
+///   the attestor's balance.
 #[derive(Encode, Decode, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
 #[scale_info(skip_type_params(T))]
 pub struct PrevalidateAttestationCommit<T>(PhantomData<fn(T)>);
@@ -148,7 +183,17 @@ where
                 // `check_duplicate` now also enforces the strictly-monotonic per-chain height
                 // (via `LastDigest`), so a race loser resubmitting an already-attested height — or
                 // a quorum trying a competing digest for that height — is rejected here before fees.
-                if is_active && Pallet::<T>::check_duplicate(attestation) {
+                //
+                // `extends_stale_digest` covers the other race loser: a *higher* height built on
+                // the same anchor as an attestation that has since landed. Dispatch rejects it
+                // (`InvalidAttestationContinuityProofTail`), so without this check it is included
+                // and pays the full fee. It is a storage read and a comparison, so unlike the full
+                // check below it also runs `InBlock`, where it lets the block builder skip the
+                // loser once the winner is applied earlier in the same block.
+                if is_active
+                    && (Pallet::<T>::check_duplicate(attestation)
+                        || Pallet::<T>::extends_stale_digest(attestation))
+                {
                     return Err(TransactionValidityError::Invalid(InvalidTransaction::Stale));
                 }
 
