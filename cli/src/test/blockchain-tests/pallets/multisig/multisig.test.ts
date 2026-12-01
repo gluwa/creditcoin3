@@ -55,19 +55,29 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'multisig', (): void => {
                 .catch((error) => reject(new Error(error)));
         });
 
-    // signers[0] opens the operation with the full call, signers[1] approves it with the full
-    // call, which reaches the threshold and executes it. Resolves with the executing block's events.
+    // Executes `call` through the 2-of-3 multisig. If no operation for it is pending, signers[0]
+    // opens one; a signer who hasn't approved yet then supplies the second approval, which reaches
+    // the threshold. Resuming a pending operation matters when an earlier attempt stopped after the
+    // first approval: opening it again would fail with `NoTimepoint`.
+    // Resolves with the executing block's events.
     const twoOfThree = async (call: SubmittableExtrinsic<'promise'>): Promise<EventRecord[]> => {
         const { weight } = await call.paymentInfo(multisig);
-        const [first, second] = signers;
+        const pendingOp = () => api.query.multisig.multisigs(multisig, call.method.hash) as Promise<any>;
 
-        await inBlock(api.tx.multisig.asMulti(THRESHOLD, others(first), null, call.method, weight), first);
-
-        const pending: any = await api.query.multisig.multisigs(multisig, call.method.hash);
+        let pending = await pendingOp();
+        if (pending.isNone) {
+            await inBlock(
+                api.tx.multisig.asMulti(THRESHOLD, others(signers[0]), null, call.method, weight),
+                signers[0],
+            );
+            pending = await pendingOp();
+        }
         expect(pending.isSome).toBe(true);
-        const { when } = pending.unwrap();
+        const { when, approvals } = pending.unwrap();
 
-        return inBlock(api.tx.multisig.asMulti(THRESHOLD, others(second), when, call.method, weight), second);
+        const next = signers.find((s) => !approvals.some((a: any) => a.eq(s.address)));
+        if (!next) throw new Error('every signer already approved the pending operation');
+        return inBlock(api.tx.multisig.asMulti(THRESHOLD, others(next), when, call.method, weight), next);
     };
 
     const expectExecuted = (events: EventRecord[]) => {
@@ -104,10 +114,13 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'multisig', (): void => {
 
     afterAll(async () => {
         // If the sudo test failed half way, give the key back so later suites still have sudo.
-        if ((await sudoKey()) === multisig) {
-            await twoOfThree(api.tx.sudo.setKey(root.address));
+        try {
+            if ((await sudoKey()) === multisig) {
+                await twoOfThree(api.tx.sudo.setKey(root.address));
+            }
+        } finally {
+            await api.disconnect();
         }
-        await api.disconnect();
     }, 120_000);
 
     test('executes a call once two of three signers approve', async () => {
@@ -160,8 +173,17 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'multisig', (): void => {
             expect((sudid.data[0] as any).isOk).toBe(true);
             expect((await api.query.system.account(target)).data.free.toString()).toEqual(amount);
 
-            // Hand the key back through the multisig itself.
-            expectExecuted(await twoOfThree(api.tx.sudo.setKey(root.address)));
+            // Hand the key back through the multisig itself. signers[1] opens the operation first, so
+            // twoOfThree has to resume it (as afterAll would after a half-finished handback) and
+            // pick the signer that hasn't approved yet.
+            const handback = api.tx.sudo.setKey(root.address);
+            const { weight } = await handback.paymentInfo(multisig);
+            await inBlock(
+                api.tx.multisig.asMulti(THRESHOLD, others(signers[1]), null, handback.method, weight),
+                signers[1],
+            );
+            expect(await sudoKey()).toEqual(multisig);
+            expectExecuted(await twoOfThree(handback));
             expect(await sudoKey()).toEqual(root.address);
         },
         240_000,
