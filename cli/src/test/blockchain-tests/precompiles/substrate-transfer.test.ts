@@ -52,7 +52,10 @@ describe('Precompile: transfer_substrate()', (): void => {
     });
 
     beforeEach(async () => {
-        gasPrice = (await provider.getFeeData()).gasPrice;
+        // Leave headroom over the current price: a block that uses its full weight, such as an era
+        // change, raises the base fee by 12.5% and the pool then drops a transaction priced below
+        // it, so the test waits forever. A legacy transaction still pays exactly `gasPrice`.
+        gasPrice = (await provider.getFeeData()).gasPrice * 2n;
     });
 
     test('should work when caller has enough funds', async () => {
