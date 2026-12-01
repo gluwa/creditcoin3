@@ -35,7 +35,7 @@ name: write-ability-e2e
       contracts-ref:
         description: Full compatible contracts commit SHA
         type: string
-        default: 55709ffbf238c2ab23fff7355ce0a93fbb65061e
+        default: 9ba94c9d47c6aed44f57cb8428387183a985bf5c
       scenarios:
         description: Comma-separated E2E scenarios
         type: string
@@ -66,7 +66,7 @@ name: write-ability-e2e
         default: 0d4540c63df70907ead273d8f6c8ce7af1f1dcce
       contracts-ref:
         type: string
-        default: 55709ffbf238c2ab23fff7355ce0a93fbb65061e
+        default: 9ba94c9d47c6aed44f57cb8428387183a985bf5c
       scenarios:
         type: string
         default: happy-path,durable-restart,attestor-rotation
@@ -106,7 +106,7 @@ jobs:
           CREDITCOIN_ARTIFACT_ID: ${{ inputs.creditcoin-artifact-id }}
           RELAYER_REPOSITORY: ${{ inputs.relayer-repository || 'gluwa/asc-message-relayer' }}
           RELAYER_REF: ${{ inputs.relayer-ref || '0d4540c63df70907ead273d8f6c8ce7af1f1dcce' }}
-          CONTRACTS_REF: ${{ inputs.contracts-ref || '55709ffbf238c2ab23fff7355ce0a93fbb65061e' }}
+          CONTRACTS_REF: ${{ inputs.contracts-ref || '9ba94c9d47c6aed44f57cb8428387183a985bf5c' }}
           SCENARIOS: ${{ inputs.scenarios || 'happy-path,durable-restart,attestor-rotation' }}
           CONTRACTS_TOKEN: ${{ secrets.GLUWA_BOT_TOKEN }}
         run: |
