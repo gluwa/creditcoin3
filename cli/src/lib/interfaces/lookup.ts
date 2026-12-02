@@ -3658,9 +3658,9 @@ export default {
         _enum: ['Ongoing'],
     },
     /**
-     * Lookup463: frame_system::extensions::check_non_zero_sender::CheckNonZeroSender<T>
+     * Lookup463: creditcoin3_runtime::check_sender::CheckSender<T>
      **/
-    FrameSystemExtensionsCheckNonZeroSender: 'Null',
+    Creditcoin3RuntimeCheckSender: 'Null',
     /**
      * Lookup464: frame_system::extensions::check_spec_version::CheckSpecVersion<T>
      **/
