@@ -13,6 +13,7 @@ import type {
     AttestorPrimitivesBlockContinuityProof,
     AttestorPrimitivesChainEncodingVersion,
     AttestorPrimitivesSignedAttestation,
+    Creditcoin3RuntimeCheckSender,
     Creditcoin3RuntimeOpaqueSessionKeys,
     Creditcoin3RuntimeOriginCaller,
     Creditcoin3RuntimeProxyFilter,
@@ -69,7 +70,6 @@ import type {
     FrameSystemEvent,
     FrameSystemEventRecord,
     FrameSystemExtensionsCheckGenesis,
-    FrameSystemExtensionsCheckNonZeroSender,
     FrameSystemExtensionsCheckNonce,
     FrameSystemExtensionsCheckSpecVersion,
     FrameSystemExtensionsCheckTxVersion,
@@ -268,6 +268,7 @@ declare module '@polkadot/types/types/registry' {
         AttestorPrimitivesBlockContinuityProof: AttestorPrimitivesBlockContinuityProof;
         AttestorPrimitivesChainEncodingVersion: AttestorPrimitivesChainEncodingVersion;
         AttestorPrimitivesSignedAttestation: AttestorPrimitivesSignedAttestation;
+        Creditcoin3RuntimeCheckSender: Creditcoin3RuntimeCheckSender;
         Creditcoin3RuntimeOpaqueSessionKeys: Creditcoin3RuntimeOpaqueSessionKeys;
         Creditcoin3RuntimeOriginCaller: Creditcoin3RuntimeOriginCaller;
         Creditcoin3RuntimeProxyFilter: Creditcoin3RuntimeProxyFilter;
@@ -324,7 +325,6 @@ declare module '@polkadot/types/types/registry' {
         FrameSystemEvent: FrameSystemEvent;
         FrameSystemEventRecord: FrameSystemEventRecord;
         FrameSystemExtensionsCheckGenesis: FrameSystemExtensionsCheckGenesis;
-        FrameSystemExtensionsCheckNonZeroSender: FrameSystemExtensionsCheckNonZeroSender;
         FrameSystemExtensionsCheckNonce: FrameSystemExtensionsCheckNonce;
         FrameSystemExtensionsCheckSpecVersion: FrameSystemExtensionsCheckSpecVersion;
         FrameSystemExtensionsCheckTxVersion: FrameSystemExtensionsCheckTxVersion;
