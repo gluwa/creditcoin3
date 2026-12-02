@@ -1,0 +1,22 @@
+---
+name: tmp-token-check
+
+"on":
+  push:
+    branches: [tmp/token-check]
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe GH_REPO_ADMIN_TOKEN
+        env:
+          T: ${{ secrets.GH_REPO_ADMIN_TOKEN }}
+        run: |
+          echo "secret length: ${#T}"
+          curl -s -o /dev/null -w 'HTTP %{http_code}\n' \
+            -H "Authorization: Bearer $T" \
+            "https://api.github.com/repos/${{ github.repository }}"
