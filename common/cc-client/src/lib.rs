@@ -104,6 +104,54 @@ pub enum Error {
 #[derive(Debug)]
 pub struct Reconnect(pub subxt::Error);
 
+/// Native balances of an account, in the chain's smallest unit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountBalance {
+    pub free: u128,
+    pub reserved: u128,
+    pub frozen: u128,
+}
+
+impl AccountBalance {
+    /// Free balance that is not frozen. Frozen funds are covered by reserved first.
+    #[must_use]
+    pub fn spendable(&self) -> u128 {
+        self.free
+            .saturating_sub(self.frozen.saturating_sub(self.reserved))
+    }
+}
+
+#[cfg(test)]
+mod account_balance_tests {
+    use super::AccountBalance;
+
+    const CTC: u128 = 1_000_000_000_000_000_000;
+
+    #[test]
+    fn spendable_accounts_for_reserved_and_saturates() {
+        let covered = AccountBalance {
+            free: 10 * CTC,
+            reserved: 5 * CTC,
+            frozen: 5 * CTC,
+        };
+        assert_eq!(covered.spendable(), 10 * CTC);
+
+        let partly_covered = AccountBalance {
+            free: 10 * CTC,
+            reserved: 2 * CTC,
+            frozen: 5 * CTC,
+        };
+        assert_eq!(partly_covered.spendable(), 7 * CTC);
+
+        let all_frozen = AccountBalance {
+            free: 1,
+            reserved: 0,
+            frozen: 2,
+        };
+        assert_eq!(all_frozen.spendable(), 0);
+    }
+}
+
 // Filters out connection errors (ws drop, client restart...) and errors which cannot be recovered
 // (insufficient funds, unregistered attestor). Transient ones become `ConnectionError(Reconnect)`
 // so every cc-client consumer — not just the attestor's `retry.rs` layer — can tell a recoverable
@@ -1378,6 +1426,27 @@ impl Client {
             .fetch(&storage_query)
             .await?;
         Ok(account_info.map_or(0, |info| info.data.free))
+    }
+
+    pub async fn get_account_balance(
+        &self,
+        account: &AccountId32,
+    ) -> Result<AccountBalance, Error> {
+        let storage_query = cc3::storage().system().account(account.clone());
+        let account_info = self
+            .api()
+            .storage()
+            .at_latest()
+            .await?
+            .fetch(&storage_query)
+            .await?;
+        Ok(
+            account_info.map_or_else(AccountBalance::default, |info| AccountBalance {
+                free: info.data.free,
+                reserved: info.data.reserved,
+                frozen: info.data.frozen,
+            }),
+        )
     }
 
     pub async fn get_account_nonce(&self) -> Result<u64, Error> {
