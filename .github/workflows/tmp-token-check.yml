@@ -17,6 +17,8 @@ jobs:
           T: ${{ secrets.GH_REPO_ADMIN_TOKEN }}
         run: |
           echo "secret length: ${#T}"
-          curl -s -o /dev/null -w 'HTTP %{http_code}\n' \
-            -H "Authorization: Bearer $T" \
-            "https://api.github.com/repos/${{ github.repository }}"
+          echo -n "owner: "; curl -s -H "Authorization: Bearer $T" https://api.github.com/user | jq -r '.login // .message'
+          curl -s -D - -o /dev/null -H "Authorization: Bearer $T" https://api.github.com/user \
+            | grep -i -E '^(github-authentication-token-expiration|x-oauth-scopes|x-accepted-github-permissions):' || echo "no token headers"
+          curl -s -o /dev/null -w 'runners endpoint: HTTP %{http_code}\n' \
+            -H "Authorization: Bearer $T" "https://api.github.com/repos/${{ github.repository }}/actions/runners"
