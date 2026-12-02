@@ -49,6 +49,57 @@
           "name": "Traffic simulator Sepolia account."
         }
       ]
+    },
+    {
+      "name": "Creditcoin3 Testnet attestors",
+      "type": "substrate",
+      "customThreshold": 30,
+      "accounts": [
+        {
+          "address": "5FETTaHnq7YztrWKz7wqrMTngyRgmYH3987esUeM52phGiLx",
+          "name": "Testnet sepolia attestor 1"
+        },
+        {
+          "address": "5FUTUWzWo1pKoDVdfJfjr8k1WMhiB7rpJGSh1ih4Nw4NuZSR",
+          "name": "Testnet sepolia attestor 2"
+        },
+        {
+          "address": "5Fh5wev5834t19B6kcjnPaBrneB2ZtC8ugy4BzqaGEhWDYEf",
+          "name": "Testnet sepolia attestor bootnode"
+        },
+        {
+          "address": "5CaKRDsrFUrq2pkJuPEmpXZanxWLiciQYYjDBQFoRJS86EqJ",
+          "name": "Testnet secondary sepolia attestor 1"
+        },
+        {
+          "address": "5HQjPmL9huvQA4dT8ZTJEZinFiSTFMe4dJ9PKZwZZFyqdD2N",
+          "name": "Testnet secondary sepolia attestor 2"
+        },
+        {
+          "address": "5Da32GbeZCSXMrZZy7BNf4mN6NEg6xDsVgW7BNNcBK3ktKB8",
+          "name": "Testnet secondary sepolia attestor 3"
+        },
+        {
+          "address": "5DLb4CQvYHmLR2i1pZ4j9VZJkNSddtPgmpJNifqCcpvepPmB",
+          "name": "Testnet eth-mainnet attestor 1"
+        },
+        {
+          "address": "5Dk6iH7TUcxvmyGhohFUpD8jViqYFgdrA81E2xxsybqvkH9D",
+          "name": "Testnet eth-mainnet attestor 2"
+        },
+        {
+          "address": "5CtbwybMmtx2JwERcoswxWyWYghzgF3eFZaevbXVriRvpZKx",
+          "name": "Testnet eth-mainnet attestor bootnode"
+        },
+        {
+          "address": "5F6QZPkdLrU5TEzTx6c5mqFGpjZQKmVF5zS51FzZJdU4AH5J",
+          "name": "Testnet bsc-testnet attestor bootnode"
+        },
+        {
+          "address": "5CQJDne5kJLjqCTM34ixUPrQKYaL4TxrLFJe9weYb37rq2r2",
+          "name": "Testnet bsc-mainnet attestor bootnode"
+        }
+      ]
     }
   ]
 }
