@@ -898,6 +898,7 @@ jobs:
         if: always()
         run: |
           ONCHAIN=/var/tmp/integration-test-attestor-network/onchain.csv
+          GRID=/var/tmp/integration-test-attestor-network/onchain.grid.csv
           OVERLAP=/var/tmp/integration-test-attestor-network/builder.overlap.csv
 
           if [ ! -s "$ONCHAIN" ]; then
@@ -905,16 +906,21 @@ jobs:
             exit 1
           fi
 
+          # The builder only walks the 100-block grid, but a catch-up commit also checkpoints its
+          # head when that is off the grid. Compare the grid rows and only list the others.
+          awk -F, '$1 % 100 == 0' "$ONCHAIN" > "$GRID"
+          echo "Off-grid on-chain checkpoints, not compared: $(awk -F, '$1 % 100 != 0 {printf "%s ", $1}' "$ONCHAIN")"
+
           # Keep only builder rows whose block number appears on-chain (drops genesis and any
           # builder checkpoints ahead of what attestors have attested so far).
-          awk -F, 'NR==FNR{seen[$1]=1; next} seen[$1]' "$ONCHAIN" "$BUILDER_CSV" > "$OVERLAP"
+          awk -F, 'NR==FNR{seen[$1]=1; next} seen[$1]' "$GRID" "$BUILDER_CSV" > "$OVERLAP"
 
           if [ ! -s "$OVERLAP" ]; then
             echo "No overlapping block numbers between builder CSV and on-chain CSV" >&2
             exit 1
           fi
 
-          diff -u "$ONCHAIN" "$OVERLAP"
+          diff -u "$GRID" "$OVERLAP"
 
       - name: Build checkpoint-verifier
         if: always()
