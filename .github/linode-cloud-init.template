@@ -1,5 +1,9 @@
 #cloud-config
 
+# no password SSH logins & no direct root logins; access is via ubuntu@ + keys only
+ssh_pwauth: false
+disable_root: true
+
 users:
   - default
   - name: ubuntu
