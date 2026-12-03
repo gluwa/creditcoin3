@@ -1,0 +1,131 @@
+import { SubmittableExtrinsic } from '@polkadot/api/types';
+import type { SpRuntimeDispatchError } from '@polkadot/types/lookup';
+import { WebSocketProvider, ethers } from 'ethers';
+
+import { newApi, ApiPromise, KeyringPair } from '../../../../lib';
+import { parseAmount } from '../../../../commands/options';
+import { randomTestAccount } from '../../../integration-tests/helpers';
+import { describeIf, dispatchErrorName, sudoInBlock, testIf } from '../../../utils';
+
+// These tests halt user transactions network-wide. Only do that on a node we started ourselves,
+// never on a shared network a global setup points at with a real sudo seed.
+const IS_LOCAL_NODE = /^wss?:\/\/(127\.0\.0\.1|localhost)[:/]/.test((global as any).CREDITCOIN_API_URL ?? '');
+
+describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => {
+    let api: ApiPromise;
+    let provider: WebSocketProvider;
+    let alith: ethers.Wallet;
+    let root: KeyringPair;
+    let user: KeyringPair;
+
+    const TRANSFER_KEEP_ALIVE = { pallet: 'Balances', call: 'transfer_keep_alive' };
+
+    // Signs and sends `tx`, resolving with its dispatch error (null on success) once it is in a block.
+    const inBlock = (tx: SubmittableExtrinsic<'promise'>, signer: KeyringPair): Promise<string | null> =>
+        new Promise((resolve, reject) => {
+            let unsubscribe: (() => void) | undefined;
+            tx.signAndSend(signer, { nonce: -1 }, ({ dispatchError, status }) => {
+                if (status.isInBlock || status.isFinalized) {
+                    unsubscribe?.();
+                    resolve(dispatchErrorName(api, (dispatchError as SpRuntimeDispatchError | undefined) ?? null));
+                } else if (status.isDropped || status.isInvalid || status.isUsurped) {
+                    unsubscribe?.();
+                    reject(new Error(`extrinsic was not included: ${status.type}`));
+                }
+            })
+                .then((unsub) => {
+                    unsubscribe = unsub;
+                })
+                .catch((error) => reject(new Error(error)));
+        });
+
+    const sudo = async (call: SubmittableExtrinsic<'promise'>) => {
+        const { innerError } = await sudoInBlock(api, root, call);
+        expect(dispatchErrorName(api, innerError)).toBeNull();
+    };
+
+    const transfer = () => api.tx.balances.transferKeepAlive(randomTestAccount().address, parseAmount('1').toString());
+
+    const sendEth = async () => {
+        const latest = (await provider.getBlock('latest'))!;
+        return alith.sendTransaction({
+            to: ethers.Wallet.createRandom().address,
+            value: 1n,
+            gasLimit: 21_000n,
+            maxFeePerGas: latest.baseFeePerGas! * 2n,
+            maxPriorityFeePerGas: 0n,
+        });
+    };
+
+    const safeModeEntered = async () => ((await api.query.safeMode.enteredUntil()) as any).isSome;
+    const transferPaused = async () =>
+        ((await api.query.txPause.pausedCalls([TRANSFER_KEEP_ALIVE.pallet, TRANSFER_KEEP_ALIVE.call])) as any).isSome;
+
+    beforeAll(async () => {
+        ({ api } = await newApi((global as any).CREDITCOIN_API_URL));
+        provider = new WebSocketProvider((global as any).CREDITCOIN_API_URL);
+        alith = new ethers.Wallet((global as any).CREDITCOIN_EVM_PRIVATE_KEY('alice'), provider);
+        root = (global as any).CREDITCOIN_CREATE_SIGNER('sudo');
+        user = randomTestAccount().keyring;
+        await sudo(api.tx.balances.forceSetBalance(user.address, parseAmount('100').toString()));
+    }, 120_000);
+
+    afterAll(async () => {
+        // If a test failed half way, lift the pause so later suites can still transact.
+        if (await safeModeEntered()) {
+            await sudoInBlock(api, root, api.tx.safeMode.forceExit());
+        }
+        if (await transferPaused()) {
+            await sudoInBlock(
+                api,
+                root,
+                api.tx.txPause.unpause([TRANSFER_KEEP_ALIVE.pallet, TRANSFER_KEEP_ALIVE.call]),
+            );
+        }
+        await api.disconnect();
+        await provider.destroy();
+    }, 120_000);
+
+    testIf(
+        IS_LOCAL_NODE,
+        'tx-pause blocks one call until it is unpaused',
+        async () => {
+            const name = [TRANSFER_KEEP_ALIVE.pallet, TRANSFER_KEEP_ALIVE.call];
+            await sudo(api.tx.txPause.pause(name));
+
+            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            // Other calls in the pallet still go through.
+            const allowDeath = api.tx.balances.transferAllowDeath(
+                randomTestAccount().address,
+                parseAmount('1').toString(),
+            );
+            expect(await inBlock(allowDeath, user)).toBeNull();
+
+            await sudo(api.tx.txPause.unpause(name));
+            expect(await inBlock(transfer(), user)).toBeNull();
+        },
+        240_000,
+    );
+
+    testIf(
+        IS_LOCAL_NODE,
+        'safe mode blocks substrate and EVM transactions until root exits it',
+        async () => {
+            await sudo(api.tx.safeMode.forceEnter());
+            expect(await safeModeEntered()).toBe(true);
+
+            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            // EVM transactions are refused at submission rather than included for free.
+            await expect(sendEth()).rejects.toThrow();
+            // Blocks keep coming and sudo still works while safe mode is on.
+            await sudo(api.tx.system.remark('maintenance'));
+
+            await sudo(api.tx.safeMode.forceExit());
+            expect(await safeModeEntered()).toBe(false);
+
+            expect(await inBlock(transfer(), user)).toBeNull();
+            expect((await (await sendEth()).wait())!.status).toBe(1);
+        },
+        240_000,
+    );
+});
