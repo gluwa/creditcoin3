@@ -185,6 +185,11 @@ import type {
     PalletRandomnessCall,
     PalletRandomnessError,
     PalletRandomnessEvent,
+    PalletSafeModeCall,
+    PalletSafeModeError,
+    PalletSafeModeEvent,
+    PalletSafeModeExitReason,
+    PalletSafeModeHoldReason,
     PalletSessionCall,
     PalletSessionError,
     PalletSessionEvent,
@@ -219,6 +224,9 @@ import type {
     PalletTransactionPaymentChargeTransactionPayment,
     PalletTransactionPaymentEvent,
     PalletTransactionPaymentReleases,
+    PalletTxPauseCall,
+    PalletTxPauseError,
+    PalletTxPauseEvent,
     PalletUtilityCall,
     PalletUtilityError,
     PalletUtilityEvent,
@@ -440,6 +448,11 @@ declare module '@polkadot/types/types/registry' {
         PalletRandomnessCall: PalletRandomnessCall;
         PalletRandomnessError: PalletRandomnessError;
         PalletRandomnessEvent: PalletRandomnessEvent;
+        PalletSafeModeCall: PalletSafeModeCall;
+        PalletSafeModeError: PalletSafeModeError;
+        PalletSafeModeEvent: PalletSafeModeEvent;
+        PalletSafeModeExitReason: PalletSafeModeExitReason;
+        PalletSafeModeHoldReason: PalletSafeModeHoldReason;
         PalletSessionCall: PalletSessionCall;
         PalletSessionError: PalletSessionError;
         PalletSessionEvent: PalletSessionEvent;
@@ -474,6 +487,9 @@ declare module '@polkadot/types/types/registry' {
         PalletTransactionPaymentChargeTransactionPayment: PalletTransactionPaymentChargeTransactionPayment;
         PalletTransactionPaymentEvent: PalletTransactionPaymentEvent;
         PalletTransactionPaymentReleases: PalletTransactionPaymentReleases;
+        PalletTxPauseCall: PalletTxPauseCall;
+        PalletTxPauseError: PalletTxPauseError;
+        PalletTxPauseEvent: PalletTxPauseEvent;
         PalletUtilityCall: PalletUtilityCall;
         PalletUtilityError: PalletUtilityError;
         PalletUtilityEvent: PalletUtilityEvent;

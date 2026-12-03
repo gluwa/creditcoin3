@@ -26,7 +26,8 @@ use sp_runtime::{
         NumberFor, One, OpaqueKeys, PostDispatchInfoOf, StaticLookup, Verify,
     },
     transaction_validity::{
-        TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
+        InvalidTransaction, TransactionPriority, TransactionSource, TransactionValidity,
+        TransactionValidityError,
     },
     ApplyExtrinsicResult, ConsensusEngineId, MultiAddress, MultiSignature, Perbill, Permill,
     SaturatedConversion,
@@ -39,8 +40,8 @@ use frame_support::weights::{constants::ParityDbWeight as RuntimeDbWeight, Weigh
 use frame_support::{
     construct_runtime, parameter_types,
     traits::{
-        ConstU128, ConstU32, ConstU8, FindAuthor, InstanceFilter, KeyOwnerProofSystem, OnFinalize,
-        OnTimestampSet,
+        ConstU128, ConstU32, ConstU8, Contains, FindAuthor, GetCallMetadata, InsideBoth,
+        InstanceFilter, KeyOwnerProofSystem, OnFinalize, OnTimestampSet, PalletInfoAccess,
     },
     weights::{
         constants::WEIGHT_REF_TIME_PER_MILLIS, constants::WEIGHT_REF_TIME_PER_NANOS,
@@ -275,8 +276,9 @@ impl frame_system::Config for Runtime {
     type PostInherents = ();
     type PostTransactions = ();
     type RuntimeTask = RuntimeTask;
-    /// The basic call filter to use in dispatchable.
-    type BaseCallFilter = frame_support::traits::Everything;
+    /// Calls are dispatchable unless safe mode is on (only exempt pallets pass) or the call is
+    /// paused with `TxPause`. Root calls bypass the filter.
+    type BaseCallFilter = InsideBoth<SafeMode, TxPause>;
     /// Block & extrinsics weights: base values and limits.
     type BlockWeights = BlockWeights;
     /// The maximum length of a block (in bytes).
@@ -438,6 +440,81 @@ impl pallet_sudo::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type RuntimeCall = RuntimeCall;
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Self>;
+}
+
+/// Whether a pallet stays callable during maintenance: neither safe mode nor `TxPause` blocks it.
+///
+/// These keep blocks produced and finalized and the admin path open: the mandatory inherents
+/// (`Timestamp`, `DynamicFee`; a filtered inherent halts the chain, and safe mode cannot then
+/// expire or be exited), unsigned heartbeats (`ImOnline`, else validators look offline and get slashed), equivocation
+/// reports (`Babe`, `Grandpa`), session keys, `System` (authorized upgrades) and `Sudo`. Inherent
+/// and unsigned calls go through the call filter like signed ones.
+pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
+    [
+        <System as PalletInfoAccess>::name(),
+        <Timestamp as PalletInfoAccess>::name(),
+        <DynamicFee as PalletInfoAccess>::name(),
+        <Babe as PalletInfoAccess>::name(),
+        <Grandpa as PalletInfoAccess>::name(),
+        <ImOnline as PalletInfoAccess>::name(),
+        <Session as PalletInfoAccess>::name(),
+        <Sudo as PalletInfoAccess>::name(),
+        <SafeMode as PalletInfoAccess>::name(),
+        <TxPause as PalletInfoAccess>::name(),
+    ]
+    .iter()
+    .any(|name| name.as_bytes() == pallet_name)
+}
+
+/// Calls safe mode lets through.
+pub struct SafeModeWhitelist;
+impl Contains<RuntimeCall> for SafeModeWhitelist {
+    fn contains(call: &RuntimeCall) -> bool {
+        is_maintenance_exempt(call.get_call_metadata().pallet_name.as_bytes())
+    }
+}
+
+/// Calls `TxPause` refuses to pause.
+pub struct TxPauseWhitelist;
+impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelist {
+    fn contains((pallet_name, _): &pallet_tx_pause::RuntimeCallNameOf<Runtime>) -> bool {
+        is_maintenance_exempt(pallet_name)
+    }
+}
+
+parameter_types! {
+    /// How long safe mode stays on after `force_enter`, and how much `force_extend` adds. It
+    /// lifts itself when the time runs out, so a lost sudo key cannot leave the chain halted.
+    pub const SafeModeDuration: BlockNumber = DAYS;
+}
+
+impl pallet_safe_mode::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type Currency = Balances;
+    type RuntimeHoldReason = RuntimeHoldReason;
+    type WhitelistedCalls = SafeModeWhitelist;
+    type EnterDuration = SafeModeDuration;
+    type ExtendDuration = SafeModeDuration;
+    // No deposits: only root can enter, extend or release.
+    type EnterDepositAmount = ();
+    type ExtendDepositAmount = ();
+    type ReleaseDelay = ();
+    type ForceEnterOrigin = frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>;
+    type ForceExtendOrigin = frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>;
+    type ForceExitOrigin = frame_system::EnsureRoot<AccountId>;
+    type ForceDepositOrigin = frame_system::EnsureRoot<AccountId>;
+    type Notify = ();
+    type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_tx_pause::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type RuntimeCall = RuntimeCall;
+    type PauseOrigin = frame_system::EnsureRoot<AccountId>;
+    type UnpauseOrigin = frame_system::EnsureRoot<AccountId>;
+    type WhitelistedCalls = TxPauseWhitelist;
+    type MaxNameLen = ConstU32<256>;
+    type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
 }
 
 impl pallet_evm_chain_id::Config for Runtime {}
@@ -1210,6 +1287,10 @@ construct_runtime!(
         Operators: pallet_membership::<Instance1>,
 
         MultiBlockMigrations: pallet_migrations,
+
+        // Keep new pallets at the end: indices are implicit, inserting earlier shifts them.
+        SafeMode: pallet_safe_mode,
+        TxPause: pallet_tx_pause,
     }
 );
 
@@ -1315,6 +1396,11 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         len: usize,
     ) -> Option<TransactionValidity> {
         match self {
+            RuntimeCall::Ethereum(_)
+                if !<Runtime as frame_system::Config>::BaseCallFilter::contains(self) =>
+            {
+                Some(Err(InvalidTransaction::Call.into()))
+            }
             RuntimeCall::Ethereum(call) => call.validate_self_contained(info, dispatch_info, len),
             _ => None,
         }
@@ -1327,6 +1413,11 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         len: usize,
     ) -> Option<Result<(), TransactionValidityError>> {
         match self {
+            RuntimeCall::Ethereum(_)
+                if !<Runtime as frame_system::Config>::BaseCallFilter::contains(self) =>
+            {
+                Some(Err(InvalidTransaction::Call.into()))
+            }
             RuntimeCall::Ethereum(call) => {
                 call.pre_dispatch_self_contained(info, dispatch_info, len)
             }
@@ -2936,6 +3027,227 @@ mod grandpa_equivocation_tests {
 
             assert_eq!(grandpa_offences(), 0);
             assert!(Session::disabled_validators().is_empty());
+        });
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::{
+        MultiBlockMigrations, Runtime, RuntimeCall, RuntimeOrigin, SafeMode, SafeModeDuration,
+        System, TxPause, CTC,
+    };
+    use fp_self_contained::SelfContainedCall;
+    use frame_support::{
+        assert_noop, assert_ok,
+        dispatch::GetDispatchInfo,
+        traits::{Contains, Hooks, PalletInfoAccess},
+    };
+    use sp_core::{H160, H256, U256};
+    use sp_runtime::{
+        traits::Dispatchable,
+        transaction_validity::{InvalidTransaction, TransactionValidityError},
+        AccountId32, BuildStorage, DispatchError,
+    };
+
+    type Filter = <Runtime as frame_system::Config>::BaseCallFilter;
+
+    fn alice() -> AccountId32 {
+        AccountId32::new([1; 32])
+    }
+
+    fn new_test_ext() -> sp_io::TestExternalities {
+        let mut storage = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap();
+        pallet_balances::GenesisConfig::<Runtime> {
+            balances: vec![(alice(), 1_000 * CTC)],
+            ..Default::default()
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        let mut ext = sp_io::TestExternalities::new(storage);
+        ext.execute_with(|| System::set_block_number(1));
+        ext
+    }
+
+    fn transfer() -> RuntimeCall {
+        RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: AccountId32::new([2; 32]).into(),
+            value: CTC,
+        })
+    }
+
+    fn name(pallet: &str, call: &str) -> pallet_tx_pause::RuntimeCallNameOf<Runtime> {
+        (
+            pallet.as_bytes().to_vec().try_into().unwrap(),
+            call.as_bytes().to_vec().try_into().unwrap(),
+        )
+    }
+
+    /// An Ethereum transaction with a well-formed but meaningless signature: the filter guard
+    /// runs before the signature is used.
+    fn eth_transact() -> RuntimeCall {
+        let signature = ethereum::legacy::TransactionSignature::new(
+            27,
+            H256::repeat_byte(1),
+            H256::repeat_byte(1),
+        )
+        .unwrap();
+        let transaction = ethereum::TransactionV3::Legacy(ethereum::LegacyTransaction {
+            nonce: U256::zero(),
+            gas_price: U256::from(1_000_000_000u64),
+            gas_limit: U256::from(21_000u64),
+            action: ethereum::TransactionAction::Call(H160::repeat_byte(0xBB)),
+            value: U256::zero(),
+            input: vec![],
+            signature,
+        });
+        RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction })
+    }
+
+    fn eth_rejected_as_filtered(call: &RuntimeCall) -> bool {
+        let info = call.get_dispatch_info();
+        let filtered = Some(Err(TransactionValidityError::Invalid(
+            InvalidTransaction::Call,
+        )));
+        let validate = call
+            .validate_self_contained(&H160::repeat_byte(0xAA), &info, 0)
+            .map(|v| v.map(|_| ()));
+        let pre_dispatch = call.pre_dispatch_self_contained(&H160::repeat_byte(0xAA), &info, 0);
+        assert_eq!(validate == filtered, pre_dispatch == filtered);
+        pre_dispatch == filtered
+    }
+
+    /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
+    /// shift every later pallet and break the encoded calls and events clients rely on.
+    #[test]
+    fn maintenance_pallets_are_appended_after_existing_pallets() {
+        let last = <MultiBlockMigrations as PalletInfoAccess>::index();
+        assert_eq!(<SafeMode as PalletInfoAccess>::index(), last + 1);
+        assert_eq!(<TxPause as PalletInfoAccess>::index(), last + 2);
+    }
+
+    #[test]
+    fn only_root_enters_safe_mode() {
+        new_test_ext().execute_with(|| {
+            let alice = RuntimeOrigin::signed(alice());
+            assert_noop!(
+                SafeMode::force_enter(alice.clone()),
+                DispatchError::BadOrigin
+            );
+            // No deposit is configured, so nobody can enter by bonding funds.
+            assert_noop!(
+                SafeMode::enter(alice),
+                pallet_safe_mode::Error::<Runtime>::NotConfigured
+            );
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(SafeMode::is_entered());
+        });
+    }
+
+    #[test]
+    fn safe_mode_blocks_user_calls_but_keeps_consensus_and_admin_calls() {
+        new_test_ext().execute_with(|| {
+            assert!(Filter::contains(&transfer()));
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+            assert!(!Filter::contains(&transfer()));
+            assert_noop!(
+                transfer().dispatch(RuntimeOrigin::signed(alice())),
+                frame_system::Error::<Runtime>::CallFiltered
+            );
+            for exempt in [
+                RuntimeCall::Timestamp(pallet_timestamp::Call::set { now: 1 }),
+                RuntimeCall::DynamicFee(pallet_dynamic_fee::Call::note_min_gas_price_target {
+                    target: U256::one(),
+                }),
+                RuntimeCall::System(frame_system::Call::remark { remark: vec![] }),
+                RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                    call: Box::new(transfer()),
+                }),
+            ] {
+                assert!(Filter::contains(&exempt), "{exempt:?} must stay callable");
+            }
+            for pallet in ["ImOnline", "Babe", "Grandpa", "Session"] {
+                assert!(super::is_maintenance_exempt(pallet.as_bytes()));
+            }
+        });
+    }
+
+    #[test]
+    fn safe_mode_lifts_itself_when_the_duration_runs_out() {
+        new_test_ext().execute_with(|| {
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            let until = 1 + SafeModeDuration::get();
+
+            SafeMode::on_initialize(until);
+            assert!(SafeMode::is_entered());
+
+            SafeMode::on_initialize(until + 1);
+            assert!(!SafeMode::is_entered());
+            assert!(Filter::contains(&transfer()));
+        });
+    }
+
+    #[test]
+    fn tx_pause_blocks_one_call_and_refuses_exempt_pallets() {
+        new_test_ext().execute_with(|| {
+            assert_noop!(
+                TxPause::pause(
+                    RuntimeOrigin::signed(alice()),
+                    name("Balances", "transfer_keep_alive")
+                ),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(!Filter::contains(&transfer()));
+            assert!(Filter::contains(&RuntimeCall::Balances(
+                pallet_balances::Call::transfer_allow_death {
+                    dest: AccountId32::new([2; 32]).into(),
+                    value: CTC,
+                }
+            )));
+
+            for pallet in ["Sudo", "Timestamp", "DynamicFee", "ImOnline", "SafeMode"] {
+                assert_noop!(
+                    TxPause::pause(RuntimeOrigin::root(), name(pallet, "any")),
+                    pallet_tx_pause::Error::<Runtime>::Unpausable
+                );
+            }
+
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(Filter::contains(&transfer()));
+        });
+    }
+
+    /// Ethereum transactions pay their fee inside the dispatch, so one the filter refuses at
+    /// dispatch would be included for free. The pool and block builder must refuse it instead.
+    #[test]
+    fn filtered_ethereum_transactions_are_rejected_before_inclusion() {
+        new_test_ext().execute_with(|| {
+            let call = eth_transact();
+            assert!(!eth_rejected_as_filtered(&call));
+
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Ethereum", "transact")
+            ));
+            assert!(eth_rejected_as_filtered(&call));
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Ethereum", "transact")
+            ));
+            assert!(!eth_rejected_as_filtered(&call));
+
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(eth_rejected_as_filtered(&call));
         });
     }
 }
