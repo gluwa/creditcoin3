@@ -49,6 +49,7 @@ import type {
     PalletIdentityUsernameInformation,
     PalletImOnlineSr25519AppSr25519Public,
     PalletMigrationsMigrationCursor,
+    PalletMultisigMultisig,
     PalletNominationPoolsBondedPoolInner,
     PalletNominationPoolsClaimPermission,
     PalletNominationPoolsPoolMember,
@@ -1074,6 +1075,24 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             historic: AugmentedQuery<ApiType, (arg: Bytes | string | Uint8Array) => Observable<Option<Null>>, [Bytes]> &
                 QueryableStorageEntry<ApiType, [Bytes]>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
+        multisig: {
+            /**
+             * The set of open multisig operations.
+             **/
+            multisigs: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: AccountId32 | string | Uint8Array,
+                    arg2: U8aFixed | string | Uint8Array,
+                ) => Observable<Option<PalletMultisigMultisig>>,
+                [AccountId32, U8aFixed]
+            > &
+                QueryableStorageEntry<ApiType, [AccountId32, U8aFixed]>;
             /**
              * Generic query
              **/
