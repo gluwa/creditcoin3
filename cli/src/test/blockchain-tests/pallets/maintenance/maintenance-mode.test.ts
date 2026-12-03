@@ -18,7 +18,8 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
     let root: KeyringPair;
     let user: KeyringPair;
 
-    const TRANSFER_KEEP_ALIVE = { pallet: 'Balances', call: 'transfer_keep_alive' };
+    // `TxPause` names a call by its (pallet, call) pair.
+    const TRANSFER_KEEP_ALIVE: [string, string] = ['Balances', 'transfer_keep_alive'];
 
     // Signs and sends `tx`, resolving with its dispatch error (null on success) once it is in a block.
     const inBlock = (tx: SubmittableExtrinsic<'promise'>, signer: KeyringPair): Promise<string | null> =>
@@ -57,9 +58,8 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         });
     };
 
-    const safeModeEntered = async () => ((await api.query.safeMode.enteredUntil()) as any).isSome;
-    const transferPaused = async () =>
-        ((await api.query.txPause.pausedCalls([TRANSFER_KEEP_ALIVE.pallet, TRANSFER_KEEP_ALIVE.call])) as any).isSome;
+    const safeModeEntered = async () => (await api.query.safeMode.enteredUntil()).isSome;
+    const transferPaused = async () => (await api.query.txPause.pausedCalls(TRANSFER_KEEP_ALIVE)).isSome;
 
     beforeAll(async () => {
         ({ api } = await newApi((global as any).CREDITCOIN_API_URL));
@@ -76,11 +76,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             await sudoInBlock(api, root, api.tx.safeMode.forceExit());
         }
         if (await transferPaused()) {
-            await sudoInBlock(
-                api,
-                root,
-                api.tx.txPause.unpause([TRANSFER_KEEP_ALIVE.pallet, TRANSFER_KEEP_ALIVE.call]),
-            );
+            await sudoInBlock(api, root, api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
         }
         await api.disconnect();
         await provider.destroy();
@@ -90,8 +86,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         IS_LOCAL_NODE,
         'tx-pause blocks one call until it is unpaused',
         async () => {
-            const name = [TRANSFER_KEEP_ALIVE.pallet, TRANSFER_KEEP_ALIVE.call];
-            await sudo(api.tx.txPause.pause(name));
+            await sudo(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE));
 
             expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
             // Other calls in the pallet still go through.
@@ -101,7 +96,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             );
             expect(await inBlock(allowDeath, user)).toBeNull();
 
-            await sudo(api.tx.txPause.unpause(name));
+            await sudo(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
             expect(await inBlock(transfer(), user)).toBeNull();
         },
         240_000,
