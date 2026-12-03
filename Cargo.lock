@@ -3330,6 +3330,7 @@ dependencies = [
  "pallet-offences",
  "pallet-proxy",
  "pallet-randomness",
+ "pallet-safe-mode",
  "pallet-session",
  "pallet-staking",
  "pallet-sudo",
@@ -3337,6 +3338,7 @@ dependencies = [
  "pallet-timestamp",
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc-runtime-api",
+ "pallet-tx-pause",
  "pallet-utility",
  "parity-scale-codec",
  "precompile-utils",
@@ -9950,6 +9952,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-safe-mode"
+version = "26.0.0"
+source = "git+https://github.com/paritytech/polkadot-sdk?branch=stable2512#3b3ed75847d0c761b41dd778304b611a54f0f228"
+dependencies = [
+ "docify",
+ "pallet-balances",
+ "pallet-proxy",
+ "pallet-utility",
+ "parity-scale-codec",
+ "polkadot-sdk-frame",
+ "scale-info",
+]
+
+[[package]]
 name = "pallet-session"
 version = "45.2.0"
 source = "git+https://github.com/paritytech/polkadot-sdk?branch=stable2512#3b3ed75847d0c761b41dd778304b611a54f0f228"
@@ -10099,6 +10115,17 @@ dependencies = [
  "sp-api",
  "sp-runtime",
  "sp-weights",
+]
+
+[[package]]
+name = "pallet-tx-pause"
+version = "26.0.0"
+source = "git+https://github.com/paritytech/polkadot-sdk?branch=stable2512#3b3ed75847d0c761b41dd778304b611a54f0f228"
+dependencies = [
+ "docify",
+ "parity-scale-codec",
+ "polkadot-sdk-frame",
+ "scale-info",
 ]
 
 [[package]]
