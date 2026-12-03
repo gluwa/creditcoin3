@@ -1310,6 +1310,36 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             [key: string]: QueryableStorageEntry<ApiType>;
         };
+        safeMode: {
+            /**
+             * Holds the reserve that was taken from an account at a specific block number.
+             *
+             * This helps governance to have an overview of outstanding deposits that should be returned or
+             * slashed.
+             **/
+            deposits: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: AccountId32 | string | Uint8Array,
+                    arg2: u32 | AnyNumber | Uint8Array,
+                ) => Observable<Option<u128>>,
+                [AccountId32, u32]
+            > &
+                QueryableStorageEntry<ApiType, [AccountId32, u32]>;
+            /**
+             * Contains the last block number that the safe-mode will remain entered in.
+             *
+             * Set to `None` when safe-mode is exited.
+             *
+             * Safe-mode is automatically exited when the current block number exceeds this value.
+             **/
+            enteredUntil: AugmentedQuery<ApiType, () => Observable<Option<u32>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
         session: {
             /**
              * Current index of the session.
@@ -2014,6 +2044,23 @@ declare module '@polkadot/api-base/types/storage' {
                 []
             > &
                 QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
+        txPause: {
+            /**
+             * The set of calls that are explicitly paused.
+             **/
+            pausedCalls: AugmentedQuery<
+                ApiType,
+                (
+                    arg: ITuple<[Bytes, Bytes]> | [Bytes | string | Uint8Array, Bytes | string | Uint8Array],
+                ) => Observable<Option<Null>>,
+                [ITuple<[Bytes, Bytes]>]
+            > &
+                QueryableStorageEntry<ApiType, [ITuple<[Bytes, Bytes]>]>;
             /**
              * Generic query
              **/

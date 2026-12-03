@@ -40,6 +40,7 @@ import type {
     PalletNominationPoolsCommissionClaimPermission,
     PalletNominationPoolsPoolState,
     PalletProxyDepositKind,
+    PalletSafeModeExitReason,
     PalletStakingForcing,
     PalletStakingRewardDestination,
     PalletStakingValidatorPrefs,
@@ -1038,6 +1039,60 @@ declare module '@polkadot/api-base/types/events' {
              **/
             [key: string]: AugmentedEvent<ApiType>;
         };
+        safeMode: {
+            /**
+             * Could not hold funds for entering or extending the safe-mode.
+             *
+             * This error comes from the underlying `Currency`.
+             **/
+            CannotDeposit: AugmentedEvent<ApiType, []>;
+            /**
+             * Could not release funds for entering or extending the safe-mode.
+             *
+             * This error comes from the underlying `Currency`.
+             **/
+            CannotRelease: AugmentedEvent<ApiType, []>;
+            /**
+             * An account reserved funds for either entering or extending the safe-mode.
+             **/
+            DepositPlaced: AugmentedEvent<
+                ApiType,
+                [account: AccountId32, amount: u128],
+                { account: AccountId32; amount: u128 }
+            >;
+            /**
+             * An account had a reserve released that was reserved.
+             **/
+            DepositReleased: AugmentedEvent<
+                ApiType,
+                [account: AccountId32, amount: u128],
+                { account: AccountId32; amount: u128 }
+            >;
+            /**
+             * An account had reserve slashed that was reserved.
+             **/
+            DepositSlashed: AugmentedEvent<
+                ApiType,
+                [account: AccountId32, amount: u128],
+                { account: AccountId32; amount: u128 }
+            >;
+            /**
+             * The safe-mode was entered until inclusively this block.
+             **/
+            Entered: AugmentedEvent<ApiType, [until: u32], { until: u32 }>;
+            /**
+             * Exited the safe-mode for a specific reason.
+             **/
+            Exited: AugmentedEvent<ApiType, [reason: PalletSafeModeExitReason], { reason: PalletSafeModeExitReason }>;
+            /**
+             * The safe-mode was extended until inclusively this block.
+             **/
+            Extended: AugmentedEvent<ApiType, [until: u32], { until: u32 }>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
         session: {
             /**
              * The `NewSession` event in the current block also implies a new validator set to be
@@ -1352,6 +1407,28 @@ declare module '@polkadot/api-base/types/events' {
                 ApiType,
                 [who: AccountId32, actualFee: u128, tip: u128],
                 { who: AccountId32; actualFee: u128; tip: u128 }
+            >;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
+        txPause: {
+            /**
+             * This pallet, or a specific call is now paused.
+             **/
+            CallPaused: AugmentedEvent<
+                ApiType,
+                [fullName: ITuple<[Bytes, Bytes]>],
+                { fullName: ITuple<[Bytes, Bytes]> }
+            >;
+            /**
+             * This pallet, or a specific call is now unpaused.
+             **/
+            CallUnpaused: AugmentedEvent<
+                ApiType,
+                [fullName: ITuple<[Bytes, Bytes]>],
+                { fullName: ITuple<[Bytes, Bytes]> }
             >;
             /**
              * Generic event

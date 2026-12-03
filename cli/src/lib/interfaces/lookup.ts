@@ -354,6 +354,29 @@ export default {
             Staking: 'PalletStakingPalletHoldReason',
             __Unused6: 'Null',
             Session: 'PalletSessionHoldReason',
+            __Unused8: 'Null',
+            __Unused9: 'Null',
+            __Unused10: 'Null',
+            __Unused11: 'Null',
+            __Unused12: 'Null',
+            __Unused13: 'Null',
+            __Unused14: 'Null',
+            __Unused15: 'Null',
+            __Unused16: 'Null',
+            __Unused17: 'Null',
+            __Unused18: 'Null',
+            __Unused19: 'Null',
+            __Unused20: 'Null',
+            __Unused21: 'Null',
+            __Unused22: 'Null',
+            __Unused23: 'Null',
+            __Unused24: 'Null',
+            __Unused25: 'Null',
+            __Unused26: 'Null',
+            __Unused27: 'Null',
+            __Unused28: 'Null',
+            __Unused29: 'Null',
+            SafeMode: 'PalletSafeModeHoldReason',
         },
     },
     /**
@@ -369,13 +392,19 @@ export default {
         _enum: ['Keys'],
     },
     /**
-     * Lookup37: pallet_balances::pallet::UnexpectedKind
+     * Lookup37: pallet_safe_mode::pallet::HoldReason
+     **/
+    PalletSafeModeHoldReason: {
+        _enum: ['EnterOrExtend'],
+    },
+    /**
+     * Lookup38: pallet_balances::pallet::UnexpectedKind
      **/
     PalletBalancesUnexpectedKind: {
         _enum: ['BalanceUpdated', 'FailedToMutateAccount'],
     },
     /**
-     * Lookup38: pallet_staking::pallet::pallet::Event<T>
+     * Lookup39: pallet_staking::pallet::pallet::Event<T>
      **/
     PalletStakingPalletEvent: {
         _enum: {
@@ -457,7 +486,7 @@ export default {
         },
     },
     /**
-     * Lookup39: pallet_staking::RewardDestination<sp_core::crypto::AccountId32>
+     * Lookup40: pallet_staking::RewardDestination<sp_core::crypto::AccountId32>
      **/
     PalletStakingRewardDestination: {
         _enum: {
@@ -469,20 +498,20 @@ export default {
         },
     },
     /**
-     * Lookup42: pallet_staking::ValidatorPrefs
+     * Lookup43: pallet_staking::ValidatorPrefs
      **/
     PalletStakingValidatorPrefs: {
         commission: 'Compact<Perbill>',
         blocked: 'bool',
     },
     /**
-     * Lookup44: pallet_staking::Forcing
+     * Lookup45: pallet_staking::Forcing
      **/
     PalletStakingForcing: {
         _enum: ['NotForcing', 'ForceNew', 'ForceNone', 'ForceAlways'],
     },
     /**
-     * Lookup45: pallet_offences::pallet::Event
+     * Lookup46: pallet_offences::pallet::Event
      **/
     PalletOffencesEvent: {
         _enum: {
@@ -493,7 +522,7 @@ export default {
         },
     },
     /**
-     * Lookup47: pallet_session::pallet::Event<T>
+     * Lookup48: pallet_session::pallet::Event<T>
      **/
     PalletSessionEvent: {
         _enum: {
@@ -510,7 +539,7 @@ export default {
         },
     },
     /**
-     * Lookup48: pallet_grandpa::pallet::Event
+     * Lookup49: pallet_grandpa::pallet::Event
      **/
     PalletGrandpaEvent: {
         _enum: {
@@ -522,11 +551,11 @@ export default {
         },
     },
     /**
-     * Lookup51: sp_consensus_grandpa::app::Public
+     * Lookup52: sp_consensus_grandpa::app::Public
      **/
     SpConsensusGrandpaAppPublic: '[u8;32]',
     /**
-     * Lookup52: pallet_im_online::pallet::Event<T>
+     * Lookup53: pallet_im_online::pallet::Event<T>
      **/
     PalletImOnlineEvent: {
         _enum: {
@@ -540,11 +569,11 @@ export default {
         },
     },
     /**
-     * Lookup53: pallet_im_online::sr25519::app_sr25519::Public
+     * Lookup54: pallet_im_online::sr25519::app_sr25519::Public
      **/
     PalletImOnlineSr25519AppSr25519Public: '[u8;32]',
     /**
-     * Lookup56: sp_staking::Exposure<sp_core::crypto::AccountId32, Balance>
+     * Lookup57: sp_staking::Exposure<sp_core::crypto::AccountId32, Balance>
      **/
     SpStakingExposure: {
         total: 'Compact<u128>',
@@ -552,14 +581,14 @@ export default {
         others: 'Vec<SpStakingIndividualExposure>',
     },
     /**
-     * Lookup59: sp_staking::IndividualExposure<sp_core::crypto::AccountId32, Balance>
+     * Lookup60: sp_staking::IndividualExposure<sp_core::crypto::AccountId32, Balance>
      **/
     SpStakingIndividualExposure: {
         who: 'AccountId32',
         value: 'Compact<u128>',
     },
     /**
-     * Lookup60: pallet_bags_list::pallet::Event<T, I>
+     * Lookup61: pallet_bags_list::pallet::Event<T, I>
      **/
     PalletBagsListEvent: {
         _enum: {
@@ -575,7 +604,7 @@ export default {
         },
     },
     /**
-     * Lookup61: pallet_session::historical::pallet::Event<T>
+     * Lookup62: pallet_session::historical::pallet::Event<T>
      **/
     PalletSessionHistoricalPalletEvent: {
         _enum: {
@@ -588,7 +617,7 @@ export default {
         },
     },
     /**
-     * Lookup62: pallet_transaction_payment::pallet::Event<T>
+     * Lookup63: pallet_transaction_payment::pallet::Event<T>
      **/
     PalletTransactionPaymentEvent: {
         _enum: {
@@ -600,7 +629,7 @@ export default {
         },
     },
     /**
-     * Lookup63: pallet_sudo::pallet::Event<T>
+     * Lookup64: pallet_sudo::pallet::Event<T>
      **/
     PalletSudoEvent: {
         _enum: {
@@ -621,7 +650,7 @@ export default {
         },
     },
     /**
-     * Lookup67: pallet_utility::pallet::Event
+     * Lookup68: pallet_utility::pallet::Event
      **/
     PalletUtilityEvent: {
         _enum: {
@@ -645,7 +674,7 @@ export default {
         },
     },
     /**
-     * Lookup68: pallet_proxy::pallet::Event<T>
+     * Lookup69: pallet_proxy::pallet::Event<T>
      **/
     PalletProxyEvent: {
         _enum: {
@@ -692,19 +721,19 @@ export default {
         },
     },
     /**
-     * Lookup69: creditcoin3_runtime::ProxyFilter
+     * Lookup70: creditcoin3_runtime::ProxyFilter
      **/
     Creditcoin3RuntimeProxyFilter: {
         _enum: ['All', 'NonTransfer', 'Staking'],
     },
     /**
-     * Lookup71: pallet_proxy::DepositKind
+     * Lookup72: pallet_proxy::DepositKind
      **/
     PalletProxyDepositKind: {
         _enum: ['Proxies', 'Announcements'],
     },
     /**
-     * Lookup72: pallet_identity::pallet::Event<T>
+     * Lookup73: pallet_identity::pallet::Event<T>
      **/
     PalletIdentityEvent: {
         _enum: {
@@ -796,7 +825,7 @@ export default {
         },
     },
     /**
-     * Lookup74: pallet_fast_unstake::pallet::Event<T>
+     * Lookup75: pallet_fast_unstake::pallet::Event<T>
      **/
     PalletFastUnstakeEvent: {
         _enum: {
@@ -821,7 +850,7 @@ export default {
         },
     },
     /**
-     * Lookup76: pallet_nomination_pools::pallet::Event<T>
+     * Lookup77: pallet_nomination_pools::pallet::Event<T>
      **/
     PalletNominationPoolsEvent: {
         _enum: {
@@ -934,20 +963,20 @@ export default {
         },
     },
     /**
-     * Lookup77: pallet_nomination_pools::PoolState
+     * Lookup78: pallet_nomination_pools::PoolState
      **/
     PalletNominationPoolsPoolState: {
         _enum: ['Open', 'Blocked', 'Destroying'],
     },
     /**
-     * Lookup80: pallet_nomination_pools::CommissionChangeRate<BlockNumber>
+     * Lookup81: pallet_nomination_pools::CommissionChangeRate<BlockNumber>
      **/
     PalletNominationPoolsCommissionChangeRate: {
         maxIncrease: 'Perbill',
         minDelay: 'u32',
     },
     /**
-     * Lookup82: pallet_nomination_pools::CommissionClaimPermission<sp_core::crypto::AccountId32>
+     * Lookup83: pallet_nomination_pools::CommissionClaimPermission<sp_core::crypto::AccountId32>
      **/
     PalletNominationPoolsCommissionClaimPermission: {
         _enum: {
@@ -956,13 +985,13 @@ export default {
         },
     },
     /**
-     * Lookup83: pallet_nomination_pools::ClaimPermission
+     * Lookup84: pallet_nomination_pools::ClaimPermission
      **/
     PalletNominationPoolsClaimPermission: {
         _enum: ['Permissioned', 'PermissionlessCompound', 'PermissionlessWithdraw', 'PermissionlessAll'],
     },
     /**
-     * Lookup85: pallet_ethereum::pallet::Event
+     * Lookup86: pallet_ethereum::pallet::Event
      **/
     PalletEthereumEvent: {
         _enum: {
@@ -976,7 +1005,7 @@ export default {
         },
     },
     /**
-     * Lookup88: evm_core::error::ExitReason
+     * Lookup89: evm_core::error::ExitReason
      **/
     EvmCoreErrorExitReason: {
         _enum: {
@@ -987,13 +1016,13 @@ export default {
         },
     },
     /**
-     * Lookup89: evm_core::error::ExitSucceed
+     * Lookup90: evm_core::error::ExitSucceed
      **/
     EvmCoreErrorExitSucceed: {
         _enum: ['Stopped', 'Returned', 'Suicided'],
     },
     /**
-     * Lookup90: evm_core::error::ExitError
+     * Lookup91: evm_core::error::ExitError
      **/
     EvmCoreErrorExitError: {
         _enum: {
@@ -1016,13 +1045,13 @@ export default {
         },
     },
     /**
-     * Lookup94: evm_core::error::ExitRevert
+     * Lookup95: evm_core::error::ExitRevert
      **/
     EvmCoreErrorExitRevert: {
         _enum: ['Reverted'],
     },
     /**
-     * Lookup95: evm_core::error::ExitFatal
+     * Lookup96: evm_core::error::ExitFatal
      **/
     EvmCoreErrorExitFatal: {
         _enum: {
@@ -1033,7 +1062,7 @@ export default {
         },
     },
     /**
-     * Lookup96: pallet_evm::pallet::Event<T>
+     * Lookup97: pallet_evm::pallet::Event<T>
      **/
     PalletEvmEvent: {
         _enum: {
@@ -1055,7 +1084,7 @@ export default {
         },
     },
     /**
-     * Lookup97: ethereum::log::Log
+     * Lookup98: ethereum::log::Log
      **/
     EthereumLog: {
         address: 'H160',
@@ -1063,7 +1092,7 @@ export default {
         data: 'Bytes',
     },
     /**
-     * Lookup99: pallet_base_fee::pallet::Event
+     * Lookup100: pallet_base_fee::pallet::Event
      **/
     PalletBaseFeeEvent: {
         _enum: {
@@ -1077,7 +1106,7 @@ export default {
         },
     },
     /**
-     * Lookup103: pallet_attestation::pallet::Event<T>
+     * Lookup104: pallet_attestation::pallet::Event<T>
      **/
     PalletAttestationEvent: {
         _enum: {
@@ -1141,20 +1170,20 @@ export default {
         },
     },
     /**
-     * Lookup104: attestor_primitives::AttestationCheckpoint
+     * Lookup105: attestor_primitives::AttestationCheckpoint
      **/
     AttestorPrimitivesAttestationCheckpoint: {
         blockNumber: 'u64',
         digest: 'H256',
     },
     /**
-     * Lookup107: pallet_attestation::pallet::AttestorElectionPolicy
+     * Lookup108: pallet_attestation::pallet::AttestorElectionPolicy
      **/
     PalletAttestationAttestorElectionPolicy: {
         _enum: ['OpenToAny', 'AuthorizedOnly', 'DeniedToAll'],
     },
     /**
-     * Lookup108: pallet_supported_chains::pallet::Event<T>
+     * Lookup109: pallet_supported_chains::pallet::Event<T>
      **/
     PalletSupportedChainsEvent: {
         _enum: {
@@ -1186,13 +1215,13 @@ export default {
         },
     },
     /**
-     * Lookup109: attestor_primitives::ChainEncodingVersion
+     * Lookup110: attestor_primitives::ChainEncodingVersion
      **/
     AttestorPrimitivesChainEncodingVersion: {
         _enum: ['__Unused0', 'V1'],
     },
     /**
-     * Lookup110: pallet_randomness::pallet::Event<T>
+     * Lookup111: pallet_randomness::pallet::Event<T>
      **/
     PalletRandomnessEvent: {
         _enum: {
@@ -1203,13 +1232,13 @@ export default {
         },
     },
     /**
-     * Lookup111: pallet_membership::pallet::Event<T, I>
+     * Lookup112: pallet_membership::pallet::Event<T, I>
      **/
     PalletMembershipEvent: {
         _enum: ['MemberAdded', 'MemberRemoved', 'MembersSwapped', 'MembersReset', 'KeyChanged', 'Dummy'],
     },
     /**
-     * Lookup112: pallet_migrations::pallet::Event<T>
+     * Lookup113: pallet_migrations::pallet::Event<T>
      **/
     PalletMigrationsEvent: {
         _enum: {
@@ -1239,7 +1268,56 @@ export default {
         },
     },
     /**
-     * Lookup114: frame_system::Phase
+     * Lookup115: pallet_safe_mode::pallet::Event<T>
+     **/
+    PalletSafeModeEvent: {
+        _enum: {
+            Entered: {
+                until: 'u32',
+            },
+            Extended: {
+                until: 'u32',
+            },
+            Exited: {
+                reason: 'PalletSafeModeExitReason',
+            },
+            DepositPlaced: {
+                account: 'AccountId32',
+                amount: 'u128',
+            },
+            DepositReleased: {
+                account: 'AccountId32',
+                amount: 'u128',
+            },
+            DepositSlashed: {
+                account: 'AccountId32',
+                amount: 'u128',
+            },
+            CannotDeposit: 'Null',
+            CannotRelease: 'Null',
+        },
+    },
+    /**
+     * Lookup116: pallet_safe_mode::pallet::ExitReason
+     **/
+    PalletSafeModeExitReason: {
+        _enum: ['Timeout', 'Force'],
+    },
+    /**
+     * Lookup117: pallet_tx_pause::pallet::Event<T>
+     **/
+    PalletTxPauseEvent: {
+        _enum: {
+            CallPaused: {
+                fullName: '(Bytes,Bytes)',
+            },
+            CallUnpaused: {
+                fullName: '(Bytes,Bytes)',
+            },
+        },
+    },
+    /**
+     * Lookup120: frame_system::Phase
      **/
     FrameSystemPhase: {
         _enum: {
@@ -1249,21 +1327,21 @@ export default {
         },
     },
     /**
-     * Lookup117: frame_system::LastRuntimeUpgradeInfo
+     * Lookup123: frame_system::LastRuntimeUpgradeInfo
      **/
     FrameSystemLastRuntimeUpgradeInfo: {
         specVersion: 'Compact<u32>',
         specName: 'Text',
     },
     /**
-     * Lookup119: frame_system::CodeUpgradeAuthorization<T>
+     * Lookup125: frame_system::CodeUpgradeAuthorization<T>
      **/
     FrameSystemCodeUpgradeAuthorization: {
         codeHash: 'H256',
         checkVersion: 'bool',
     },
     /**
-     * Lookup120: frame_system::pallet::Call<T>
+     * Lookup126: frame_system::pallet::Call<T>
      **/
     FrameSystemCall: {
         _enum: {
@@ -1308,7 +1386,7 @@ export default {
         },
     },
     /**
-     * Lookup124: frame_system::limits::BlockWeights
+     * Lookup130: frame_system::limits::BlockWeights
      **/
     FrameSystemLimitsBlockWeights: {
         baseBlock: 'SpWeightsWeightV2Weight',
@@ -1316,7 +1394,7 @@ export default {
         perClass: 'FrameSupportDispatchPerDispatchClassWeightsPerClass',
     },
     /**
-     * Lookup125: frame_support::dispatch::PerDispatchClass<frame_system::limits::WeightsPerClass>
+     * Lookup131: frame_support::dispatch::PerDispatchClass<frame_system::limits::WeightsPerClass>
      **/
     FrameSupportDispatchPerDispatchClassWeightsPerClass: {
         normal: 'FrameSystemLimitsWeightsPerClass',
@@ -1324,7 +1402,7 @@ export default {
         mandatory: 'FrameSystemLimitsWeightsPerClass',
     },
     /**
-     * Lookup126: frame_system::limits::WeightsPerClass
+     * Lookup132: frame_system::limits::WeightsPerClass
      **/
     FrameSystemLimitsWeightsPerClass: {
         baseExtrinsic: 'SpWeightsWeightV2Weight',
@@ -1333,13 +1411,13 @@ export default {
         reserved: 'Option<SpWeightsWeightV2Weight>',
     },
     /**
-     * Lookup128: frame_system::limits::BlockLength
+     * Lookup134: frame_system::limits::BlockLength
      **/
     FrameSystemLimitsBlockLength: {
         max: 'FrameSupportDispatchPerDispatchClassU32',
     },
     /**
-     * Lookup129: frame_support::dispatch::PerDispatchClass<T>
+     * Lookup135: frame_support::dispatch::PerDispatchClass<T>
      **/
     FrameSupportDispatchPerDispatchClassU32: {
         normal: 'u32',
@@ -1347,14 +1425,14 @@ export default {
         mandatory: 'u32',
     },
     /**
-     * Lookup130: sp_weights::RuntimeDbWeight
+     * Lookup136: sp_weights::RuntimeDbWeight
      **/
     SpWeightsRuntimeDbWeight: {
         read: 'u64',
         write: 'u64',
     },
     /**
-     * Lookup131: sp_version::RuntimeVersion
+     * Lookup137: sp_version::RuntimeVersion
      **/
     SpVersionRuntimeVersion: {
         specName: 'Text',
@@ -1367,7 +1445,7 @@ export default {
         systemVersion: 'u8',
     },
     /**
-     * Lookup136: frame_system::pallet::Error<T>
+     * Lookup142: frame_system::pallet::Error<T>
      **/
     FrameSystemError: {
         _enum: [
@@ -1383,11 +1461,11 @@ export default {
         ],
     },
     /**
-     * Lookup139: sp_consensus_babe::app::Public
+     * Lookup145: sp_consensus_babe::app::Public
      **/
     SpConsensusBabeAppPublic: '[u8;32]',
     /**
-     * Lookup142: sp_consensus_babe::digests::NextConfigDescriptor
+     * Lookup148: sp_consensus_babe::digests::NextConfigDescriptor
      **/
     SpConsensusBabeDigestsNextConfigDescriptor: {
         _enum: {
@@ -1399,13 +1477,13 @@ export default {
         },
     },
     /**
-     * Lookup144: sp_consensus_babe::AllowedSlots
+     * Lookup150: sp_consensus_babe::AllowedSlots
      **/
     SpConsensusBabeAllowedSlots: {
         _enum: ['PrimarySlots', 'PrimaryAndSecondaryPlainSlots', 'PrimaryAndSecondaryVRFSlots'],
     },
     /**
-     * Lookup148: sp_consensus_babe::digests::PreDigest
+     * Lookup154: sp_consensus_babe::digests::PreDigest
      **/
     SpConsensusBabeDigestsPreDigest: {
         _enum: {
@@ -1416,7 +1494,7 @@ export default {
         },
     },
     /**
-     * Lookup149: sp_consensus_babe::digests::PrimaryPreDigest
+     * Lookup155: sp_consensus_babe::digests::PrimaryPreDigest
      **/
     SpConsensusBabeDigestsPrimaryPreDigest: {
         authorityIndex: 'u32',
@@ -1424,21 +1502,21 @@ export default {
         vrfSignature: 'SpCoreSr25519VrfVrfSignature',
     },
     /**
-     * Lookup150: sp_core::sr25519::vrf::VrfSignature
+     * Lookup156: sp_core::sr25519::vrf::VrfSignature
      **/
     SpCoreSr25519VrfVrfSignature: {
         preOutput: '[u8;32]',
         proof: '[u8;64]',
     },
     /**
-     * Lookup152: sp_consensus_babe::digests::SecondaryPlainPreDigest
+     * Lookup158: sp_consensus_babe::digests::SecondaryPlainPreDigest
      **/
     SpConsensusBabeDigestsSecondaryPlainPreDigest: {
         authorityIndex: 'u32',
         slot: 'u64',
     },
     /**
-     * Lookup153: sp_consensus_babe::digests::SecondaryVRFPreDigest
+     * Lookup159: sp_consensus_babe::digests::SecondaryVRFPreDigest
      **/
     SpConsensusBabeDigestsSecondaryVRFPreDigest: {
         authorityIndex: 'u32',
@@ -1446,14 +1524,14 @@ export default {
         vrfSignature: 'SpCoreSr25519VrfVrfSignature',
     },
     /**
-     * Lookup155: sp_consensus_babe::BabeEpochConfiguration
+     * Lookup161: sp_consensus_babe::BabeEpochConfiguration
      **/
     SpConsensusBabeBabeEpochConfiguration: {
         c: '(u64,u64)',
         allowedSlots: 'SpConsensusBabeAllowedSlots',
     },
     /**
-     * Lookup159: pallet_babe::pallet::Call<T>
+     * Lookup165: pallet_babe::pallet::Call<T>
      **/
     PalletBabeCall: {
         _enum: {
@@ -1471,7 +1549,7 @@ export default {
         },
     },
     /**
-     * Lookup160: sp_consensus_slots::EquivocationProof<sp_runtime::generic::header::Header<Number, Hash>, sp_consensus_babe::app::Public>
+     * Lookup166: sp_consensus_slots::EquivocationProof<sp_runtime::generic::header::Header<Number, Hash>, sp_consensus_babe::app::Public>
      **/
     SpConsensusSlotsEquivocationProof: {
         offender: 'SpConsensusBabeAppPublic',
@@ -1480,7 +1558,7 @@ export default {
         secondHeader: 'SpRuntimeHeader',
     },
     /**
-     * Lookup161: sp_runtime::generic::header::Header<Number, Hash>
+     * Lookup167: sp_runtime::generic::header::Header<Number, Hash>
      **/
     SpRuntimeHeader: {
         parentHash: 'H256',
@@ -1490,7 +1568,7 @@ export default {
         digest: 'SpRuntimeDigest',
     },
     /**
-     * Lookup162: sp_session::MembershipProof
+     * Lookup168: sp_session::MembershipProof
      **/
     SpSessionMembershipProof: {
         session: 'u32',
@@ -1498,7 +1576,7 @@ export default {
         validatorCount: 'u32',
     },
     /**
-     * Lookup163: pallet_babe::pallet::Error<T>
+     * Lookup169: pallet_babe::pallet::Error<T>
      **/
     PalletBabeError: {
         _enum: [
@@ -1509,7 +1587,7 @@ export default {
         ],
     },
     /**
-     * Lookup164: pallet_timestamp::pallet::Call<T>
+     * Lookup170: pallet_timestamp::pallet::Call<T>
      **/
     PalletTimestampCall: {
         _enum: {
@@ -1519,7 +1597,7 @@ export default {
         },
     },
     /**
-     * Lookup166: pallet_balances::types::BalanceLock<Balance>
+     * Lookup172: pallet_balances::types::BalanceLock<Balance>
      **/
     PalletBalancesBalanceLock: {
         id: '[u8;8]',
@@ -1527,34 +1605,34 @@ export default {
         reasons: 'PalletBalancesReasons',
     },
     /**
-     * Lookup167: pallet_balances::types::Reasons
+     * Lookup173: pallet_balances::types::Reasons
      **/
     PalletBalancesReasons: {
         _enum: ['Fee', 'Misc', 'All'],
     },
     /**
-     * Lookup170: pallet_balances::types::ReserveData<ReserveIdentifier, Balance>
+     * Lookup176: pallet_balances::types::ReserveData<ReserveIdentifier, Balance>
      **/
     PalletBalancesReserveData: {
         id: '[u8;8]',
         amount: 'u128',
     },
     /**
-     * Lookup173: frame_support::traits::tokens::misc::IdAmount<creditcoin3_runtime::RuntimeHoldReason, Balance>
+     * Lookup179: frame_support::traits::tokens::misc::IdAmount<creditcoin3_runtime::RuntimeHoldReason, Balance>
      **/
     FrameSupportTokensMiscIdAmountRuntimeHoldReason: {
         id: 'Creditcoin3RuntimeRuntimeHoldReason',
         amount: 'u128',
     },
     /**
-     * Lookup176: frame_support::traits::tokens::misc::IdAmount<creditcoin3_runtime::RuntimeFreezeReason, Balance>
+     * Lookup182: frame_support::traits::tokens::misc::IdAmount<creditcoin3_runtime::RuntimeFreezeReason, Balance>
      **/
     FrameSupportTokensMiscIdAmountRuntimeFreezeReason: {
         id: 'Creditcoin3RuntimeRuntimeFreezeReason',
         amount: 'u128',
     },
     /**
-     * Lookup177: creditcoin3_runtime::RuntimeFreezeReason
+     * Lookup183: creditcoin3_runtime::RuntimeFreezeReason
      **/
     Creditcoin3RuntimeRuntimeFreezeReason: {
         _enum: {
@@ -1580,13 +1658,13 @@ export default {
         },
     },
     /**
-     * Lookup178: pallet_nomination_pools::pallet::FreezeReason
+     * Lookup184: pallet_nomination_pools::pallet::FreezeReason
      **/
     PalletNominationPoolsFreezeReason: {
         _enum: ['PoolMinBalance'],
     },
     /**
-     * Lookup180: pallet_balances::pallet::Call<T, I>
+     * Lookup186: pallet_balances::pallet::Call<T, I>
      **/
     PalletBalancesCall: {
         _enum: {
@@ -1631,13 +1709,13 @@ export default {
         },
     },
     /**
-     * Lookup182: pallet_balances::types::AdjustmentDirection
+     * Lookup188: pallet_balances::types::AdjustmentDirection
      **/
     PalletBalancesAdjustmentDirection: {
         _enum: ['Increase', 'Decrease'],
     },
     /**
-     * Lookup183: pallet_balances::pallet::Error<T, I>
+     * Lookup189: pallet_balances::pallet::Error<T, I>
      **/
     PalletBalancesError: {
         _enum: [
@@ -1656,7 +1734,7 @@ export default {
         ],
     },
     /**
-     * Lookup184: pallet_staking::StakingLedger<T>
+     * Lookup190: pallet_staking::StakingLedger<T>
      **/
     PalletStakingStakingLedger: {
         stash: 'AccountId32',
@@ -1666,14 +1744,14 @@ export default {
         legacyClaimedRewards: 'Vec<u32>',
     },
     /**
-     * Lookup186: pallet_staking::UnlockChunk<Balance>
+     * Lookup192: pallet_staking::UnlockChunk<Balance>
      **/
     PalletStakingUnlockChunk: {
         value: 'Compact<u128>',
         era: 'Compact<u32>',
     },
     /**
-     * Lookup189: pallet_staking::Nominations<T>
+     * Lookup195: pallet_staking::Nominations<T>
      **/
     PalletStakingNominations: {
         targets: 'Vec<AccountId32>',
@@ -1681,14 +1759,14 @@ export default {
         suppressed: 'bool',
     },
     /**
-     * Lookup191: pallet_staking::ActiveEraInfo
+     * Lookup197: pallet_staking::ActiveEraInfo
      **/
     PalletStakingActiveEraInfo: {
         index: 'u32',
         start: 'Option<u64>',
     },
     /**
-     * Lookup194: sp_staking::PagedExposureMetadata<Balance>
+     * Lookup200: sp_staking::PagedExposureMetadata<Balance>
      **/
     SpStakingPagedExposureMetadata: {
         total: 'Compact<u128>',
@@ -1697,21 +1775,21 @@ export default {
         pageCount: 'u32',
     },
     /**
-     * Lookup196: sp_staking::ExposurePage<sp_core::crypto::AccountId32, Balance>
+     * Lookup202: sp_staking::ExposurePage<sp_core::crypto::AccountId32, Balance>
      **/
     SpStakingExposurePage: {
         pageTotal: 'Compact<u128>',
         others: 'Vec<SpStakingIndividualExposure>',
     },
     /**
-     * Lookup197: pallet_staking::EraRewardPoints<sp_core::crypto::AccountId32>
+     * Lookup203: pallet_staking::EraRewardPoints<sp_core::crypto::AccountId32>
      **/
     PalletStakingEraRewardPoints: {
         total: 'u32',
         individual: 'BTreeMap<AccountId32, u32>',
     },
     /**
-     * Lookup203: pallet_staking::UnappliedSlash<sp_core::crypto::AccountId32, Balance>
+     * Lookup209: pallet_staking::UnappliedSlash<sp_core::crypto::AccountId32, Balance>
      **/
     PalletStakingUnappliedSlash: {
         validator: 'AccountId32',
@@ -1721,7 +1799,7 @@ export default {
         payout: 'u128',
     },
     /**
-     * Lookup207: pallet_staking::slashing::SlashingSpans
+     * Lookup213: pallet_staking::slashing::SlashingSpans
      **/
     PalletStakingSlashingSlashingSpans: {
         spanIndex: 'u32',
@@ -1730,14 +1808,14 @@ export default {
         prior: 'Vec<u32>',
     },
     /**
-     * Lookup208: pallet_staking::slashing::SpanRecord<Balance>
+     * Lookup214: pallet_staking::slashing::SpanRecord<Balance>
      **/
     PalletStakingSlashingSpanRecord: {
         slashed: 'u128',
         paidOut: 'u128',
     },
     /**
-     * Lookup209: pallet_staking::pallet::pallet::Call<T>
+     * Lookup215: pallet_staking::pallet::pallet::Call<T>
      **/
     PalletStakingPalletCall: {
         _enum: {
@@ -1856,7 +1934,7 @@ export default {
         },
     },
     /**
-     * Lookup211: pallet_staking::pallet::pallet::ConfigOp<T>
+     * Lookup217: pallet_staking::pallet::pallet::ConfigOp<T>
      **/
     PalletStakingPalletConfigOpU128: {
         _enum: {
@@ -1866,7 +1944,7 @@ export default {
         },
     },
     /**
-     * Lookup212: pallet_staking::pallet::pallet::ConfigOp<T>
+     * Lookup218: pallet_staking::pallet::pallet::ConfigOp<T>
      **/
     PalletStakingPalletConfigOpU32: {
         _enum: {
@@ -1876,7 +1954,7 @@ export default {
         },
     },
     /**
-     * Lookup213: pallet_staking::pallet::pallet::ConfigOp<sp_arithmetic::per_things::Percent>
+     * Lookup219: pallet_staking::pallet::pallet::ConfigOp<sp_arithmetic::per_things::Percent>
      **/
     PalletStakingPalletConfigOpPercent: {
         _enum: {
@@ -1886,7 +1964,7 @@ export default {
         },
     },
     /**
-     * Lookup214: pallet_staking::pallet::pallet::ConfigOp<sp_arithmetic::per_things::Perbill>
+     * Lookup220: pallet_staking::pallet::pallet::ConfigOp<sp_arithmetic::per_things::Perbill>
      **/
     PalletStakingPalletConfigOpPerbill: {
         _enum: {
@@ -1896,7 +1974,7 @@ export default {
         },
     },
     /**
-     * Lookup218: pallet_staking::pallet::pallet::Error<T>
+     * Lookup224: pallet_staking::pallet::pallet::Error<T>
      **/
     PalletStakingPalletError: {
         _enum: [
@@ -1937,14 +2015,14 @@ export default {
         ],
     },
     /**
-     * Lookup219: sp_staking::offence::OffenceDetails<sp_core::crypto::AccountId32, Offender>
+     * Lookup225: sp_staking::offence::OffenceDetails<sp_core::crypto::AccountId32, Offender>
      **/
     SpStakingOffenceOffenceDetails: {
         offender: '(AccountId32,SpStakingExposure)',
         reporters: 'Vec<AccountId32>',
     },
     /**
-     * Lookup223: creditcoin3_runtime::opaque::SessionKeys
+     * Lookup229: creditcoin3_runtime::opaque::SessionKeys
      **/
     Creditcoin3RuntimeOpaqueSessionKeys: {
         grandpa: 'SpConsensusGrandpaAppPublic',
@@ -1952,11 +2030,11 @@ export default {
         imOnline: 'PalletImOnlineSr25519AppSr25519Public',
     },
     /**
-     * Lookup228: sp_core::crypto::KeyTypeId
+     * Lookup234: sp_core::crypto::KeyTypeId
      **/
     SpCoreCryptoKeyTypeId: '[u8;4]',
     /**
-     * Lookup229: pallet_session::pallet::Call<T>
+     * Lookup235: pallet_session::pallet::Call<T>
      **/
     PalletSessionCall: {
         _enum: {
@@ -1971,13 +2049,13 @@ export default {
         },
     },
     /**
-     * Lookup230: pallet_session::pallet::Error<T>
+     * Lookup236: pallet_session::pallet::Error<T>
      **/
     PalletSessionError: {
         _enum: ['InvalidProof', 'NoAssociatedValidatorId', 'DuplicatedKey', 'NoKeys', 'NoAccount'],
     },
     /**
-     * Lookup231: pallet_grandpa::StoredState<N>
+     * Lookup237: pallet_grandpa::StoredState<N>
      **/
     PalletGrandpaStoredState: {
         _enum: {
@@ -1994,7 +2072,7 @@ export default {
         },
     },
     /**
-     * Lookup232: pallet_grandpa::StoredPendingChange<N, Limit>
+     * Lookup238: pallet_grandpa::StoredPendingChange<N, Limit>
      **/
     PalletGrandpaStoredPendingChange: {
         scheduledAt: 'u32',
@@ -2003,7 +2081,7 @@ export default {
         forced: 'Option<u32>',
     },
     /**
-     * Lookup234: pallet_grandpa::pallet::Call<T>
+     * Lookup240: pallet_grandpa::pallet::Call<T>
      **/
     PalletGrandpaCall: {
         _enum: {
@@ -2022,14 +2100,14 @@ export default {
         },
     },
     /**
-     * Lookup235: sp_consensus_grandpa::EquivocationProof<primitive_types::H256, N>
+     * Lookup241: sp_consensus_grandpa::EquivocationProof<primitive_types::H256, N>
      **/
     SpConsensusGrandpaEquivocationProof: {
         setId: 'u64',
         equivocation: 'SpConsensusGrandpaEquivocation',
     },
     /**
-     * Lookup236: sp_consensus_grandpa::Equivocation<primitive_types::H256, N>
+     * Lookup242: sp_consensus_grandpa::Equivocation<primitive_types::H256, N>
      **/
     SpConsensusGrandpaEquivocation: {
         _enum: {
@@ -2038,7 +2116,7 @@ export default {
         },
     },
     /**
-     * Lookup237: finality_grandpa::Equivocation<sp_consensus_grandpa::app::Public, finality_grandpa::Prevote<primitive_types::H256, N>, sp_consensus_grandpa::app::Signature>
+     * Lookup243: finality_grandpa::Equivocation<sp_consensus_grandpa::app::Public, finality_grandpa::Prevote<primitive_types::H256, N>, sp_consensus_grandpa::app::Signature>
      **/
     FinalityGrandpaEquivocationPrevote: {
         roundNumber: 'u64',
@@ -2047,18 +2125,18 @@ export default {
         second: '(FinalityGrandpaPrevote,SpConsensusGrandpaAppSignature)',
     },
     /**
-     * Lookup238: finality_grandpa::Prevote<primitive_types::H256, N>
+     * Lookup244: finality_grandpa::Prevote<primitive_types::H256, N>
      **/
     FinalityGrandpaPrevote: {
         targetHash: 'H256',
         targetNumber: 'u32',
     },
     /**
-     * Lookup239: sp_consensus_grandpa::app::Signature
+     * Lookup245: sp_consensus_grandpa::app::Signature
      **/
     SpConsensusGrandpaAppSignature: '[u8;64]',
     /**
-     * Lookup241: finality_grandpa::Equivocation<sp_consensus_grandpa::app::Public, finality_grandpa::Precommit<primitive_types::H256, N>, sp_consensus_grandpa::app::Signature>
+     * Lookup247: finality_grandpa::Equivocation<sp_consensus_grandpa::app::Public, finality_grandpa::Precommit<primitive_types::H256, N>, sp_consensus_grandpa::app::Signature>
      **/
     FinalityGrandpaEquivocationPrecommit: {
         roundNumber: 'u64',
@@ -2067,14 +2145,14 @@ export default {
         second: '(FinalityGrandpaPrecommit,SpConsensusGrandpaAppSignature)',
     },
     /**
-     * Lookup242: finality_grandpa::Precommit<primitive_types::H256, N>
+     * Lookup248: finality_grandpa::Precommit<primitive_types::H256, N>
      **/
     FinalityGrandpaPrecommit: {
         targetHash: 'H256',
         targetNumber: 'u32',
     },
     /**
-     * Lookup244: pallet_grandpa::pallet::Error<T>
+     * Lookup250: pallet_grandpa::pallet::Error<T>
      **/
     PalletGrandpaError: {
         _enum: [
@@ -2088,7 +2166,7 @@ export default {
         ],
     },
     /**
-     * Lookup247: pallet_im_online::pallet::Call<T>
+     * Lookup253: pallet_im_online::pallet::Call<T>
      **/
     PalletImOnlineCall: {
         _enum: {
@@ -2099,7 +2177,7 @@ export default {
         },
     },
     /**
-     * Lookup248: pallet_im_online::Heartbeat<BlockNumber>
+     * Lookup254: pallet_im_online::Heartbeat<BlockNumber>
      **/
     PalletImOnlineHeartbeat: {
         blockNumber: 'u32',
@@ -2108,17 +2186,17 @@ export default {
         validatorsLen: 'u32',
     },
     /**
-     * Lookup249: pallet_im_online::sr25519::app_sr25519::Signature
+     * Lookup255: pallet_im_online::sr25519::app_sr25519::Signature
      **/
     PalletImOnlineSr25519AppSr25519Signature: '[u8;64]',
     /**
-     * Lookup250: pallet_im_online::pallet::Error<T>
+     * Lookup256: pallet_im_online::pallet::Error<T>
      **/
     PalletImOnlineError: {
         _enum: ['InvalidKey', 'DuplicatedHeartbeat'],
     },
     /**
-     * Lookup251: pallet_bags_list::list::Node<T, I>
+     * Lookup257: pallet_bags_list::list::Node<T, I>
      **/
     PalletBagsListListNode: {
         id: 'AccountId32',
@@ -2128,14 +2206,14 @@ export default {
         score: 'u64',
     },
     /**
-     * Lookup252: pallet_bags_list::list::Bag<T, I>
+     * Lookup258: pallet_bags_list::list::Bag<T, I>
      **/
     PalletBagsListListBag: {
         head: 'Option<AccountId32>',
         tail: 'Option<AccountId32>',
     },
     /**
-     * Lookup253: pallet_bags_list::pallet::Call<T, I>
+     * Lookup259: pallet_bags_list::pallet::Call<T, I>
      **/
     PalletBagsListCall: {
         _enum: {
@@ -2152,7 +2230,7 @@ export default {
         },
     },
     /**
-     * Lookup255: pallet_bags_list::pallet::Error<T, I>
+     * Lookup261: pallet_bags_list::pallet::Error<T, I>
      **/
     PalletBagsListError: {
         _enum: {
@@ -2161,29 +2239,29 @@ export default {
         },
     },
     /**
-     * Lookup256: pallet_bags_list::list::ListError
+     * Lookup262: pallet_bags_list::list::ListError
      **/
     PalletBagsListListListError: {
         _enum: ['Duplicate', 'NotHeavier', 'NotInSameBag', 'NodeNotFound', 'Locked'],
     },
     /**
-     * Lookup259: pallet_transaction_payment::Releases
+     * Lookup265: pallet_transaction_payment::Releases
      **/
     PalletTransactionPaymentReleases: {
         _enum: ['V1Ancient', 'V2'],
     },
     /**
-     * Lookup260: frame_support::traits::storage::NoDrop<frame_support::traits::tokens::fungible::imbalance::Imbalance<B, OnDrop, OppositeOnDrop>>
+     * Lookup266: frame_support::traits::storage::NoDrop<frame_support::traits::tokens::fungible::imbalance::Imbalance<B, OnDrop, OppositeOnDrop>>
      **/
     FrameSupportStorageNoDrop: 'FrameSupportTokensFungibleImbalance',
     /**
-     * Lookup261: frame_support::traits::tokens::fungible::imbalance::Imbalance<B, OnDrop, OppositeOnDrop>
+     * Lookup267: frame_support::traits::tokens::fungible::imbalance::Imbalance<B, OnDrop, OppositeOnDrop>
      **/
     FrameSupportTokensFungibleImbalance: {
         amount: 'u128',
     },
     /**
-     * Lookup262: pallet_sudo::pallet::Call<T>
+     * Lookup268: pallet_sudo::pallet::Call<T>
      **/
     PalletSudoCall: {
         _enum: {
@@ -2208,7 +2286,7 @@ export default {
         },
     },
     /**
-     * Lookup264: pallet_utility::pallet::Call<T>
+     * Lookup270: pallet_utility::pallet::Call<T>
      **/
     PalletUtilityCall: {
         _enum: {
@@ -2244,7 +2322,7 @@ export default {
         },
     },
     /**
-     * Lookup266: creditcoin3_runtime::OriginCaller
+     * Lookup272: creditcoin3_runtime::OriginCaller
      **/
     Creditcoin3RuntimeOriginCaller: {
         _enum: {
@@ -2271,7 +2349,7 @@ export default {
         },
     },
     /**
-     * Lookup267: frame_support::dispatch::RawOrigin<sp_core::crypto::AccountId32>
+     * Lookup273: frame_support::dispatch::RawOrigin<sp_core::crypto::AccountId32>
      **/
     FrameSupportDispatchRawOrigin: {
         _enum: {
@@ -2282,7 +2360,7 @@ export default {
         },
     },
     /**
-     * Lookup268: pallet_ethereum::RawOrigin
+     * Lookup274: pallet_ethereum::RawOrigin
      **/
     PalletEthereumRawOrigin: {
         _enum: {
@@ -2290,7 +2368,7 @@ export default {
         },
     },
     /**
-     * Lookup269: pallet_proxy::pallet::Call<T>
+     * Lookup275: pallet_proxy::pallet::Call<T>
      **/
     PalletProxyCall: {
         _enum: {
@@ -2344,7 +2422,7 @@ export default {
         },
     },
     /**
-     * Lookup271: pallet_identity::pallet::Call<T>
+     * Lookup277: pallet_identity::pallet::Call<T>
      **/
     PalletIdentityCall: {
         _enum: {
@@ -2437,7 +2515,7 @@ export default {
         },
     },
     /**
-     * Lookup272: pallet_identity::legacy::IdentityInfo<FieldLimit>
+     * Lookup278: pallet_identity::legacy::IdentityInfo<FieldLimit>
      **/
     PalletIdentityLegacyIdentityInfo: {
         additional: 'Vec<(Data,Data)>',
@@ -2451,7 +2529,7 @@ export default {
         twitter: 'Data',
     },
     /**
-     * Lookup308: pallet_identity::types::Judgement<Balance>
+     * Lookup314: pallet_identity::types::Judgement<Balance>
      **/
     PalletIdentityJudgement: {
         _enum: {
@@ -2465,7 +2543,7 @@ export default {
         },
     },
     /**
-     * Lookup310: sp_runtime::MultiSignature
+     * Lookup316: sp_runtime::MultiSignature
      **/
     SpRuntimeMultiSignature: {
         _enum: {
@@ -2476,7 +2554,7 @@ export default {
         },
     },
     /**
-     * Lookup312: pallet_fast_unstake::pallet::Call<T>
+     * Lookup318: pallet_fast_unstake::pallet::Call<T>
      **/
     PalletFastUnstakeCall: {
         _enum: {
@@ -2488,7 +2566,7 @@ export default {
         },
     },
     /**
-     * Lookup313: pallet_nomination_pools::pallet::Call<T>
+     * Lookup319: pallet_nomination_pools::pallet::Call<T>
      **/
     PalletNominationPoolsCall: {
         _enum: {
@@ -2598,7 +2676,7 @@ export default {
         },
     },
     /**
-     * Lookup314: pallet_nomination_pools::BondExtra<Balance>
+     * Lookup320: pallet_nomination_pools::BondExtra<Balance>
      **/
     PalletNominationPoolsBondExtra: {
         _enum: {
@@ -2607,7 +2685,7 @@ export default {
         },
     },
     /**
-     * Lookup315: pallet_nomination_pools::ConfigOp<T>
+     * Lookup321: pallet_nomination_pools::ConfigOp<T>
      **/
     PalletNominationPoolsConfigOpU128: {
         _enum: {
@@ -2617,7 +2695,7 @@ export default {
         },
     },
     /**
-     * Lookup316: pallet_nomination_pools::ConfigOp<T>
+     * Lookup322: pallet_nomination_pools::ConfigOp<T>
      **/
     PalletNominationPoolsConfigOpU32: {
         _enum: {
@@ -2627,7 +2705,7 @@ export default {
         },
     },
     /**
-     * Lookup317: pallet_nomination_pools::ConfigOp<sp_arithmetic::per_things::Perbill>
+     * Lookup323: pallet_nomination_pools::ConfigOp<sp_arithmetic::per_things::Perbill>
      **/
     PalletNominationPoolsConfigOpPerbill: {
         _enum: {
@@ -2637,7 +2715,7 @@ export default {
         },
     },
     /**
-     * Lookup318: pallet_nomination_pools::ConfigOp<sp_core::crypto::AccountId32>
+     * Lookup324: pallet_nomination_pools::ConfigOp<sp_core::crypto::AccountId32>
      **/
     PalletNominationPoolsConfigOpAccountId32: {
         _enum: {
@@ -2647,7 +2725,7 @@ export default {
         },
     },
     /**
-     * Lookup319: pallet_ethereum::pallet::Call<T>
+     * Lookup325: pallet_ethereum::pallet::Call<T>
      **/
     PalletEthereumCall: {
         _enum: {
@@ -2657,7 +2735,7 @@ export default {
         },
     },
     /**
-     * Lookup320: ethereum::transaction::TransactionV3
+     * Lookup326: ethereum::transaction::TransactionV3
      **/
     EthereumTransactionTransactionV3: {
         _enum: {
@@ -2668,7 +2746,7 @@ export default {
         },
     },
     /**
-     * Lookup321: ethereum::transaction::legacy::LegacyTransaction
+     * Lookup327: ethereum::transaction::legacy::LegacyTransaction
      **/
     EthereumTransactionLegacyLegacyTransaction: {
         nonce: 'U256',
@@ -2680,7 +2758,7 @@ export default {
         signature: 'EthereumTransactionLegacyTransactionSignature',
     },
     /**
-     * Lookup322: ethereum::transaction::legacy::TransactionAction
+     * Lookup328: ethereum::transaction::legacy::TransactionAction
      **/
     EthereumTransactionLegacyTransactionAction: {
         _enum: {
@@ -2689,7 +2767,7 @@ export default {
         },
     },
     /**
-     * Lookup323: ethereum::transaction::legacy::TransactionSignature
+     * Lookup329: ethereum::transaction::legacy::TransactionSignature
      **/
     EthereumTransactionLegacyTransactionSignature: {
         v: 'u64',
@@ -2697,7 +2775,7 @@ export default {
         s: 'H256',
     },
     /**
-     * Lookup325: ethereum::transaction::eip2930::EIP2930Transaction
+     * Lookup331: ethereum::transaction::eip2930::EIP2930Transaction
      **/
     EthereumTransactionEip2930Eip2930Transaction: {
         chainId: 'u64',
@@ -2711,14 +2789,14 @@ export default {
         signature: 'EthereumTransactionEip2930TransactionSignature',
     },
     /**
-     * Lookup327: ethereum::transaction::eip2930::AccessListItem
+     * Lookup333: ethereum::transaction::eip2930::AccessListItem
      **/
     EthereumTransactionEip2930AccessListItem: {
         address: 'H160',
         storageKeys: 'Vec<H256>',
     },
     /**
-     * Lookup328: ethereum::transaction::eip2930::TransactionSignature
+     * Lookup334: ethereum::transaction::eip2930::TransactionSignature
      **/
     EthereumTransactionEip2930TransactionSignature: {
         oddYParity: 'bool',
@@ -2726,7 +2804,7 @@ export default {
         s: 'H256',
     },
     /**
-     * Lookup329: ethereum::transaction::eip1559::EIP1559Transaction
+     * Lookup335: ethereum::transaction::eip1559::EIP1559Transaction
      **/
     EthereumTransactionEip1559Eip1559Transaction: {
         chainId: 'u64',
@@ -2741,7 +2819,7 @@ export default {
         signature: 'EthereumTransactionEip2930TransactionSignature',
     },
     /**
-     * Lookup330: ethereum::transaction::eip7702::EIP7702Transaction
+     * Lookup336: ethereum::transaction::eip7702::EIP7702Transaction
      **/
     EthereumTransactionEip7702Eip7702Transaction: {
         chainId: 'u64',
@@ -2757,7 +2835,7 @@ export default {
         signature: 'EthereumTransactionEip2930TransactionSignature',
     },
     /**
-     * Lookup332: ethereum::transaction::eip7702::AuthorizationListItem
+     * Lookup338: ethereum::transaction::eip7702::AuthorizationListItem
      **/
     EthereumTransactionEip7702AuthorizationListItem: {
         chainId: 'u64',
@@ -2766,7 +2844,7 @@ export default {
         signature: 'EthereumTransactionEip2930MalleableTransactionSignature',
     },
     /**
-     * Lookup333: ethereum::transaction::eip2930::MalleableTransactionSignature
+     * Lookup339: ethereum::transaction::eip2930::MalleableTransactionSignature
      **/
     EthereumTransactionEip2930MalleableTransactionSignature: {
         oddYParity: 'bool',
@@ -2774,7 +2852,7 @@ export default {
         s: 'H256',
     },
     /**
-     * Lookup334: pallet_evm::pallet::Call<T>
+     * Lookup340: pallet_evm::pallet::Call<T>
      **/
     PalletEvmCall: {
         _enum: {
@@ -2820,7 +2898,7 @@ export default {
         },
     },
     /**
-     * Lookup338: pallet_dynamic_fee::pallet::Call<T>
+     * Lookup344: pallet_dynamic_fee::pallet::Call<T>
      **/
     PalletDynamicFeeCall: {
         _enum: {
@@ -2830,7 +2908,7 @@ export default {
         },
     },
     /**
-     * Lookup339: pallet_base_fee::pallet::Call<T>
+     * Lookup345: pallet_base_fee::pallet::Call<T>
      **/
     PalletBaseFeeCall: {
         _enum: {
@@ -2843,7 +2921,7 @@ export default {
         },
     },
     /**
-     * Lookup340: pallet_hotfix_sufficients::pallet::Call<T>
+     * Lookup346: pallet_hotfix_sufficients::pallet::Call<T>
      **/
     PalletHotfixSufficientsCall: {
         _enum: {
@@ -2853,7 +2931,7 @@ export default {
         },
     },
     /**
-     * Lookup342: pallet_attestation::pallet::Call<T>
+     * Lookup348: pallet_attestation::pallet::Call<T>
      **/
     PalletAttestationCall: {
         _enum: {
@@ -2971,7 +3049,7 @@ export default {
         },
     },
     /**
-     * Lookup343: attestor_primitives::SignedAttestation<primitive_types::H256, sp_core::crypto::AccountId32>
+     * Lookup349: attestor_primitives::SignedAttestation<primitive_types::H256, sp_core::crypto::AccountId32>
      **/
     AttestorPrimitivesSignedAttestation: {
         attestation: 'AttestorPrimitivesAttestationData',
@@ -2980,7 +3058,7 @@ export default {
         continuityProof: 'AttestorPrimitivesBlockContinuityProof',
     },
     /**
-     * Lookup344: attestor_primitives::AttestationData<primitive_types::H256>
+     * Lookup350: attestor_primitives::AttestationData<primitive_types::H256>
      **/
     AttestorPrimitivesAttestationData: {
         chainKey: 'u64',
@@ -2990,14 +3068,14 @@ export default {
         prevDigest: 'Option<H256>',
     },
     /**
-     * Lookup347: attestor_primitives::block::ContinuityProof
+     * Lookup353: attestor_primitives::block::ContinuityProof
      **/
     AttestorPrimitivesBlockContinuityProof: {
         lowerEndpointDigest: 'H256',
         roots: 'Vec<H256>',
     },
     /**
-     * Lookup350: pallet_supported_chains::pallet::Call<T>
+     * Lookup356: pallet_supported_chains::pallet::Call<T>
      **/
     PalletSupportedChainsCall: {
         _enum: {
@@ -3028,11 +3106,11 @@ export default {
         },
     },
     /**
-     * Lookup352: pallet_randomness::pallet::Call<T>
+     * Lookup358: pallet_randomness::pallet::Call<T>
      **/
     PalletRandomnessCall: 'Null',
     /**
-     * Lookup353: pallet_membership::pallet::Call<T, I>
+     * Lookup359: pallet_membership::pallet::Call<T, I>
      **/
     PalletMembershipCall: {
         _enum: {
@@ -3062,7 +3140,7 @@ export default {
         },
     },
     /**
-     * Lookup354: pallet_migrations::pallet::Call<T>
+     * Lookup360: pallet_migrations::pallet::Call<T>
      **/
     PalletMigrationsCall: {
         _enum: {
@@ -3081,7 +3159,7 @@ export default {
         },
     },
     /**
-     * Lookup356: pallet_migrations::MigrationCursor<bounded_collections::bounded_vec::BoundedVec<T, S>, BlockNumber>
+     * Lookup362: pallet_migrations::MigrationCursor<bounded_collections::bounded_vec::BoundedVec<T, S>, BlockNumber>
      **/
     PalletMigrationsMigrationCursor: {
         _enum: {
@@ -3090,7 +3168,7 @@ export default {
         },
     },
     /**
-     * Lookup358: pallet_migrations::ActiveCursor<bounded_collections::bounded_vec::BoundedVec<T, S>, BlockNumber>
+     * Lookup364: pallet_migrations::ActiveCursor<bounded_collections::bounded_vec::BoundedVec<T, S>, BlockNumber>
      **/
     PalletMigrationsActiveCursor: {
         index: 'u32',
@@ -3098,7 +3176,7 @@ export default {
         startedAt: 'u32',
     },
     /**
-     * Lookup360: pallet_migrations::HistoricCleanupSelector<bounded_collections::bounded_vec::BoundedVec<T, S>>
+     * Lookup366: pallet_migrations::HistoricCleanupSelector<bounded_collections::bounded_vec::BoundedVec<T, S>>
      **/
     PalletMigrationsHistoricCleanupSelector: {
         _enum: {
@@ -3110,19 +3188,56 @@ export default {
         },
     },
     /**
-     * Lookup363: pallet_sudo::pallet::Error<T>
+     * Lookup368: pallet_safe_mode::pallet::Call<T>
+     **/
+    PalletSafeModeCall: {
+        _enum: {
+            enter: 'Null',
+            force_enter: 'Null',
+            extend: 'Null',
+            force_extend: 'Null',
+            force_exit: 'Null',
+            force_slash_deposit: {
+                account: 'AccountId32',
+                block: 'u32',
+            },
+            release_deposit: {
+                account: 'AccountId32',
+                block: 'u32',
+            },
+            force_release_deposit: {
+                account: 'AccountId32',
+                block: 'u32',
+            },
+        },
+    },
+    /**
+     * Lookup369: pallet_tx_pause::pallet::Call<T>
+     **/
+    PalletTxPauseCall: {
+        _enum: {
+            pause: {
+                fullName: '(Bytes,Bytes)',
+            },
+            unpause: {
+                ident: '(Bytes,Bytes)',
+            },
+        },
+    },
+    /**
+     * Lookup370: pallet_sudo::pallet::Error<T>
      **/
     PalletSudoError: {
         _enum: ['RequireSudo'],
     },
     /**
-     * Lookup364: pallet_utility::pallet::Error<T>
+     * Lookup371: pallet_utility::pallet::Error<T>
      **/
     PalletUtilityError: {
         _enum: ['TooManyCalls'],
     },
     /**
-     * Lookup367: pallet_proxy::ProxyDefinition<sp_core::crypto::AccountId32, creditcoin3_runtime::ProxyFilter, BlockNumber>
+     * Lookup374: pallet_proxy::ProxyDefinition<sp_core::crypto::AccountId32, creditcoin3_runtime::ProxyFilter, BlockNumber>
      **/
     PalletProxyProxyDefinition: {
         delegate: 'AccountId32',
@@ -3130,7 +3245,7 @@ export default {
         delay: 'u32',
     },
     /**
-     * Lookup371: pallet_proxy::Announcement<sp_core::crypto::AccountId32, primitive_types::H256, BlockNumber>
+     * Lookup378: pallet_proxy::Announcement<sp_core::crypto::AccountId32, primitive_types::H256, BlockNumber>
      **/
     PalletProxyAnnouncement: {
         real: 'AccountId32',
@@ -3138,7 +3253,7 @@ export default {
         height: 'u32',
     },
     /**
-     * Lookup373: pallet_proxy::pallet::Error<T>
+     * Lookup380: pallet_proxy::pallet::Error<T>
      **/
     PalletProxyError: {
         _enum: [
@@ -3153,7 +3268,7 @@ export default {
         ],
     },
     /**
-     * Lookup374: pallet_identity::types::Registration<Balance, MaxJudgements, pallet_identity::legacy::IdentityInfo<FieldLimit>>
+     * Lookup381: pallet_identity::types::Registration<Balance, MaxJudgements, pallet_identity::legacy::IdentityInfo<FieldLimit>>
      **/
     PalletIdentityRegistration: {
         judgements: 'Vec<(u32,PalletIdentityJudgement)>',
@@ -3161,7 +3276,7 @@ export default {
         info: 'PalletIdentityLegacyIdentityInfo',
     },
     /**
-     * Lookup382: pallet_identity::types::RegistrarInfo<Balance, sp_core::crypto::AccountId32, IdField>
+     * Lookup389: pallet_identity::types::RegistrarInfo<Balance, sp_core::crypto::AccountId32, IdField>
      **/
     PalletIdentityRegistrarInfo: {
         account: 'AccountId32',
@@ -3169,21 +3284,21 @@ export default {
         fields: 'u64',
     },
     /**
-     * Lookup385: pallet_identity::types::AuthorityProperties<sp_core::crypto::AccountId32>
+     * Lookup392: pallet_identity::types::AuthorityProperties<sp_core::crypto::AccountId32>
      **/
     PalletIdentityAuthorityProperties: {
         accountId: 'AccountId32',
         allocation: 'u32',
     },
     /**
-     * Lookup386: pallet_identity::types::UsernameInformation<sp_core::crypto::AccountId32, Balance>
+     * Lookup393: pallet_identity::types::UsernameInformation<sp_core::crypto::AccountId32, Balance>
      **/
     PalletIdentityUsernameInformation: {
         owner: 'AccountId32',
         provider: 'PalletIdentityProvider',
     },
     /**
-     * Lookup387: pallet_identity::types::Provider<Balance>
+     * Lookup394: pallet_identity::types::Provider<Balance>
      **/
     PalletIdentityProvider: {
         _enum: {
@@ -3193,7 +3308,7 @@ export default {
         },
     },
     /**
-     * Lookup389: pallet_identity::pallet::Error<T>
+     * Lookup396: pallet_identity::pallet::Error<T>
      **/
     PalletIdentityError: {
         _enum: [
@@ -3230,20 +3345,20 @@ export default {
         ],
     },
     /**
-     * Lookup390: pallet_fast_unstake::types::UnstakeRequest<T>
+     * Lookup397: pallet_fast_unstake::types::UnstakeRequest<T>
      **/
     PalletFastUnstakeUnstakeRequest: {
         stashes: 'Vec<(AccountId32,u128)>',
         checked: 'Vec<u32>',
     },
     /**
-     * Lookup393: pallet_fast_unstake::pallet::Error<T>
+     * Lookup400: pallet_fast_unstake::pallet::Error<T>
      **/
     PalletFastUnstakeError: {
         _enum: ['NotController', 'AlreadyQueued', 'NotFullyBonded', 'NotQueued', 'AlreadyHead', 'CallNotAllowed'],
     },
     /**
-     * Lookup394: pallet_nomination_pools::PoolMember<T>
+     * Lookup401: pallet_nomination_pools::PoolMember<T>
      **/
     PalletNominationPoolsPoolMember: {
         poolId: 'u32',
@@ -3252,7 +3367,7 @@ export default {
         unbondingEras: 'BTreeMap<u32, u128>',
     },
     /**
-     * Lookup399: pallet_nomination_pools::BondedPoolInner<T>
+     * Lookup406: pallet_nomination_pools::BondedPoolInner<T>
      **/
     PalletNominationPoolsBondedPoolInner: {
         commission: 'PalletNominationPoolsCommission',
@@ -3262,7 +3377,7 @@ export default {
         state: 'PalletNominationPoolsPoolState',
     },
     /**
-     * Lookup400: pallet_nomination_pools::Commission<T>
+     * Lookup407: pallet_nomination_pools::Commission<T>
      **/
     PalletNominationPoolsCommission: {
         current: 'Option<(Perbill,AccountId32)>',
@@ -3272,7 +3387,7 @@ export default {
         claimPermission: 'Option<PalletNominationPoolsCommissionClaimPermission>',
     },
     /**
-     * Lookup402: pallet_nomination_pools::PoolRoles<sp_core::crypto::AccountId32>
+     * Lookup409: pallet_nomination_pools::PoolRoles<sp_core::crypto::AccountId32>
      **/
     PalletNominationPoolsPoolRoles: {
         depositor: 'AccountId32',
@@ -3281,7 +3396,7 @@ export default {
         bouncer: 'Option<AccountId32>',
     },
     /**
-     * Lookup403: pallet_nomination_pools::RewardPool<T>
+     * Lookup410: pallet_nomination_pools::RewardPool<T>
      **/
     PalletNominationPoolsRewardPool: {
         lastRecordedRewardCounter: 'u128',
@@ -3291,25 +3406,25 @@ export default {
         totalCommissionClaimed: 'u128',
     },
     /**
-     * Lookup404: pallet_nomination_pools::SubPools<T>
+     * Lookup411: pallet_nomination_pools::SubPools<T>
      **/
     PalletNominationPoolsSubPools: {
         noEra: 'PalletNominationPoolsUnbondPool',
         withEra: 'BTreeMap<u32, PalletNominationPoolsUnbondPool>',
     },
     /**
-     * Lookup405: pallet_nomination_pools::UnbondPool<T>
+     * Lookup412: pallet_nomination_pools::UnbondPool<T>
      **/
     PalletNominationPoolsUnbondPool: {
         points: 'u128',
         balance: 'u128',
     },
     /**
-     * Lookup410: frame_support::PalletId
+     * Lookup417: frame_support::PalletId
      **/
     FrameSupportPalletId: '[u8;8]',
     /**
-     * Lookup411: pallet_nomination_pools::pallet::Error<T>
+     * Lookup418: pallet_nomination_pools::pallet::Error<T>
      **/
     PalletNominationPoolsError: {
         _enum: {
@@ -3354,7 +3469,7 @@ export default {
         },
     },
     /**
-     * Lookup412: pallet_nomination_pools::pallet::DefensiveError
+     * Lookup419: pallet_nomination_pools::pallet::DefensiveError
      **/
     PalletNominationPoolsDefensiveError: {
         _enum: [
@@ -3368,7 +3483,7 @@ export default {
         ],
     },
     /**
-     * Lookup414: fp_rpc::TransactionStatus
+     * Lookup421: fp_rpc::TransactionStatus
      **/
     FpRpcTransactionStatus: {
         transactionHash: 'H256',
@@ -3380,11 +3495,11 @@ export default {
         logsBloom: 'EthbloomBloom',
     },
     /**
-     * Lookup417: ethbloom::Bloom
+     * Lookup424: ethbloom::Bloom
      **/
     EthbloomBloom: '[u8;256]',
     /**
-     * Lookup419: ethereum::receipt::ReceiptV4
+     * Lookup426: ethereum::receipt::ReceiptV4
      **/
     EthereumReceiptReceiptV4: {
         _enum: {
@@ -3395,7 +3510,7 @@ export default {
         },
     },
     /**
-     * Lookup420: ethereum::receipt::EIP658ReceiptData
+     * Lookup427: ethereum::receipt::EIP658ReceiptData
      **/
     EthereumReceiptEip658ReceiptData: {
         statusCode: 'u8',
@@ -3404,7 +3519,7 @@ export default {
         logs: 'Vec<EthereumLog>',
     },
     /**
-     * Lookup421: ethereum::block::Block<ethereum::transaction::TransactionV3>
+     * Lookup428: ethereum::block::Block<ethereum::transaction::TransactionV3>
      **/
     EthereumBlock: {
         header: 'EthereumHeader',
@@ -3412,7 +3527,7 @@ export default {
         ommers: 'Vec<EthereumHeader>',
     },
     /**
-     * Lookup422: ethereum::header::Header
+     * Lookup429: ethereum::header::Header
      **/
     EthereumHeader: {
         parentHash: 'H256',
@@ -3432,17 +3547,17 @@ export default {
         nonce: 'EthereumTypesHashH64',
     },
     /**
-     * Lookup423: ethereum_types::hash::H64
+     * Lookup430: ethereum_types::hash::H64
      **/
     EthereumTypesHashH64: '[u8;8]',
     /**
-     * Lookup428: pallet_ethereum::pallet::Error<T>
+     * Lookup435: pallet_ethereum::pallet::Error<T>
      **/
     PalletEthereumError: {
         _enum: ['InvalidSignature', 'PreLogExists'],
     },
     /**
-     * Lookup429: pallet_evm::CodeMetadata
+     * Lookup436: pallet_evm::CodeMetadata
      **/
     PalletEvmCodeMetadata: {
         _alias: {
@@ -3453,7 +3568,7 @@ export default {
         hash_: 'H256',
     },
     /**
-     * Lookup431: pallet_evm::pallet::Error<T>
+     * Lookup438: pallet_evm::pallet::Error<T>
      **/
     PalletEvmError: {
         _enum: [
@@ -3475,13 +3590,13 @@ export default {
         ],
     },
     /**
-     * Lookup432: pallet_hotfix_sufficients::pallet::Error<T>
+     * Lookup439: pallet_hotfix_sufficients::pallet::Error<T>
      **/
     PalletHotfixSufficientsError: {
         _enum: ['MaxAddressCountExceeded'],
     },
     /**
-     * Lookup434: attestor_primitives::Attestor<sp_core::crypto::AccountId32>
+     * Lookup441: attestor_primitives::Attestor<sp_core::crypto::AccountId32>
      **/
     AttestorPrimitivesAttestor: {
         blsPublicKey: 'Option<[u8;48]>',
@@ -3489,13 +3604,13 @@ export default {
         stash: 'AccountId32',
     },
     /**
-     * Lookup436: attestor_primitives::AttestorStatus
+     * Lookup443: attestor_primitives::AttestorStatus
      **/
     AttestorPrimitivesAttestorStatus: {
         _enum: ['Active', 'Idle', 'Waiting', 'Leaving'],
     },
     /**
-     * Lookup438: pallet_attestation::pallet::RetiredAttestorBlsKeyEntry<sp_core::crypto::AccountId32>
+     * Lookup445: pallet_attestation::pallet::RetiredAttestorBlsKeyEntry<sp_core::crypto::AccountId32>
      **/
     PalletAttestationRetiredAttestorBlsKeyEntry: {
         blsPublicKey: '[u8;48]',
@@ -3503,7 +3618,7 @@ export default {
         stash: 'AccountId32',
     },
     /**
-     * Lookup444: pallet_attestation::ledger::AttestorLedger<T>
+     * Lookup451: pallet_attestation::ledger::AttestorLedger<T>
      **/
     PalletAttestationLedgerAttestorLedger: {
         stash: 'AccountId32',
@@ -3512,14 +3627,14 @@ export default {
         unlocking: 'Vec<PalletAttestationLedgerUnlockChunk>',
     },
     /**
-     * Lookup446: pallet_attestation::ledger::UnlockChunk<Balance>
+     * Lookup453: pallet_attestation::ledger::UnlockChunk<Balance>
      **/
     PalletAttestationLedgerUnlockChunk: {
         value: 'Compact<u128>',
         era: 'Compact<u32>',
     },
     /**
-     * Lookup448: pallet_attestation::clear_or_revert::RemovedChainCleanupPhase
+     * Lookup455: pallet_attestation::clear_or_revert::RemovedChainCleanupPhase
      **/
     PalletAttestationClearOrRevertRemovedChainCleanupPhase: {
         _enum: {
@@ -3532,14 +3647,14 @@ export default {
         },
     },
     /**
-     * Lookup449: pallet_attestation::clear_or_revert::CheckpointPruningState
+     * Lookup456: pallet_attestation::clear_or_revert::CheckpointPruningState
      **/
     PalletAttestationClearOrRevertCheckpointPruningState: {
         stopHeight: 'u64',
         nextPivot: 'u64',
     },
     /**
-     * Lookup450: pallet_attestation::pallet::Error<T>
+     * Lookup457: pallet_attestation::pallet::Error<T>
      **/
     PalletAttestationError: {
         _enum: [
@@ -3619,7 +3734,7 @@ export default {
         ],
     },
     /**
-     * Lookup451: supported_chains_primitives::SupportedChain
+     * Lookup458: supported_chains_primitives::SupportedChain
      **/
     SupportedChainsPrimitivesSupportedChain: {
         chainId: 'u64',
@@ -3628,7 +3743,7 @@ export default {
         maturityStrategy: 'Text',
     },
     /**
-     * Lookup453: pallet_supported_chains::pallet::Error<T>
+     * Lookup460: pallet_supported_chains::pallet::Error<T>
      **/
     PalletSupportedChainsError: {
         _enum: [
@@ -3642,71 +3757,91 @@ export default {
         ],
     },
     /**
-     * Lookup457: pallet_randomness::pallet::Error<T>
+     * Lookup464: pallet_randomness::pallet::Error<T>
      **/
     PalletRandomnessError: 'Null',
     /**
-     * Lookup459: pallet_membership::pallet::Error<T, I>
+     * Lookup466: pallet_membership::pallet::Error<T, I>
      **/
     PalletMembershipError: {
         _enum: ['AlreadyMember', 'NotMember', 'TooManyMembers'],
     },
     /**
-     * Lookup460: pallet_migrations::pallet::Error<T>
+     * Lookup467: pallet_migrations::pallet::Error<T>
      **/
     PalletMigrationsError: {
         _enum: ['Ongoing'],
     },
     /**
-     * Lookup463: creditcoin3_runtime::check_sender::CheckSender<T>
+     * Lookup468: pallet_safe_mode::pallet::Error<T>
+     **/
+    PalletSafeModeError: {
+        _enum: [
+            'Entered',
+            'Exited',
+            'NotConfigured',
+            'NoDeposit',
+            'AlreadyDeposited',
+            'CannotReleaseYet',
+            'CurrencyError',
+        ],
+    },
+    /**
+     * Lookup469: pallet_tx_pause::pallet::Error<T>
+     **/
+    PalletTxPauseError: {
+        _enum: ['IsPaused', 'IsUnpaused', 'Unpausable', 'NotFound'],
+    },
+    /**
+     * Lookup472: creditcoin3_runtime::check_sender::CheckSender<T>
      **/
     Creditcoin3RuntimeCheckSender: 'Null',
     /**
-     * Lookup464: frame_system::extensions::check_spec_version::CheckSpecVersion<T>
+     * Lookup473: frame_system::extensions::check_spec_version::CheckSpecVersion<T>
      **/
     FrameSystemExtensionsCheckSpecVersion: 'Null',
     /**
-     * Lookup465: frame_system::extensions::check_tx_version::CheckTxVersion<T>
+     * Lookup474: frame_system::extensions::check_tx_version::CheckTxVersion<T>
      **/
     FrameSystemExtensionsCheckTxVersion: 'Null',
     /**
-     * Lookup466: frame_system::extensions::check_genesis::CheckGenesis<T>
+     * Lookup475: frame_system::extensions::check_genesis::CheckGenesis<T>
      **/
     FrameSystemExtensionsCheckGenesis: 'Null',
     /**
-     * Lookup469: frame_system::extensions::check_nonce::CheckNonce<T>
+     * Lookup478: frame_system::extensions::check_nonce::CheckNonce<T>
      **/
     FrameSystemExtensionsCheckNonce: 'Compact<u32>',
     /**
-     * Lookup470: frame_system::extensions::check_weight::CheckWeight<T>
+     * Lookup479: frame_system::extensions::check_weight::CheckWeight<T>
      **/
     FrameSystemExtensionsCheckWeight: 'Null',
     /**
-     * Lookup471: pallet_transaction_payment::ChargeTransactionPayment<T>
+     * Lookup480: pallet_transaction_payment::ChargeTransactionPayment<T>
      **/
     PalletTransactionPaymentChargeTransactionPayment: 'Compact<u128>',
     /**
-     * Lookup472: frame_metadata_hash_extension::CheckMetadataHash<T>
+     * Lookup481: frame_metadata_hash_extension::CheckMetadataHash<T>
      **/
     FrameMetadataHashExtensionCheckMetadataHash: {
         mode: 'FrameMetadataHashExtensionMode',
     },
     /**
-     * Lookup473: frame_metadata_hash_extension::Mode
+     * Lookup482: frame_metadata_hash_extension::Mode
      **/
     FrameMetadataHashExtensionMode: {
         _enum: ['Disabled', 'Enabled'],
     },
     /**
-     * Lookup474: pallet_attestation::extensions::PrevalidateAttestationCommit<T>
+     * Lookup483: pallet_attestation::extensions::PrevalidateAttestationCommit<T>
      **/
     PalletAttestationExtensionsPrevalidateAttestationCommit: 'Null',
     /**
-     * Lookup475: frame_system::extensions::weight_reclaim::WeightReclaim<T>
+     * Lookup484: frame_system::extensions::weight_reclaim::WeightReclaim<T>
      **/
     FrameSystemExtensionsWeightReclaim: 'Null',
     /**
-     * Lookup477: creditcoin3_runtime::Runtime
+     * Lookup486: creditcoin3_runtime::Runtime
      **/
     Creditcoin3RuntimeRuntime: 'Null',
 };
