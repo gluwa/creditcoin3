@@ -838,6 +838,24 @@ impl pallet_utility::Config for Runtime {
 }
 
 parameter_types! {
+    // Reserved from the account that opens a multisig operation, refunded on execution/cancel.
+    pub const MultisigDepositBase: Balance = 10 * CENTS;
+    pub const MultisigDepositFactor: Balance = CENTS;
+    pub const MaxSignatories: u32 = 20;
+}
+
+impl pallet_multisig::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type RuntimeCall = RuntimeCall;
+    type Currency = Balances;
+    type DepositBase = MultisigDepositBase;
+    type DepositFactor = MultisigDepositFactor;
+    type MaxSignatories = MaxSignatories;
+    type WeightInfo = pallet_multisig::weights::SubstrateWeight<Runtime>;
+    type BlockNumberProvider = frame_system::Pallet<Runtime>;
+}
+
+parameter_types! {
     pub const ProxyDepositBase: Balance = CENTS;
     pub const ProxyDepositFactor: Balance = CENTS;
     pub const MaxProxies: u32 = 64;
@@ -1210,6 +1228,9 @@ construct_runtime!(
         Operators: pallet_membership::<Instance1>,
 
         MultiBlockMigrations: pallet_migrations,
+
+        // Keep new pallets at the end: indices are implicit, inserting earlier shifts them.
+        Multisig: pallet_multisig,
     }
 );
 
@@ -2936,6 +2957,163 @@ mod grandpa_equivocation_tests {
 
             assert_eq!(grandpa_offences(), 0);
             assert!(Session::disabled_validators().is_empty());
+        });
+    }
+}
+
+#[cfg(test)]
+mod multisig_tests {
+    use super::{
+        Balances, MultiBlockMigrations, Multisig, MultisigDepositBase, MultisigDepositFactor,
+        Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, Sudo, System,
+    };
+    use frame_support::{
+        assert_noop, assert_ok, dispatch::GetDispatchInfo, traits::PalletInfoAccess,
+    };
+    use parity_scale_codec::Encode;
+    use sp_core::H256;
+    use sp_runtime::{AccountId32, BuildStorage};
+
+    const THRESHOLD: u16 = 2;
+
+    fn alice() -> AccountId32 {
+        AccountId32::new([1; 32])
+    }
+    fn bob() -> AccountId32 {
+        AccountId32::new([2; 32])
+    }
+    fn charlie() -> AccountId32 {
+        AccountId32::new([3; 32])
+    }
+
+    fn signers() -> Vec<AccountId32> {
+        vec![alice(), bob(), charlie()]
+    }
+
+    /// The other signatories as `as_multi` wants them: sorted, without `who`.
+    fn others(who: &AccountId32) -> Vec<AccountId32> {
+        let mut others: Vec<_> = signers().into_iter().filter(|s| s != who).collect();
+        others.sort();
+        others
+    }
+
+    fn multisig() -> AccountId32 {
+        Multisig::multi_account_id(&signers(), THRESHOLD)
+    }
+
+    /// Alice, Bob and Charlie are funded; the sudo key is their 2-of-3 multisig, which has no
+    /// balance of its own.
+    fn new_test_ext() -> sp_io::TestExternalities {
+        let mut storage = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap();
+        pallet_balances::GenesisConfig::<Runtime> {
+            balances: signers()
+                .into_iter()
+                .map(|s| (s, 1_000 * super::CTC))
+                .collect(),
+            ..Default::default()
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        pallet_sudo::GenesisConfig::<Runtime> {
+            key: Some(multisig()),
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        let mut ext = sp_io::TestExternalities::new(storage);
+        ext.execute_with(|| System::set_block_number(1));
+        ext
+    }
+
+    fn authorize_upgrade_as_root(code_hash: H256) -> RuntimeCall {
+        RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::System(frame_system::Call::authorize_upgrade {
+                code_hash,
+            })),
+        })
+    }
+
+    fn upgrade_authorized(code_hash: H256) -> bool {
+        System::events().iter().any(|r| {
+            r.event
+                == RuntimeEvent::System(frame_system::Event::UpgradeAuthorized {
+                    code_hash,
+                    check_version: true,
+                })
+        })
+    }
+
+    /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
+    /// shift every later pallet and break the encoded calls and events clients rely on.
+    #[test]
+    fn multisig_is_appended_after_existing_pallets() {
+        assert_eq!(<MultiBlockMigrations as PalletInfoAccess>::index(), 29);
+        assert_eq!(<Multisig as PalletInfoAccess>::index(), 30);
+    }
+
+    #[test]
+    fn two_of_three_multisig_dispatches_sudo_calls() {
+        new_test_ext().execute_with(|| {
+            let code_hash = H256::repeat_byte(0xC0);
+            let call = authorize_upgrade_as_root(code_hash);
+            let call_hash = sp_core::blake2_256(&call.encode());
+            let max_weight = call.get_dispatch_info().call_weight;
+
+            // First approval: opens the operation and reserves the deposit, executes nothing.
+            assert_ok!(Multisig::as_multi(
+                RuntimeOrigin::signed(alice()),
+                THRESHOLD,
+                others(&alice()),
+                None,
+                Box::new(call.clone()),
+                max_weight,
+            ));
+            assert!(!upgrade_authorized(code_hash));
+            assert_eq!(
+                Balances::reserved_balance(alice()),
+                MultisigDepositBase::get() + MultisigDepositFactor::get() * u128::from(THRESHOLD),
+            );
+
+            // Second approval reaches the threshold and dispatches the call as the sudo key.
+            let timepoint = pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash)
+                .expect("operation is pending")
+                .when;
+            assert_ok!(Multisig::as_multi(
+                RuntimeOrigin::signed(bob()),
+                THRESHOLD,
+                others(&bob()),
+                Some(timepoint),
+                Box::new(call),
+                max_weight,
+            ));
+
+            System::assert_has_event(RuntimeEvent::Multisig(
+                pallet_multisig::Event::MultisigExecuted {
+                    approving: bob(),
+                    timepoint,
+                    multisig: multisig(),
+                    call_hash,
+                    result: Ok(()),
+                },
+            ));
+            System::assert_has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+                sudo_result: Ok(()),
+            }));
+            assert!(upgrade_authorized(code_hash));
+            assert!(pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash).is_none());
+            assert_eq!(Balances::reserved_balance(alice()), 0);
+        });
+    }
+
+    #[test]
+    fn a_single_signer_is_not_the_sudo_key() {
+        new_test_ext().execute_with(|| {
+            let remark = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+            assert_noop!(
+                Sudo::sudo(RuntimeOrigin::signed(alice()), Box::new(remark)),
+                pallet_sudo::Error::<Runtime>::RequireSudo,
+            );
         });
     }
 }
