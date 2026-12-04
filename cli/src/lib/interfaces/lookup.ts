@@ -1184,7 +1184,6 @@ export default {
             },
             WriteAbilityConfigSet: {
                 chainKey: 'u64',
-                writeAbilityChainKey: '[u8;32]',
                 messageAttestationEnabled: 'bool',
             },
             CoreFeeSet: {
@@ -3046,7 +3045,6 @@ export default {
             },
             set_write_ability_config: {
                 chainKey: 'u64',
-                writeAbilityChainKey: '[u8;32]',
                 messageAttestationEnabled: 'bool',
             },
             set_core_fee: {
@@ -3678,7 +3676,6 @@ export default {
      * Lookup454: supported_chains_primitives::WriteAbilityConfig
      **/
     SupportedChainsPrimitivesWriteAbilityConfig: {
-        writeAbilityChainKey: '[u8;32]',
         messageAttestationEnabled: 'bool',
     },
     /**
@@ -3702,9 +3699,6 @@ export default {
             'ZeroOutboxDiscoveryAddress',
             'ChainNameUnchanged',
             'TooManyChains',
-            'WriteAbilityChainKeyInUse',
-            'WriteAbilityChainKeyLocked',
-            'WriteAbilityChainKeyReserved',
         ],
     },
     /**

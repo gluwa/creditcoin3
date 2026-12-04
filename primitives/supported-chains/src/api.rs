@@ -18,7 +18,10 @@ sp_api::decl_runtime_apis! {
     // this crate only ever implements the single current API (no versioned client-side aliasing),
     // so that loses no behaviour: a caller's `api_version() >= 2` check still passes once the
     // runtime reports v3.
-    #[api_version(3)]
+    //
+    // v4 drops `write_ability_chain_key` from the `WriteAbilityConfig` that `write_ability_config`
+    // returns (the key is always `bytes32(chain_key)`), so a client can tell the encodings apart.
+    #[api_version(4)]
     pub trait SupportedChainsApi
     {
         fn is_chain_supported(chain_key: ChainKey) -> bool;

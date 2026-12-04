@@ -162,10 +162,9 @@ pub async fn build_state(
     // Fail-closed runtime-compatibility gate (audit P2-9). The write-ability chain state
     // (`WriteAbilityConfigs`, the `SupportedChainsApi` v2 methods) only exists on a
     // write-ability-capable runtime. Against a pre-write-ability (v1) runtime the on-chain reads
-    // return nothing and the attestor would otherwise silently fall back to a locally-derived chain
-    // key — which may diverge from on-chain governance. Refuse to enable message attestation loudly
-    // instead, so a runtime/attestor version skew is an operator-visible error, not a silent
-    // mis-signing. (The attestor's other duties are unaffected — only this task disables.)
+    // return nothing and the attestor would otherwise treat every chain as enabled, ignoring a
+    // governance disable. Refuse to enable message attestation loudly instead, so a
+    // runtime/attestor version skew is an operator-visible error, not silent signing. (The attestor's other duties are unaffected — only this task disables.)
     if !cc3.supports_write_ability() {
         tracing::error!(
             "❌ message attestation is enabled but the connected Creditcoin runtime does not \
@@ -288,10 +287,10 @@ pub async fn register_evm_address(
     }
 }
 
-/// Read the on-chain `WriteAbilityConfigs` entry for this `chain_key` and derive the effective
-/// `bytes32` write-ability chain key. `Ok(None)` means governance disabled attestation; an error
-/// does not change the last known authorization. Only a successful missing-entry response uses
-/// local configuration.
+/// Read the on-chain `WriteAbilityConfigs` entry for this `chain_key`. Attestation runs on the
+/// derived `bytes32(chain_key)` unless the entry disables it: `Ok(None)` means governance disabled
+/// attestation, and a missing entry leaves it enabled. An error does not change the last known
+/// authorization.
 async fn resolve_destination_chain_key(
     cfg: &Config,
     cc3: &cc_client::Client,
@@ -322,21 +321,12 @@ async fn read_governance<E: std::fmt::Display>(
                 );
                 return Ok(None);
             }
-            let key = B256::from(on_chain.write_ability_chain_key);
-            if key != local {
-                tracing::warn!(
-                    chain_key,
-                    on_chain_key = %key,
-                    derived_key = %local,
-                    "on-chain write-ability chain key differs from the locally derived one — using the on-chain value"
-                );
-            }
-            Ok(Some(key))
+            Ok(Some(local))
         }
         Ok(Ok(None)) => {
             tracing::warn!(
                 chain_key,
-                "no on-chain WriteAbilityConfig registered for this chain — using the locally derived chain key"
+                "no on-chain WriteAbilityConfig registered for this chain — message attestation stays enabled"
             );
             Ok(Some(local))
         }
@@ -1868,7 +1858,6 @@ mod tests {
         );
         for enabled in [false, true] {
             let onchain = WriteAbilityConfig {
-                write_ability_chain_key: [9; 32],
                 message_attestation_enabled: enabled,
             };
             let read = std::future::ready(Ok::<_, &str>(Some(onchain)));
@@ -1876,7 +1865,7 @@ mod tests {
                 read_governance(7, read, Duration::from_secs(1))
                     .await
                     .unwrap(),
-                enabled.then_some(B256::repeat_byte(9))
+                enabled.then_some(chain_key_to_bytes32(7))
             );
         }
     }
