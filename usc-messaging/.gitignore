@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 contracts/out/*
 contracts/cache/*
 
