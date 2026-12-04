@@ -9,41 +9,13 @@ import {
 } from '../blockchain-tests/pallets/supported-chains/consts';
 import { randomIntBetween } from '../utils';
 
-// The pallet rejects any attestation that is not at least one interval past
-// the last committed one, so a healthy stream contains one height per event.
-// This counts the events that repeat an already-seen height; a non-zero
-// result means the event count was inflated by re-attesting the same height.
-const countReattestedHeights = (heights: readonly number[]): number => {
-    const seen = new Set<number>();
-    let reattested = 0;
-    for (const height of heights) {
-        if (seen.has(height)) {
-            reattested += 1;
-        } else {
-            seen.add(height);
-        }
-    }
-    return reattested;
-};
-
-describe('distinct-height invariant', (): void => {
-    test('strictly increasing heights are all distinct', (): void => {
-        expect(countReattestedHeights([10, 20, 30, 40])).toBe(0);
-    });
-    test('repeated heights are counted', (): void => {
-        // the case the old ceil(2/3) floor let through: two events at the same
-        // height, distinct-height set of size 1, floor of 1
-        expect(countReattestedHeights([20, 20])).toBe(1);
-        expect(countReattestedHeights([20, 20, 30])).toBe(1);
-    });
-});
-
 describe('BlockAttested events', (): void => {
     let api: ApiPromise;
     let root: KeyringPair;
     let startingEpoch = 0;
     let chain_Anvil1_AttestationInterval = 0;
     let startBlock_Anvil1 = 0;
+    let startLast_Anvil1 = 0;
     let attestorsForAnvil1 = 0;
     let provider_Anvil1: WebSocketProvider;
     // Hard ceiling only: the test stops as soon as every condition in `isDone()` holds,
@@ -72,7 +44,8 @@ describe('BlockAttested events', (): void => {
         const attestorsForAnvil2 = (await api.query.attestation.activeAttestors(chain_Anvil2_Key)).length;
         expect(attestorsForAnvil2).toBeGreaterThanOrEqual(3);
 
-        // the interval is read at assert time, not cached here
+        const startLastRaw = await api.query.attestation.lastDigest(chain_Anvil1_Key);
+        startLast_Anvil1 = startLastRaw.isSome ? startLastRaw.unwrap()[0].toNumber() : 0;
 
         provider_Anvil1 = new WebSocketProvider(chain_Anvil1_Url);
         startBlock_Anvil1 = await provider_Anvil1.getBlockNumber();
@@ -103,10 +76,11 @@ describe('BlockAttested events', (): void => {
         // Anvil-1 attestations past the head it had when the test started, i.e. once the
         // attestors have caught up with the preloaded blocks and follow the tip
         let attestedAfterCatchUp_Anvil1 = 0;
-        // Distinct Anvil-1 heights attested past the starting head. The pallet only accepts an
+        // Anvil-1 heights attested past the starting head. The pallet only accepts an
         // attestation at least one interval past the last committed one, so a healthy stream
-        // contains one height per event; the distinct count must stay equal to the event count.
-        let distinctHeightsAfterCatchUp_Anvil1 = 0;
+        // contains one height per event; each new height must exceed the last one seen for
+        // that chain, which holds for Anvil-2 too despite its changing interval.
+        const lastHeightByChain: { [key: string]: number } = {};
         const attestedHeightsAfterCatchUp_Anvil1 = new Set<number>();
         const initialBlock = (await getChainStatus(api)).bestNumber;
 
@@ -114,7 +88,7 @@ describe('BlockAttested events', (): void => {
             epochBoundaries >= minEpochBoundaries &&
             intervalChangedEvents[chain_Anvil2_Key] >= minIntervalChanges &&
             attestedAfterIntervalChange_Anvil2 >= minAttestedAfterIntervalChange &&
-            distinctHeightsAfterCatchUp_Anvil1 >= minDistinctHeightsAfterCatchUp &&
+            attestedHeightsAfterCatchUp_Anvil1.size >= minDistinctHeightsAfterCatchUp &&
             attestedEvents[chain_Anvil1_Key] >= 15 &&
             attestedEvents[chain_Anvil2_Key] >= 4;
 
@@ -142,16 +116,23 @@ describe('BlockAttested events', (): void => {
 
                             attestedEvents[supportedChainKeyStr]++;
 
+                            // the pallet only accepts an attestation at least one interval past
+                            // the last committed one, so each chain's attested heights must
+                            // strictly increase — a repeated or lower height means a block was
+                            // re-attested and inflated the event count
+                            const height = (headerNumber as U64).toNumber();
+                            const prevHeight = lastHeightByChain[supportedChainKeyStr];
+                            if (prevHeight !== undefined) {
+                                expect(height).toBeGreaterThan(prevHeight);
+                            }
+                            lastHeightByChain[supportedChainKeyStr] = height;
+
                             if (
                                 supportedChainKeyStr === String(chain_Anvil1_Key) &&
-                                (headerNumber as U64).toNumber() > startBlock_Anvil1
+                                height > startBlock_Anvil1
                             ) {
                                 attestedAfterCatchUp_Anvil1++;
-                                const height = (headerNumber as U64).toNumber();
-                                if (!attestedHeightsAfterCatchUp_Anvil1.has(height)) {
-                                    attestedHeightsAfterCatchUp_Anvil1.add(height);
-                                    distinctHeightsAfterCatchUp_Anvil1++;
-                                }
+                                attestedHeightsAfterCatchUp_Anvil1.add(height);
                             }
                             if (
                                 supportedChainKeyStr === String(chain_Anvil2_Key) &&
@@ -251,39 +232,26 @@ describe('BlockAttested events', (): void => {
 
             // attestors caught up with the preloaded Anvil-1 blocks and keep following its tip,
             // at least twice, at two different heights
-            expect(attestedAfterCatchUp_Anvil1).toBeGreaterThanOrEqual(minDistinctHeightsAfterCatchUp);
 
             const endBlock_Anvil1 = await provider_Anvil1.getBlockNumber();
-            // There are 10013 initial blocks, attested at one per interval over each catch-up
-            // window: 20 attestations per 500 preloaded blocks.
-            // Anvil-1's interval is 10 from genesis and nothing here writes it, so re-reading it
-            // is a no-op; what varies is the replay. A caught-up attestor emits one event per
-            // interval of progress, but while the catch-up window is open every active attestor can
-            // re-descend the range it already cached, up to `max_catchup / interval` times per
-            // round. The ceiling therefore follows the chain parameters rather than a constant: the
-            // theoretical maximum is attestors * max_catchup / interval events per interval of
-            // progress. It is deliberately loose (the measured tail is ~3.5 per interval), which is
-            // why the distinct-height assert below is what actually pins progress.
+            // The pallet rejects any commit below LastDigest + interval and each commit emits
+            // exactly one BlockAttested, so one event per interval of height progress is the
+            // tight bound: attestor count and max_catchup do not change events per interval.
+            // The + 1 covers the subscription's first callback, which can replay the current
+            // block's events.
             chain_Anvil1_AttestationInterval = (
                 await api.query.attestation.chainAttestationInterval(chain_Anvil1_Key)
             ).toNumber();
-            const maxCatchup_Anvil1 = (await api.query.attestation.maxCatchup(chain_Anvil1_Key)).toNumber();
-            const catchUpReplayRate = (attestorsForAnvil1 * maxCatchup_Anvil1) / chain_Anvil1_AttestationInterval;
-            const intervalsElapsed = Math.ceil(
-                (endBlock_Anvil1 - startBlock_Anvil1) / chain_Anvil1_AttestationInterval,
-            );
-            const expectedBlockAttestedEvents_Anvil1 = 20 + intervalsElapsed * catchUpReplayRate;
             expect(attestedEvents[chain_Anvil1_Key]).toBeGreaterThanOrEqual(15);
-            // so allow for some timing differences
-            expect(attestedEvents[chain_Anvil1_Key]).toBeLessThanOrEqual(expectedBlockAttestedEvents_Anvil1 + 2);
+            expect(attestedEvents[chain_Anvil1_Key]).toBeLessThanOrEqual(
+                Math.floor((endBlock_Anvil1 - startLast_Anvil1) / chain_Anvil1_AttestationInterval) + 1,
+            );
 
-            // ... and no event repeats a height already attested for this chain. The pallet
-            // only accepts an attestation at least one interval past the last committed one,
-            // so the event count and the distinct-height count must be exactly equal; a
-            // non-zero gap means some height was re-attested and inflated the count.
-            expect(attestedAfterCatchUp_Anvil1).toBe(distinctHeightsAfterCatchUp_Anvil1);
-            // and at least two distinct heights, matching the isDone() gate
-            expect(distinctHeightsAfterCatchUp_Anvil1).toBeGreaterThanOrEqual(minDistinctHeightsAfterCatchUp);
+            // every chain's attested heights strictly increase — the pallet only accepts an
+            // attestation at least one interval past the last committed one (checked per-event
+            // above); confirm at least two distinct Anvil-1 heights were seen past catch-up,
+            // matching the isDone() gate.
+            expect(attestedHeightsAfterCatchUp_Anvil1.size).toBeGreaterThanOrEqual(minDistinctHeightsAfterCatchUp);
 
             // note: interval for Anvil2 changes dynamically during this test
             expect(attestedEvents[chain_Anvil2_Key]).toBeLessThanOrEqual(40);
