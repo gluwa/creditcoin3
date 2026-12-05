@@ -119,6 +119,17 @@ pub async fn register_bls(
     bls_key: &bls_signatures::PrivateKey,
 ) -> Result<(), Error> {
     let status = cc3.get_attestor_status(chain_key).await?;
+    // `wait_for_registration` has already returned by the time we get here, so `None` means the
+    // record vanished in between — a narrow race. Say so rather than reporting a state we are not
+    // in.
+    if status.is_none() {
+        tracing::warn!(
+            %account_id,
+            "⚠️ not registered on-chain yet — skipping attest(); \
+             register_attestor must finalize first"
+        );
+        return Ok(());
+    }
     if status != Some(AttestorStatus::Idle) {
         tracing::info!(?status, %account_id, "ℹ️ skipping attest() — status is not Idle");
         return Ok(());
