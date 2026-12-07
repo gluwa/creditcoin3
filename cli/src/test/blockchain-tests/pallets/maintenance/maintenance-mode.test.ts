@@ -17,6 +17,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
     let alith: ethers.Wallet;
     let root: KeyringPair;
     let user: KeyringPair;
+    let operator: KeyringPair;
 
     // `TxPause` names a call by its (pallet, call) pair.
     const TRANSFER_KEEP_ALIVE: [string, string] = ['Balances', 'transfer_keep_alive'];
@@ -61,13 +62,21 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
     const safeModeEntered = async () => (await api.query.safeMode.enteredUntil()).isSome;
     const transferPaused = async () => (await api.query.txPause.pausedCalls(TRANSFER_KEEP_ALIVE)).isSome;
 
+    const isOperator = async () =>
+        (await api.query.maintenanceOperators.members()).some((m) => m.toString() === operator.address);
+
     beforeAll(async () => {
         ({ api } = await newApi((global as any).CREDITCOIN_API_URL));
         provider = new WebSocketProvider((global as any).CREDITCOIN_API_URL);
         alith = new ethers.Wallet((global as any).CREDITCOIN_EVM_PRIVATE_KEY('alice'), provider);
         root = (global as any).CREDITCOIN_CREATE_SIGNER('sudo');
         user = randomTestAccount().keyring;
-        await sudo(api.tx.balances.forceSetBalance(user.address, parseAmount('100').toString()));
+        operator = randomTestAccount().keyring;
+        await sudo(
+            api.tx.utility.batchAll(
+                [user, operator].map((a) => api.tx.balances.forceSetBalance(a.address, parseAmount('100').toString())),
+            ),
+        );
     }, 120_000);
 
     afterAll(async () => {
@@ -77,6 +86,9 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         }
         if (await transferPaused()) {
             await sudoInBlock(api, root, api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
+        }
+        if (await isOperator()) {
+            await sudoInBlock(api, root, api.tx.maintenanceOperators.removeMember(operator.address));
         }
         await api.disconnect();
         await provider.destroy();
@@ -120,6 +132,34 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
 
             expect(await inBlock(transfer(), user)).toBeNull();
             expect((await (await sendEth()).wait())!.status).toBe(1);
+        },
+        240_000,
+    );
+
+    testIf(
+        IS_LOCAL_NODE,
+        'a maintenance operator runs safe mode and tx-pause without sudo',
+        async () => {
+            // Not on the list yet.
+            expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toEqual('BadOrigin');
+
+            await sudo(api.tx.maintenanceOperators.addMember(operator.address));
+            expect(await isOperator()).toBe(true);
+
+            expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toBeNull();
+            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            // Other accounts still cannot lift it.
+            expect(await inBlock(api.tx.safeMode.forceExit(), user)).toEqual('BadOrigin');
+            expect(await inBlock(api.tx.safeMode.forceExit(), operator)).toBeNull();
+            expect(await safeModeEntered()).toBe(false);
+
+            expect(await inBlock(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
+            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            expect(await inBlock(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
+            expect(await inBlock(transfer(), user)).toBeNull();
+
+            await sudo(api.tx.maintenanceOperators.removeMember(operator.address));
+            expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toEqual('BadOrigin');
         },
         240_000,
     );

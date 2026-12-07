@@ -3366,8 +3366,8 @@ mod multisig_tests {
 #[cfg(test)]
 mod maintenance_tests {
     use super::{
-        MultiBlockMigrations, Runtime, RuntimeCall, RuntimeOrigin, SafeMode, SafeModeDuration,
-        System, TxPause, CTC,
+        MaintenanceOperators, MultiBlockMigrations, Runtime, RuntimeCall, RuntimeOrigin, SafeMode,
+        SafeModeDuration, System, TxPause, CTC,
     };
     use fp_self_contained::SelfContainedCall;
     use frame_support::{
@@ -3458,10 +3458,14 @@ mod maintenance_tests {
         let last = <MultiBlockMigrations as PalletInfoAccess>::index();
         assert_eq!(<SafeMode as PalletInfoAccess>::index(), last + 1);
         assert_eq!(<TxPause as PalletInfoAccess>::index(), last + 2);
+        assert_eq!(
+            <MaintenanceOperators as PalletInfoAccess>::index(),
+            last + 3
+        );
     }
 
     #[test]
-    fn only_root_enters_safe_mode() {
+    fn outsiders_cannot_enter_safe_mode() {
         new_test_ext().execute_with(|| {
             let alice = RuntimeOrigin::signed(alice());
             assert_noop!(
@@ -3580,6 +3584,83 @@ mod maintenance_tests {
 
             assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
             assert!(eth_rejected_as_filtered(&call));
+        });
+    }
+
+    fn operator() -> AccountId32 {
+        AccountId32::new([7; 32])
+    }
+
+    #[test]
+    fn only_root_manages_maintenance_operators() {
+        new_test_ext().execute_with(|| {
+            assert_noop!(
+                MaintenanceOperators::add_member(RuntimeOrigin::signed(alice()), operator().into()),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(MaintenanceOperators::add_member(
+                RuntimeOrigin::root(),
+                operator().into()
+            ));
+            assert!(MaintenanceOperators::contains(&operator()));
+        });
+    }
+
+    #[test]
+    fn maintenance_operators_run_safe_mode_and_tx_pause() {
+        new_test_ext().execute_with(|| {
+            let op = RuntimeOrigin::signed(operator());
+            // Not a member yet.
+            assert_noop!(SafeMode::force_enter(op.clone()), DispatchError::BadOrigin);
+            assert_noop!(
+                TxPause::pause(op.clone(), name("Balances", "transfer_keep_alive")),
+                DispatchError::BadOrigin
+            );
+
+            assert_ok!(MaintenanceOperators::add_member(
+                RuntimeOrigin::root(),
+                operator().into()
+            ));
+
+            assert_ok!(SafeMode::force_enter(op.clone()));
+            assert_eq!(
+                pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+                Some(1 + SafeModeDuration::get())
+            );
+            assert_ok!(SafeMode::force_extend(op.clone()));
+            assert_eq!(
+                pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+                Some(1 + 2 * SafeModeDuration::get())
+            );
+            // The operator's own calls pass the filter while safe mode is on.
+            assert!(Filter::contains(&RuntimeCall::SafeMode(
+                pallet_safe_mode::Call::force_exit {}
+            )));
+            assert_ok!(SafeMode::force_exit(op.clone()));
+            assert!(!SafeMode::is_entered());
+
+            assert_ok!(TxPause::pause(
+                op.clone(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(!Filter::contains(&transfer()));
+            // Members cannot pause the admin path either.
+            assert_noop!(
+                TxPause::pause(op.clone(), name("Sudo", "sudo")),
+                pallet_tx_pause::Error::<Runtime>::Unpausable
+            );
+            assert_ok!(TxPause::unpause(
+                op.clone(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(Filter::contains(&transfer()));
+
+            // Once removed, the account has no say.
+            assert_ok!(MaintenanceOperators::remove_member(
+                RuntimeOrigin::root(),
+                operator().into()
+            ));
+            assert_noop!(SafeMode::force_enter(op), DispatchError::BadOrigin);
         });
     }
 }
