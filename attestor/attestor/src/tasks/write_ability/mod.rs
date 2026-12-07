@@ -168,8 +168,10 @@ pub async fn build_state(
     if !cc3.supports_write_ability() {
         tracing::error!(
             "❌ message attestation is enabled but the connected Creditcoin runtime does not \
-             support write-ability (SupportedChainsApi < v2 / no WriteAbilityConfigs) — refusing \
-             to enable message attestation. Upgrade the runtime or disable message attestation."
+             support write-ability as this attestor understands it (SupportedChainsApi < v2, or a \
+             WriteAbilityConfigs layout this binary was not built for) — refusing to enable \
+             message attestation. Run matching runtime and attestor versions, or disable message \
+             attestation."
         );
         return Ok(None);
     }
