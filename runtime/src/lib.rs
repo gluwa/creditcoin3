@@ -514,7 +514,10 @@ impl pallet_evm::Config for Runtime {
     type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
     type WeightPerGas = WeightPerGas;
     type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
-    type CallOrigin = evm_origin::EnsureAddressTruncatedRestricted;
+    /// `EVM.call`, `EVM.create` and `EVM.create2` are Root only: the EVM is reached by signed
+    /// accounts only through Ethereum transactions, so only an Ethereum signature acts as an
+    /// EVM address.
+    type CallOrigin = pallet_evm::EnsureAddressRoot<AccountId>;
     type WithdrawOrigin = evm_origin::EnsureAddressTruncatedRestricted;
     type AddressMapping = AddressMapping;
     type Currency = Balances;

@@ -1,4 +1,5 @@
-//! Origin for the Substrate-signed `pallet_evm` dispatchables.
+//! Origin for `pallet_evm::withdraw`, the one `pallet_evm` dispatchable open to signed accounts.
+//! `call`, `create` and `create2` are Root only (`CallOrigin` in the runtime).
 
 use ed25519_dalek::VerifyingKey;
 use frame_system::RawOrigin;
@@ -34,11 +35,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Runtime, RuntimeOrigin, System};
+    use crate::{Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, System};
     use frame_support::{assert_noop, assert_ok};
     use hex_literal::hex;
-    use sp_core::{ed25519, sr25519, Pair};
-    use sp_runtime::{traits::BadOrigin, BuildStorage};
+    use sp_core::{ed25519, sr25519, Pair, H256, U256};
+    use sp_runtime::{
+        traits::{BadOrigin, Dispatchable},
+        BuildStorage,
+    };
 
     const RESTRICTED: [[u8; 32]; 14] = [
         hex!("0100000000000000000000000000000000000000000000000000000000000000"),
@@ -163,6 +167,129 @@ mod tests {
                 amount / 2
             ));
             assert_eq!(crate::Balances::free_balance(&stash), amount / 2);
+        });
+    }
+
+    const TARGET: H160 = H160::repeat_byte(0xBB);
+
+    /// `EVM.call`, `EVM.create` and `EVM.create2` from `source`, each affordable for a funded
+    /// account.
+    fn evm_calls(source: H160) -> [RuntimeCall; 3] {
+        let max_fee_per_gas = pallet_base_fee::BaseFeePerGas::<Runtime>::get() * 2;
+        [
+            RuntimeCall::EVM(pallet_evm::Call::call {
+                source,
+                target: TARGET,
+                input: vec![],
+                value: U256::zero(),
+                gas_limit: 21_000,
+                max_fee_per_gas,
+                max_priority_fee_per_gas: None,
+                nonce: None,
+                access_list: vec![],
+                authorization_list: vec![],
+            }),
+            RuntimeCall::EVM(pallet_evm::Call::create {
+                source,
+                init: vec![],
+                value: U256::zero(),
+                gas_limit: 100_000,
+                max_fee_per_gas,
+                max_priority_fee_per_gas: None,
+                nonce: None,
+                access_list: vec![],
+                authorization_list: vec![],
+            }),
+            RuntimeCall::EVM(pallet_evm::Call::create2 {
+                source,
+                init: vec![],
+                salt: H256::zero(),
+                value: U256::zero(),
+                gas_limit: 100_000,
+                max_fee_per_gas,
+                max_priority_fee_per_gas: None,
+                nonce: None,
+                access_list: vec![],
+                authorization_list: vec![],
+            }),
+        ]
+    }
+
+    /// Credits the account the EVM charges for `source`.
+    fn fund(source: H160) {
+        let mapped =
+            <crate::AddressMapping as pallet_evm::AddressMapping<AccountId32>>::into_account_id(
+                source,
+            );
+        let _ = <crate::Balances as frame_support::traits::Currency<AccountId32>>::deposit_creating(
+            &mapped,
+            10 * crate::CTC,
+        );
+    }
+
+    #[test]
+    fn signed_accounts_cannot_call_or_create() {
+        new_test_ext().execute_with(|| {
+            let signers = [
+                AccountId32::new([0x5A; 32]),
+                AccountId32::new(RESTRICTED[3]),
+            ];
+            for who in signers {
+                let source = truncated(&who);
+                fund(source);
+                for call in evm_calls(source) {
+                    assert_noop!(
+                        call.dispatch(RuntimeOrigin::signed(who.clone()))
+                            .map_err(|e| e.error),
+                        BadOrigin
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn signed_accounts_cannot_call_or_create_from_a_batch() {
+        new_test_ext().execute_with(|| {
+            let who = AccountId32::new([0x5A; 32]);
+            let source = truncated(&who);
+            fund(source);
+            for call in evm_calls(source) {
+                let batch =
+                    RuntimeCall::Utility(pallet_utility::Call::batch_all { calls: vec![call] });
+                assert_noop!(
+                    batch
+                        .dispatch(RuntimeOrigin::signed(who.clone()))
+                        .map_err(|e| e.error),
+                    BadOrigin
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn root_can_call_and_create() {
+        new_test_ext().execute_with(|| {
+            let source = H160::repeat_byte(0xAA);
+            fund(source);
+            for call in evm_calls(source) {
+                assert_ok!(call.dispatch(RuntimeOrigin::root()));
+            }
+            let events: Vec<_> = System::events()
+                .into_iter()
+                .filter_map(|record| match record.event {
+                    RuntimeEvent::EVM(event) => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    pallet_evm::Event::Executed { address },
+                    pallet_evm::Event::Created { .. },
+                    pallet_evm::Event::Created { .. },
+                ] if *address == TARGET
+            ));
         });
     }
 }
