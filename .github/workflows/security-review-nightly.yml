@@ -1,0 +1,115 @@
+---
+# Nightly deep security review of the last day's commits on each trunk,
+# on a stronger model than the per-PR review.
+#
+# As with the per-PR review, findings go to a private Slack channel only,
+# never to logs, summaries, issues or artifacts: this repository is public.
+#
+# Setup:
+# - secret CLAUDE_CODE_OAUTH_TOKEN (shared with security-review.yml)
+# - secret SECURITY_REVIEW_SLACK_WEBHOOK (shared with security-review.yml)
+# - variable SECURITY_NIGHTLY_MODEL: the model id for the nightly run;
+#   falls back to SECURITY_REVIEW_MODEL, then claude-opus-5-5
+name: Security review (nightly)
+
+"on":
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "Review commits since (git date, e.g. '7 days ago')"
+        default: "1 day ago"
+
+permissions:
+  contents: read
+
+jobs:
+  security-review-nightly:
+    name: security-review-nightly (${{ matrix.branch }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        branch: [dev, asc-dev]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 0
+
+      - name: Find the range to review
+        id: range
+        env:
+          SINCE: ${{ inputs.since || '1 day ago' }}
+        run: |
+          base=$(git rev-list -n1 --before="$SINCE" HEAD)
+          if [ -z "$base" ] || [ "$base" = "$(git rev-parse HEAD)" ]; then
+            echo "No new commits."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Review the range
+        if: steps.range.outputs.skip != 'true'
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f
+        env:
+          FINDINGS: ${{ runner.temp }}/findings.md
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          # Keep Claude output out of the public log, summary and PR.
+          show_full_output: false
+          display_report: false
+          track_progress: false
+          prompt: |
+            Do a deep security review of everything that changed on
+            ${{ matrix.branch }} in `git diff ${{ steps.range.outputs.base }}..HEAD`.
+            Follow each change into the code it touches and check how it
+            interacts with the rest of the system, not only the diff.
+
+            This is a Substrate + Frontier blockchain with cross-chain
+            attestation (attestors, prover, relayer). Focus on:
+            - origin checks on extrinsics and precompiles (root/sudo/proxy paths)
+            - unchecked arithmetic, panics and unbounded loops in runtime code
+            - storage migrations that misdecode or drop data
+            - weight and proof-size under-estimation
+            - signature, proof and attestation verification bypasses
+            - replay of cross-chain messages and nonce handling
+
+            Test code, benchmarks and CLI test helpers are not production;
+            do not flag sudo or dev keys used in tests or dev chainspecs.
+            Report only findings you are confident are exploitable.
+
+            Write the result to the file named by $FINDINGS and to nowhere
+            else. If there are no findings, write exactly: NO FINDINGS.
+            Otherwise, for each finding give severity, file:line, the
+            commit that introduced it, the problem and a fix.
+          claude_args: >-
+            --model ${{ vars.SECURITY_NIGHTLY_MODEL || vars.SECURITY_REVIEW_MODEL || 'claude-opus-5-5' }}
+            --allowedTools "Read,Grep,Glob,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)"
+
+      - name: Send findings to Slack
+        if: always() && steps.range.outputs.skip != 'true'
+        env:
+          FINDINGS: ${{ runner.temp }}/findings.md
+          WEBHOOK: ${{ secrets.SECURITY_REVIEW_SLACK_WEBHOOK }}
+          BRANCH: ${{ matrix.branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -s "$FINDINGS" ]; then
+            body="Nightly security review did not finish: $RUN_URL"
+          elif [ "$(tr -d '[:space:]' < "$FINDINGS")" = "NOFINDINGS" ]; then
+            echo "No findings."
+            exit 0
+          else
+            body="$(head -c 35000 "$FINDINGS")"
+          fi
+          jq -n --arg b "$BRANCH" --arg body "$body" \
+            '{text: ("Nightly security review of " + $b + "\n\n" + $body)}' |
+            curl -fsS -X POST -H 'content-type: application/json' \
+              --data @- "$WEBHOOK" > /dev/null
+          echo "Result sent to Slack."
