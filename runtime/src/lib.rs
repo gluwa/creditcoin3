@@ -473,11 +473,16 @@ pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
     .any(|name| name.as_bytes() == pallet_name)
 }
 
-/// Calls safe mode lets through.
+/// Calls safe mode lets through: the exempt pallets, plus attestation commits so attestation
+/// keeps up with the source chains while user transactions are stopped. `TxPause` can still
+/// pause the commits.
 pub struct SafeModeWhitelist;
 impl Contains<RuntimeCall> for SafeModeWhitelist {
     fn contains(call: &RuntimeCall) -> bool {
-        is_maintenance_exempt(call.get_call_metadata().pallet_name.as_bytes())
+        matches!(
+            call,
+            RuntimeCall::Attestation(pallet_attestation::Call::commit_attestation { .. })
+        ) || is_maintenance_exempt(call.get_call_metadata().pallet_name.as_bytes())
     }
 }
 
@@ -493,7 +498,7 @@ parameter_types! {
     /// How long safe mode stays on after `force_enter`, and how much `force_extend` adds. It
     /// lifts itself when the time runs out, so a lost sudo key cannot leave the chain halted.
     pub const SafeModeDuration: BlockNumber = DAYS;
-    pub const MaxMaintenanceOperators: u32 = 10;
+    pub const MaxMaintenanceOperators: u32 = 3;
 }
 
 /// Accounts that may run maintenance mode besides root. Root manages the list.
@@ -514,8 +519,8 @@ impl pallet_membership::Config<MaintenanceOperatorsInstance> for Runtime {
     type WeightInfo = pallet_membership::weights::SubstrateWeight<Self>;
 }
 
-/// Root or a `MaintenanceOperators` member: may enter, extend and exit safe mode and pause and
-/// unpause calls.
+/// Root or a `MaintenanceOperators` member: may enter and extend safe mode and pause and unpause
+/// calls. Only root exits safe mode early, so an operator cannot undo a safe mode root entered.
 type EnsureRootOrMaintenanceOperator = frame_support::traits::EitherOfDiverse<
     frame_system::EnsureRoot<AccountId>,
     frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
@@ -544,7 +549,7 @@ impl pallet_safe_mode::Config for Runtime {
     type ReleaseDelay = ();
     type ForceEnterOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
     type ForceExtendOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
-    type ForceExitOrigin = EnsureRootOrMaintenanceOperator;
+    type ForceExitOrigin = frame_system::EnsureRoot<AccountId>;
     type ForceDepositOrigin = frame_system::EnsureRoot<AccountId>;
     type Notify = ();
     type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
@@ -3366,19 +3371,20 @@ mod multisig_tests {
 #[cfg(test)]
 mod maintenance_tests {
     use super::{
-        MaintenanceOperators, MultiBlockMigrations, Runtime, RuntimeCall, RuntimeOrigin, SafeMode,
-        SafeModeDuration, System, TxPause, CTC,
+        Attestation, CheckSender, MaintenanceOperators, MultiBlockMigrations, Runtime, RuntimeCall,
+        RuntimeOrigin, SafeMode, SafeModeDuration, System, TxPause, CTC,
     };
     use fp_self_contained::SelfContainedCall;
     use frame_support::{
         assert_noop, assert_ok,
-        dispatch::GetDispatchInfo,
+        dispatch::{DispatchInfo, GetDispatchInfo},
         traits::{Contains, Hooks, PalletInfoAccess},
     };
+    use parity_scale_codec::Decode;
     use sp_core::{H160, H256, U256};
     use sp_runtime::{
-        traits::Dispatchable,
-        transaction_validity::{InvalidTransaction, TransactionValidityError},
+        traits::{DispatchTransaction, Dispatchable},
+        transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
         AccountId32, BuildStorage, DispatchError,
     };
 
@@ -3632,11 +3638,9 @@ mod maintenance_tests {
                 pallet_safe_mode::EnteredUntil::<Runtime>::get(),
                 Some(1 + 2 * SafeModeDuration::get())
             );
-            // The operator's own calls pass the filter while safe mode is on.
-            assert!(Filter::contains(&RuntimeCall::SafeMode(
-                pallet_safe_mode::Call::force_exit {}
-            )));
-            assert_ok!(SafeMode::force_exit(op.clone()));
+            // Only root ends safe mode early, so an operator cannot undo one root entered.
+            assert_noop!(SafeMode::force_exit(op.clone()), DispatchError::BadOrigin);
+            assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
             assert!(!SafeMode::is_entered());
 
             assert_ok!(TxPause::pause(
@@ -3661,6 +3665,94 @@ mod maintenance_tests {
                 operator().into()
             ));
             assert_noop!(SafeMode::force_enter(op), DispatchError::BadOrigin);
+        });
+    }
+
+    #[test]
+    fn maintenance_operators_are_capped() {
+        new_test_ext().execute_with(|| {
+            for i in 0..super::MaxMaintenanceOperators::get() {
+                assert_ok!(MaintenanceOperators::add_member(
+                    RuntimeOrigin::root(),
+                    AccountId32::new([10 + i as u8; 32]).into()
+                ));
+            }
+            assert_noop!(
+                MaintenanceOperators::add_member(RuntimeOrigin::root(), operator().into()),
+                pallet_membership::Error::<Runtime, pallet_membership::Instance2>::TooManyMembers
+            );
+        });
+    }
+
+    /// A `commit_attestation` call. The contents do not matter to the filter, so it is decoded
+    /// from zeroes rather than built and signed.
+    fn commit_attestation() -> RuntimeCall {
+        let mut bytes = vec![<Attestation as PalletInfoAccess>::index() as u8, 9];
+        bytes.extend([0u8; 512]);
+        let call = RuntimeCall::decode(&mut &bytes[..]).unwrap();
+        assert!(matches!(
+            call,
+            RuntimeCall::Attestation(pallet_attestation::Call::commit_attestation { .. })
+        ));
+        call
+    }
+
+    #[test]
+    fn attestation_commits_pass_safe_mode_but_not_tx_pause() {
+        new_test_ext().execute_with(|| {
+            let commit = commit_attestation();
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(Filter::contains(&commit));
+            // Only the commit: other attestation calls stay blocked.
+            assert!(!Filter::contains(&RuntimeCall::Attestation(
+                pallet_attestation::Call::withdraw_unbonded {}
+            )));
+
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Attestation", "commit_attestation")
+            ));
+            assert!(!Filter::contains(&commit));
+        });
+    }
+
+    fn check_sender(call: &RuntimeCall) -> Result<(), TransactionValidityError> {
+        CheckSender::<Runtime>::new()
+            .validate_only(
+                RuntimeOrigin::signed(alice()),
+                call,
+                &DispatchInfo::default(),
+                0,
+                TransactionSource::External,
+                0,
+            )
+            .map(|_| ())
+    }
+
+    /// A signed call the filter refuses would be included and charged its fee only to fail with
+    /// `CallFiltered`. The pool and block builder refuse it instead.
+    #[test]
+    fn filtered_signed_calls_are_rejected_before_inclusion() {
+        new_test_ext().execute_with(|| {
+            let filtered = Err(InvalidTransaction::Call.into());
+            assert_ok!(check_sender(&transfer()));
+
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert_eq!(check_sender(&transfer()), filtered);
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert_eq!(check_sender(&transfer()), filtered);
+            assert_ok!(check_sender(&RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(transfer()),
+            })));
+            assert_ok!(check_sender(&commit_attestation()));
         });
     }
 }

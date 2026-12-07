@@ -41,6 +41,10 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
                 .catch((error) => reject(new Error(error)));
         });
 
+    // A call the filter refuses is rejected at submission, so it is neither included nor charged.
+    const expectRefused = (tx: SubmittableExtrinsic<'promise'>, signer: KeyringPair) =>
+        expect(inBlock(tx, signer)).rejects.toThrow(/Transaction call is not expected/);
+
     const sudo = async (call: SubmittableExtrinsic<'promise'>) => {
         const { innerError } = await sudoInBlock(api, root, call);
         expect(dispatchErrorName(api, innerError)).toBeNull();
@@ -100,7 +104,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         async () => {
             await sudo(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE));
 
-            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            await expectRefused(transfer(), user);
             // Other calls in the pallet still go through.
             const allowDeath = api.tx.balances.transferAllowDeath(
                 randomTestAccount().address,
@@ -121,7 +125,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             await sudo(api.tx.safeMode.forceEnter());
             expect(await safeModeEntered()).toBe(true);
 
-            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            await expectRefused(transfer(), user);
             // EVM transactions are refused at submission rather than included for free.
             await expect(sendEth()).rejects.toThrow();
             // Blocks keep coming and sudo still works while safe mode is on.
@@ -138,7 +142,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
 
     testIf(
         IS_LOCAL_NODE,
-        'a maintenance operator runs safe mode and tx-pause without sudo',
+        'a maintenance operator enters safe mode and runs tx-pause without sudo',
         async () => {
             // Not on the list yet.
             expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toEqual('BadOrigin');
@@ -147,14 +151,16 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             expect(await isOperator()).toBe(true);
 
             expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toBeNull();
-            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            await expectRefused(transfer(), user);
             // Other accounts still cannot lift it.
             expect(await inBlock(api.tx.safeMode.forceExit(), user)).toEqual('BadOrigin');
-            expect(await inBlock(api.tx.safeMode.forceExit(), operator)).toBeNull();
+            // Only root ends safe mode early, so an operator cannot undo one root entered.
+            expect(await inBlock(api.tx.safeMode.forceExit(), operator)).toEqual('BadOrigin');
+            await sudo(api.tx.safeMode.forceExit());
             expect(await safeModeEntered()).toBe(false);
 
             expect(await inBlock(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
-            expect(await inBlock(transfer(), user)).toEqual('system.CallFiltered');
+            await expectRefused(transfer(), user);
             expect(await inBlock(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
             expect(await inBlock(transfer(), user)).toBeNull();
 
