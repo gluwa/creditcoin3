@@ -28,8 +28,13 @@ if (ONLY_CORE_FEE && !process.env.CORE_FEE_WEI) throw new Error("ONLY_CORE_FEE=t
 if (!factory && !ONLY_DISCOVERY && !ONLY_CORE_FEE) throw new Error(`no source.factory in ${OUT}`);
 if (!process.env.SUDO_URI) throw new Error("need SUDO_URI");
 
-// bytes32 chain key: value in the low 8 bytes (matches chain_key_to_bytes32 in Rust).
+// bytes32 chain key: value in the low 8 bytes (matches chain_key_to_bytes32 in Rust). Only passed
+// to setWriteAbilityConfig on runtimes before the key was dropped from the call (asc-devnet <= 147).
 const chainKeyBytes32 = "0x" + CHAIN_KEY.toString(16).padStart(64, "0");
+const waArgs = (enabled) =>
+  api.tx.supportedChains.setWriteAbilityConfig.meta.args.length === 3
+    ? [CHAIN_KEY, chainKeyBytes32, enabled]
+    : [CHAIN_KEY, enabled];
 
 const api = await ApiPromise.create({ provider: new WsProvider(WS), noInitWarn: true });
 await api.isReady;
@@ -88,8 +93,8 @@ if (ONLY_CORE_FEE) { await setCoreFee(); await api.disconnect(); process.exit(0)
 await submit(`setOutboxFactoryAddr(${CHAIN_KEY}, ${factory})`,
   api.tx.supportedChains.setOutboxFactoryAddr(CHAIN_KEY, factory));
 
-await submit(`setWriteAbilityConfig(${CHAIN_KEY}, ${chainKeyBytes32}, true)`,
-  api.tx.supportedChains.setWriteAbilityConfig(CHAIN_KEY, chainKeyBytes32, true));
+await submit(`setWriteAbilityConfig(${waArgs(true).join(", ")})`,
+  api.tx.supportedChains.setWriteAbilityConfig(...waArgs(true)));
 
 if (process.env.CORE_FEE_WEI) {
   await submit(`setCoreFee(${CHAIN_KEY}, ${process.env.CORE_FEE_WEI})`,

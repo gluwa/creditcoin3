@@ -60,6 +60,20 @@ pub fn compiled_metadata() -> Result<subxt::Metadata, anyhow::Error> {
     subxt::Metadata::try_from(prefixed).map_err(Into::into)
 }
 
+/// Whether `live` stores `SupportedChains.WriteAbilityConfigs` exactly as the bundled metadata
+/// does, so the generated storage address decodes it correctly. `false` if either side lacks the
+/// entry or the bundled metadata cannot be decoded.
+fn write_ability_configs_match_bundled(live: &subxt::Metadata) -> bool {
+    let entry_hash = |m: &subxt::Metadata| {
+        m.pallet_by_name("SupportedChains")
+            .and_then(|p| p.storage_hash("WriteAbilityConfigs"))
+    };
+    let Ok(bundled) = compiled_metadata() else {
+        return false;
+    };
+    matches!((entry_hash(&bundled), entry_hash(live)), (Some(b), Some(l)) if b == l)
+}
+
 pub mod api;
 pub mod attestation;
 pub mod signer;
@@ -644,20 +658,26 @@ impl Client {
         Ok(result.map(Into::into))
     }
 
-    /// Whether the *live* runtime supports write-ability (audit P2-9). The write-ability methods
-    /// were added to `SupportedChainsApi` in its v2 revision; a pre-write-ability (v1) runtime
-    /// exposes the trait without them. We detect this via the live metadata's presence of the
-    /// `write_ability_config` runtime-API method — equivalent to `api_version >= 2`, but read from
-    /// metadata (subxt does not surface the numeric API version). Callers use this to refuse to
-    /// enable message attestation against an incompatible runtime instead of silently falling back
-    /// to a locally-derived chain key that may diverge from on-chain governance.
+    /// Whether the *live* runtime supports write-ability as this client understands it (audit
+    /// P2-9). Two things must hold:
+    ///
+    /// - `SupportedChainsApi` has the `write_ability_config` method, which a pre-write-ability
+    ///   (v1) runtime lacks. subxt does not surface the numeric API version, so presence of the
+    ///   method stands in for `api_version >= 2`.
+    /// - `SupportedChains.WriteAbilityConfigs` has the same metadata hash as in the bundled
+    ///   metadata. The stored config's layout changed in place (`SupportedChainsApi` v3 -> v4, the
+    ///   `write_ability_chain_key` field was dropped), and the method exists on both sides of that
+    ///   change.
+    ///
+    /// Callers use this to refuse to enable message attestation against an incompatible runtime
+    /// instead of misreading on-chain governance.
     #[must_use]
     pub fn supports_write_ability(&self) -> bool {
-        let metadata = self.api().metadata();
-        let Some(api) = metadata.runtime_api_trait_by_name("SupportedChainsApi") else {
-            return false;
-        };
-        api.method_by_name("write_ability_config").is_some()
+        let live = self.api().metadata();
+        let has_method = live
+            .runtime_api_trait_by_name("SupportedChainsApi")
+            .is_some_and(|api| api.method_by_name("write_ability_config").is_some());
+        has_method && write_ability_configs_match_bundled(&live)
     }
 
     pub async fn get_write_ability_config(
@@ -1801,7 +1821,6 @@ impl From<CcSupportedChain> for SupportedChain {
 impl From<CcWriteAbilityConfig> for WriteAbilityConfig {
     fn from(config: CcWriteAbilityConfig) -> Self {
         WriteAbilityConfig {
-            write_ability_chain_key: config.write_ability_chain_key,
             message_attestation_enabled: config.message_attestation_enabled,
         }
     }
@@ -2033,5 +2052,16 @@ mod tests {
                 "expected fatal: {fatal:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod write_ability_gate_tests {
+    use super::{compiled_metadata, write_ability_configs_match_bundled};
+
+    #[test]
+    fn bundled_metadata_passes_the_layout_check() {
+        let bundled = compiled_metadata().expect("bundled metadata decodes");
+        assert!(write_ability_configs_match_bundled(&bundled));
     }
 }

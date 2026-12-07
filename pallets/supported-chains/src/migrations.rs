@@ -2,19 +2,21 @@
 
 use frame_support::{
     pallet_prelude::*,
-    traits::{Get, GetStorageVersion, OnRuntimeUpgrade},
+    traits::{Get, GetStorageVersion, OnRuntimeUpgrade, PalletInfoAccess},
     weights::Weight,
 };
 use sp_std::marker::PhantomData;
 
 #[cfg(feature = "try-runtime")]
 use sp_runtime::TryRuntimeError;
+#[cfg(feature = "try-runtime")]
 use sp_std::vec::Vec;
 
-use crate::{
-    is_reserved_for_another_chain,
-    pallet::{Config, CoreFees, Pallet, WriteAbilityChainKeyOwners, WriteAbilityConfigs},
-};
+#[cfg(feature = "try-runtime")]
+use attestor_primitives::ChainKey;
+use supported_chains_primitives::WriteAbilityConfig;
+
+use crate::pallet::{Config, CoreFees, Pallet, WriteAbilityConfigs};
 
 /// Migration V0 -> V1: introduces the `WriteAbilityConfigs` companion storage map.
 ///
@@ -138,62 +140,145 @@ impl<T: Config> OnRuntimeUpgrade for MigrateV1ToV2<T> {
     }
 }
 
-/// Builds [`WriteAbilityChainKeyOwners`] from the `WriteAbilityConfigs` that exist before it does.
+/// `WriteAbilityConfig` as stored before [`MigrateV2ToV3`]: the free-form write-ability chain key
+/// came first.
+#[derive(Decode)]
+struct WriteAbilityConfigV2 {
+    #[allow(dead_code)]
+    write_ability_chain_key: [u8; 32],
+    message_attestation_enabled: bool,
+}
+
+/// Storage name of the removed `WriteAbilityChainKeyOwners` map (runtime 147, asc-devnet only),
+/// which indexed the free-form write-ability chain keys by chain.
+const REMOVED_OWNERS_STORAGE: &[u8] = b"WriteAbilityChainKeyOwners";
+
+fn removed_owners_prefix<T: Config>() -> [u8; 32] {
+    frame_support::storage::storage_prefix(
+        <Pallet<T> as PalletInfoAccess>::name().as_bytes(),
+        REMOVED_OWNERS_STORAGE,
+    )
+}
+
+/// Migration V2 -> V3: drops `write_ability_chain_key` from `WriteAbilityConfig`.
 ///
-/// Not gated on the pallet's storage version (the index is a plain new map, like
-/// `InitSupportedChainsCount`), and idempotent, so it is harmless to leave in the runtime until
-/// every network has run it. Keys are meant to be unique, so a conflict (two chains on one key, or
-/// a key in another chain's default range) is only logged: the lowest chain key is bound, the
-/// config is left alone and the upgrade is not aborted. `post_upgrade` fails on one, so a
-/// try-runtime rehearsal catches it. None exists on a live network (asc-devnet checked 2026-11-24).
-pub struct IndexWriteAbilityChainKeys<T>(PhantomData<T>);
+/// The key was free-form, but attestors, relayers and the indexer all use `bytes32(chain_key)`, and
+/// the contracts key Outboxes by the numeric chain key, so it is removed rather than validated. Each
+/// stored config keeps its `message_attestation_enabled` flag. The migration also clears the
+/// `WriteAbilityChainKeyOwners` index that runtime 147 built on asc-devnet.
+///
+/// Write-ability only exists on asc-dev, so only asc-devnet has configs to translate (two on
+/// 2026-11-24, both on their own `bytes32(chain_key)`); elsewhere this only bumps the version.
+pub struct MigrateV2ToV3<T>(PhantomData<T>);
 
-impl<T: Config> OnRuntimeUpgrade for IndexWriteAbilityChainKeys<T> {
+impl<T: Config> OnRuntimeUpgrade for MigrateV2ToV3<T> {
     fn on_runtime_upgrade() -> Weight {
-        let mut configs: Vec<_> = WriteAbilityConfigs::<T>::iter()
-            .map(|(chain_key, config)| (chain_key, config.write_ability_chain_key))
-            .collect();
-        // `iter` order follows the hasher, so sort for a deterministic "lowest chain key wins".
-        configs.sort_unstable_by_key(|(chain_key, _)| *chain_key);
+        let on_chain = Pallet::<T>::on_chain_storage_version();
+        let target = StorageVersion::new(3);
 
-        let mut writes = 0u64;
-        for (chain_key, key) in &configs {
-            if is_reserved_for_another_chain(key, *chain_key) {
-                log::error!(
-                    target: "runtime::supported_chains",
-                    "chain {chain_key} uses the default write_ability_chain_key of another chain"
-                );
-            }
-            match WriteAbilityChainKeyOwners::<T>::get(key) {
-                None => {
-                    WriteAbilityChainKeyOwners::<T>::insert(key, chain_key);
-                    writes = writes.saturating_add(1);
-                }
-                Some(owner) if owner == *chain_key => {}
-                Some(owner) => log::error!(
-                    target: "runtime::supported_chains",
-                    "chain {chain_key} shares its write_ability_chain_key with chain {owner}"
-                ),
-            }
+        if on_chain >= target {
+            log::info!(
+                target: "runtime::supported_chains",
+                "WriteAbilityConfig V3 migration: already at {target:?} or above (on_chain={on_chain:?}), skipping"
+            );
+            return T::DbWeight::get().reads(1);
         }
 
-        let reads = (configs.len() as u64).saturating_mul(2);
-        T::DbWeight::get().reads_writes(reads, writes)
+        let mut translated = 0u64;
+        WriteAbilityConfigs::<T>::translate::<WriteAbilityConfigV2, _>(|_chain_key, old| {
+            translated = translated.saturating_add(1);
+            Some(WriteAbilityConfig {
+                message_attestation_enabled: old.message_attestation_enabled,
+            })
+        });
+
+        // The limit is a safety bound: the index held at most one entry per key ever configured.
+        let cleared = frame_support::storage::unhashed::clear_prefix(
+            &removed_owners_prefix::<T>(),
+            Some(u32::MAX),
+            None,
+        );
+
+        target.put::<Pallet<T>>();
+
+        log::info!(
+            target: "runtime::supported_chains",
+            "WriteAbilityConfig V3 migration: translated {translated} config(s), cleared {} \
+             WriteAbilityChainKeyOwners entr(ies), bumped storage version {on_chain:?} -> {target:?}",
+            cleared.unique,
+        );
+
+        // reads: the version, each config and each cleared entry. writes: each config, each
+        // cleared entry and the version.
+        T::DbWeight::get().reads_writes(
+            1u64.saturating_add(translated)
+                .saturating_add(cleared.loops.into()),
+            1u64.saturating_add(translated)
+                .saturating_add(cleared.unique.into()),
+        )
+    }
+
+    /// Records every config's `message_attestation_enabled` flag, so `post_upgrade` can check each
+    /// one came through translation unchanged. Fails if a stored config is not in the V2 layout,
+    /// since `translate` would drop it. Records nothing when the migration will skip.
+    #[cfg(feature = "try-runtime")]
+    fn pre_upgrade() -> Result<Vec<u8>, TryRuntimeError> {
+        use parity_scale_codec::{DecodeAll, Encode};
+        if Pallet::<T>::on_chain_storage_version() >= StorageVersion::new(3) {
+            return Ok(None::<Vec<(ChainKey, bool)>>.encode());
+        }
+        let mut flags = Vec::new();
+        for chain_key in WriteAbilityConfigs::<T>::iter_keys() {
+            let raw = frame_support::storage::unhashed::get_raw(
+                &WriteAbilityConfigs::<T>::hashed_key_for(chain_key),
+            )
+            .ok_or(TryRuntimeError::Other(
+                "pre_upgrade: config vanished while reading",
+            ))?;
+            let old = WriteAbilityConfigV2::decode_all(&mut &raw[..]).map_err(|_| {
+                TryRuntimeError::Other("pre_upgrade: a config is not in the V2 layout")
+            })?;
+            flags.push((chain_key, old.message_attestation_enabled));
+        }
+        Ok(Some(flags).encode())
     }
 
     #[cfg(feature = "try-runtime")]
-    fn post_upgrade(_state: Vec<u8>) -> Result<(), TryRuntimeError> {
-        for (chain_key, config) in WriteAbilityConfigs::<T>::iter() {
-            let key = config.write_ability_chain_key;
+    fn post_upgrade(state: Vec<u8>) -> Result<(), TryRuntimeError> {
+        use parity_scale_codec::{Decode, DecodeAll};
+        ensure!(
+            Pallet::<T>::on_chain_storage_version() >= StorageVersion::new(3),
+            "post_upgrade: storage version not updated"
+        );
+        let before = Option::<Vec<(ChainKey, bool)>>::decode(&mut &state[..])
+            .map_err(|_| TryRuntimeError::Other("post_upgrade: bad pre_upgrade state"))?;
+        if let Some(flags) = before {
             ensure!(
-                WriteAbilityChainKeyOwners::<T>::get(key) == Some(chain_key),
-                "post_upgrade: a write_ability_chain_key is shared or not bound to its chain"
+                WriteAbilityConfigs::<T>::iter_keys().count() == flags.len(),
+                "post_upgrade: WriteAbilityConfigs changed its number of entries"
             );
-            ensure!(
-                !is_reserved_for_another_chain(&key, chain_key),
-                "post_upgrade: a chain uses the default write_ability_chain_key of another chain"
-            );
+            // Read the raw bytes: a plain `get` ignores trailing bytes, so a value left in the
+            // V2 layout would decode as a V3 config with the key's first byte as its flag.
+            for (chain_key, enabled) in flags {
+                let raw = frame_support::storage::unhashed::get_raw(
+                    &WriteAbilityConfigs::<T>::hashed_key_for(chain_key),
+                )
+                .ok_or(TryRuntimeError::Other(
+                    "post_upgrade: a config was dropped in translation",
+                ))?;
+                let new = WriteAbilityConfig::decode_all(&mut &raw[..]).map_err(|_| {
+                    TryRuntimeError::Other("post_upgrade: a config is not in the V3 layout")
+                })?;
+                ensure!(
+                    new.message_attestation_enabled == enabled,
+                    "post_upgrade: a config's message_attestation_enabled flag changed"
+                );
+            }
         }
+        ensure!(
+            !frame_support::storage::unhashed::contains_prefixed_key(&removed_owners_prefix::<T>()),
+            "post_upgrade: WriteAbilityChainKeyOwners still has entries"
+        );
         Ok(())
     }
 }
