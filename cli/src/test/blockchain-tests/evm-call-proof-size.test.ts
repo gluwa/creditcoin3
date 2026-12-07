@@ -1,16 +1,15 @@
-import { SubmittableExtrinsic } from '@polkadot/api/types';
 import { WebSocketProvider, ethers } from 'ethers';
 
 import { newApi, ApiPromise, KeyringPair } from '../../lib';
 import type { EventRecord } from '../../lib';
 import { parseAmount } from '../../commands/options';
-import { evmAddressToSubstrateAddress, substrateAddressToEvmAddress } from '../../lib/evm/address';
-import { randomTestAccount, TestAccount } from '../integration-tests/helpers';
+import { evmAddressToSubstrateAddress } from '../../lib/evm/address';
 import { dispatchErrorName, sudoInBlock } from '../utils';
 
 // The `EVM.call` extrinsic must be bound by the proof size its gas limit buys, like an Ethereum
 // transaction: reading code it can't afford fails the call, and an encoded call that alone
-// exceeds the limit is rejected. It used to run with no proof-size limit at all.
+// exceeds the limit is rejected. It used to run with no proof-size limit at all. `EVM.call` is Root
+// only, so it is sent through sudo.
 //
 // TODO: remove this test once the PoV component of gas cost is removed. Creditcoin3 isn't a
 // parachain and never uses the PoV, so this limit only exists while that component does.
@@ -18,8 +17,7 @@ describe('EVM.call proof-size limit', (): void => {
     let api: ApiPromise;
     let provider: WebSocketProvider;
     let root: KeyringPair;
-    // Signs `EVM.call`; its first 20 bytes are the EVM `source` (`EnsureAddressTruncated`).
-    let caller: TestAccount;
+    // The EVM `source` of the calls: Root may use any address.
     let source: string;
     // A contract with 24,000 bytes of code: far more proof size than 21,000 gas buys.
     let bigContract: string;
@@ -32,37 +30,20 @@ describe('EVM.call proof-size limit', (): void => {
     //   615dc0 PUSH2 24000 · 6000 PUSH1 0 · f3 RETURN
     const BIG_CODE_INIT = '0x615dc06000f3';
 
-    // Signs and sends `tx` as `caller`, resolving once it's in a block with its events and the
+    // Dispatches `EVM.call` as Root, resolving once it's in a block with its events and the
     // `section.Name` of its dispatch error, if any.
-    const send = (tx: SubmittableExtrinsic<'promise'>): Promise<{ error: string | null; events: EventRecord[] }> =>
-        new Promise((resolve, reject) => {
-            let unsubscribe: (() => void) | undefined;
-            tx.signAndSend(caller.keyring, { nonce: -1 }, ({ dispatchError, events, status }) => {
-                if (status.isInBlock || status.isFinalized) {
-                    unsubscribe?.();
-                    let error: string | null = null;
-                    if (dispatchError) {
-                        error = dispatchError.isModule
-                            ? (({ section, name }) => `${section}.${name}`)(
-                                  api.registry.findMetaError(dispatchError.asModule),
-                              )
-                            : dispatchError.toString();
-                    }
-                    resolve({ error, events });
-                } else if (status.isDropped || status.isInvalid || status.isUsurped) {
-                    unsubscribe?.();
-                    reject(new Error(`EVM.call was not included: ${status.type}`));
-                }
-            })
-                .then((unsub) => {
-                    unsubscribe = unsub;
-                })
-                .catch((error) => reject(new Error(error)));
-        });
-
-    const evmCall = async (target: string, input: string, gasLimit: bigint) => {
+    const evmCall = async (
+        target: string,
+        input: string,
+        gasLimit: bigint,
+    ): Promise<{ error: string | null; events: EventRecord[] }> => {
         const baseFee = BigInt((await api.query.baseFee.baseFeePerGas()).toString());
-        return send(api.tx.evm.call(source, target, input, VALUE, gasLimit, baseFee * 2n, null, null, [], []));
+        const { innerError, events } = await sudoInBlock(
+            api,
+            root,
+            api.tx.evm.call(source, target, input, VALUE, gasLimit, baseFee * 2n, null, null, [], []),
+        );
+        return { error: dispatchErrorName(api, innerError), events };
     };
 
     const evmEvents = (events: EventRecord[], address: string) =>
@@ -80,17 +61,12 @@ describe('EVM.call proof-size limit', (): void => {
         provider = new WebSocketProvider((global as any).CREDITCOIN_API_URL);
         root = (global as any).CREDITCOIN_CREATE_SIGNER('sudo');
 
-        // Fund the signer for the extrinsic fee, and the account the EVM maps `source` to for the
-        // value and gas.
-        caller = randomTestAccount();
-        source = substrateAddressToEvmAddress(caller.address);
+        // Fund the account the EVM maps `source` to, for the value and gas.
+        source = ethers.Wallet.createRandom().address;
         const funding = await sudoInBlock(
             api,
             root,
-            api.tx.utility.batchAll([
-                api.tx.balances.forceSetBalance(caller.address, parseAmount('100').toString()),
-                api.tx.balances.forceSetBalance(evmAddressToSubstrateAddress(source), parseAmount('100').toString()),
-            ]),
+            api.tx.balances.forceSetBalance(evmAddressToSubstrateAddress(source), parseAmount('100').toString()),
         );
         expect(dispatchErrorName(api, funding.innerError)).toBeNull();
 
