@@ -572,6 +572,24 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             [key: string]: AugmentedError<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * Already a member.
+             **/
+            AlreadyMember: AugmentedError<ApiType>;
+            /**
+             * Not a member.
+             **/
+            NotMember: AugmentedError<ApiType>;
+            /**
+             * Too many members.
+             **/
+            TooManyMembers: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * The operation cannot complete since some MBMs are ongoing.

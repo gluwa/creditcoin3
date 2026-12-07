@@ -1059,6 +1059,22 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             [key: string]: QueryableStorageEntry<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * The current membership, stored as an ordered Vec.
+             **/
+            members: AugmentedQuery<ApiType, () => Observable<Vec<AccountId32>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * The current prime member, if one exists.
+             **/
+            prime: AugmentedQuery<ApiType, () => Observable<Option<AccountId32>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * The currently active migration to run and its cursor.
