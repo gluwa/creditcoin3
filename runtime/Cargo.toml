@@ -101,6 +101,7 @@ pallet-evm-precompile-block-prover = { workspace = true }
 pallet-evm-precompile-bn128 = { workspace = true }
 pallet-evm-precompile-chain-info = { workspace = true }
 pallet-evm-precompile-ed25519-verifier = { workspace = true }
+pallet-evm-precompile-ml-dsa-verifier = { workspace = true }
 pallet-evm-precompile-sr25519-verifier = { workspace = true }
 pallet-evm-precompile-substrate-transfer = { workspace = true }
 randomness-primitives = { workspace = true }
@@ -230,6 +231,7 @@ std = [
     "supported-chains-primitives/std",
     "pallet-evm-precompile-chain-info/std",
     "pallet-evm-precompile-ed25519-verifier/std",
+    "pallet-evm-precompile-ml-dsa-verifier/std",
     "pallet-evm-precompile-sr25519-verifier/std",
     "pallet-evm-precompile-bn128/std",
     "pallet-evm-precompile-block-prover/std",
