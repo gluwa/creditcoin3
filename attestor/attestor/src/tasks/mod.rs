@@ -3,6 +3,7 @@
 //! runtime started in `main.rs` and supervised by the `JoinSet` in `lib.rs`.
 
 pub mod api;
+pub mod balance;
 pub mod p2p;
 pub mod production;
 pub mod runtime_updater;

@@ -4368,8 +4368,8 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Ongoing';
     }
 
-    /** @name FrameSystemExtensionsCheckNonZeroSender (463) */
-    type FrameSystemExtensionsCheckNonZeroSender = Null;
+    /** @name Creditcoin3RuntimeCheckSender (463) */
+    type Creditcoin3RuntimeCheckSender = Null;
 
     /** @name FrameSystemExtensionsCheckSpecVersion (464) */
     type FrameSystemExtensionsCheckSpecVersion = Null;

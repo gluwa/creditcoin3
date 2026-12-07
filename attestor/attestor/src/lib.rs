@@ -224,7 +224,10 @@ impl Attestor {
 
         // ----------------------------------* balance check *---------------------------------- //
 
-        let free = cc3.get_free_balance(&account_id).await?;
+        let balance = cc3.get_account_balance(&account_id).await?;
+        let balance_read_at = tasks::balance::now_unix_secs();
+        let balance_seeded_at = tokio::time::Instant::now();
+        let free = balance.free;
         if free < common::constants::MIN_BALANCE {
             return Err(Error::Init(anyhow::anyhow!(
                 "insufficient balance: {free} < {}",
@@ -366,8 +369,21 @@ impl Attestor {
             .with_attestation_interval(interval_attestation)
             .build();
         let metrics = metrics::Metrics::new(metrics_cfg);
+        // Seed from the startup read so the balance gauges never export 0.
+        metrics.set_balance(&balance, balance_read_at);
         // Un-degrade /metrics: the early-spawned api task serves 503 until this lands.
         let _ = api_metrics.set(metrics.clone());
+        {
+            let cc3 = cc3.clone();
+            let account_id = account_id.clone();
+            let metrics = metrics.clone();
+            let token = token.clone();
+            set.spawn(async move {
+                tasks::balance::run(cc3, account_id, metrics, token, balance_seeded_at)
+                    .await
+                    .map(|_| "balance")
+            });
+        }
 
         // Pool — wires its MetricsHook to our Prometheus registry.
         struct PoolMetrics(metrics::Metrics);

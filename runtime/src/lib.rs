@@ -10,6 +10,9 @@ extern crate alloc;
 #[cfg(feature = "std")]
 include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 
+mod check_sender;
+mod evm_origin;
+pub use check_sender::CheckSender;
 mod output;
 
 pub use frame_support::traits::EqualPrivilegeOnly;
@@ -58,8 +61,8 @@ use fp_evm::weight_per_gas;
 use fp_rpc::TransactionStatus;
 use pallet_ethereum::{Call::transact, PostLogContent, Transaction as EthereumTransaction};
 use pallet_evm::{
-    Account as EVMAccount, AddressMapping as _, EnsureAddressTruncated, FeeCalculator,
-    FrameSystemAccountProvider, GasWeightMapping, HashedAddressMapping, Runner,
+    Account as EVMAccount, AddressMapping as _, FeeCalculator, FrameSystemAccountProvider,
+    GasWeightMapping, HashedAddressMapping, Runner,
 };
 use pallet_session::historical as session_historical;
 
@@ -511,8 +514,8 @@ impl pallet_evm::Config for Runtime {
     type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
     type WeightPerGas = WeightPerGas;
     type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
-    type CallOrigin = EnsureAddressTruncated;
-    type WithdrawOrigin = EnsureAddressTruncated;
+    type CallOrigin = evm_origin::EnsureAddressTruncatedRestricted;
+    type WithdrawOrigin = evm_origin::EnsureAddressTruncatedRestricted;
     type AddressMapping = AddressMapping;
     type Currency = Balances;
     type PrecompilesType = GluwaPrecompiles<Self>;
@@ -1247,7 +1250,7 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 /// The SignedExtension to the basic transaction logic.
 pub type SignedExtra = (
-    frame_system::CheckNonZeroSender<Runtime>,
+    CheckSender<Runtime>,
     frame_system::CheckSpecVersion<Runtime>,
     frame_system::CheckTxVersion<Runtime>,
     frame_system::CheckGenesis<Runtime>,

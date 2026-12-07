@@ -61,10 +61,16 @@ while [ -z "$IP_ADDRESS" ]; do
   # the argument list hits issues with quoting the jey values b/c of white-space.
   # All SSH logins should be via the `ubuntu@` user. For more info see:
   # https://www.linode.com/community/questions/21290/how-to-pass-multiple-ssh-public-keys-with-linode-cli-linodes-create
+  # WARNING: generate & mask the root password with xtrace disabled, otherwise
+  # `set -x` prints it in clear text in the job log (the add-mask line included)
+  { set +x; } 2>/dev/null
+  ROOT_PASS=$(uuidgen)
+  echo "::add-mask::$ROOT_PASS"
+  set -x
   linode-cli linodes create --json \
     --image 'linode/ubuntu26.04' --region "$LINODE_REGION" \
     --type "$LINODE_VM_SIZE" --label "$LC_RUNNER_VM_NAME" \
-    --root_pass "$(uuidgen)" --backups_enabled false --booted true --private_ip false \
+    --root_pass "$ROOT_PASS" --backups_enabled false --booted true --private_ip false \
     --tags "$VM_KIND" --tags "keep_until_$KEEP_UNTIL" \
     --metadata.user_data "$(base64 --wrap 0 <.github/linode-cloud-init.template)" >"retry_$COUNTER.json"
 

@@ -14,6 +14,7 @@ version = { workspace = true }
 targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
+ed25519-dalek = { workspace = true }
 hex-literal = { workspace = true }
 num_enum = { workspace = true, default-features = false }
 parity-scale-codec = { workspace = true, default-features = false }
@@ -158,6 +159,7 @@ runtime-benchmarks = [
 std = [
     "parity-scale-codec/std",
     "scale-info/std",
+    "ed25519-dalek/std",
     # Substrate
     "sp-api/std",
     "sp-block-builder/std",
