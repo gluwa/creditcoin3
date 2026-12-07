@@ -444,11 +444,17 @@ impl pallet_sudo::Config for Runtime {
 
 /// Whether a pallet stays callable during maintenance: neither safe mode nor `TxPause` blocks it.
 ///
-/// These keep blocks produced and finalized and the admin path open: the mandatory inherents
-/// (`Timestamp`, `DynamicFee`; a filtered inherent halts the chain, and safe mode cannot then
-/// expire or be exited), unsigned heartbeats (`ImOnline`, else validators look offline and get slashed), equivocation
-/// reports (`Babe`, `Grandpa`), session keys, `System` (authorized upgrades) and `Sudo`. Inherent
-/// and unsigned calls go through the call filter like signed ones.
+/// These keep blocks produced and finalized and the admin path open. Inherent and unsigned calls
+/// go through the call filter like signed ones:
+/// - the mandatory inherents (`Timestamp`, `DynamicFee`): a filtered inherent halts the chain, and
+///   safe mode can then neither expire nor be exited;
+/// - `ImOnline` heartbeats, else validators look offline and get slashed;
+/// - `Babe` and `Grandpa` equivocation reports, and `Session` keys;
+/// - `System` (authorized upgrades), `Sudo` and the maintenance pallets themselves.
+///
+/// Maintenance operators can pause calls, and a pause never expires, so whatever the sudo key
+/// signs through (a multisig or proxy pallet, if it ever moves to one) must be listed here too, or
+/// a rogue operator could lock root out.
 pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
     [
         <System as PalletInfoAccess>::name(),
@@ -461,6 +467,7 @@ pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
         <Sudo as PalletInfoAccess>::name(),
         <SafeMode as PalletInfoAccess>::name(),
         <TxPause as PalletInfoAccess>::name(),
+        <MaintenanceOperators as PalletInfoAccess>::name(),
     ]
     .iter()
     .any(|name| name.as_bytes() == pallet_name)
@@ -486,7 +493,43 @@ parameter_types! {
     /// How long safe mode stays on after `force_enter`, and how much `force_extend` adds. It
     /// lifts itself when the time runs out, so a lost sudo key cannot leave the chain halted.
     pub const SafeModeDuration: BlockNumber = DAYS;
+    pub const MaxMaintenanceOperators: u32 = 10;
 }
+
+/// Accounts that may run maintenance mode besides root. Root manages the list.
+///
+/// Kept apart from `Operators`: halting the network is a separate privilege from attestation
+/// admin, so holding an `Operators` key does not let anyone stop the chain.
+type MaintenanceOperatorsInstance = pallet_membership::Instance2;
+impl pallet_membership::Config<MaintenanceOperatorsInstance> for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type AddOrigin = frame_system::EnsureRoot<AccountId>;
+    type RemoveOrigin = frame_system::EnsureRoot<AccountId>;
+    type SwapOrigin = frame_system::EnsureRoot<AccountId>;
+    type ResetOrigin = frame_system::EnsureRoot<AccountId>;
+    type PrimeOrigin = frame_system::EnsureNever<AccountId>;
+    type MembershipInitialized = ();
+    type MembershipChanged = ();
+    type MaxMembers = MaxMaintenanceOperators;
+    type WeightInfo = pallet_membership::weights::SubstrateWeight<Self>;
+}
+
+/// Root or a `MaintenanceOperators` member: may enter, extend and exit safe mode and pause and
+/// unpause calls.
+type EnsureRootOrMaintenanceOperator = frame_support::traits::EitherOfDiverse<
+    frame_system::EnsureRoot<AccountId>,
+    frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
+>;
+
+/// [`EnsureRootOrMaintenanceOperator`] for safe mode's `force_enter`/`force_extend`, which take
+/// the duration as the origin's success value.
+type EnsureRootOrMaintenanceOperatorForSafeMode = frame_support::traits::EitherOf<
+    frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>,
+    frame_support::traits::MapSuccess<
+        frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
+        sp_runtime::traits::Replace<SafeModeDuration>,
+    >,
+>;
 
 impl pallet_safe_mode::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
@@ -495,13 +538,13 @@ impl pallet_safe_mode::Config for Runtime {
     type WhitelistedCalls = SafeModeWhitelist;
     type EnterDuration = SafeModeDuration;
     type ExtendDuration = SafeModeDuration;
-    // No deposits: only root can enter, extend or release.
+    // No deposits: nobody outside root and the maintenance operators can enter or extend.
     type EnterDepositAmount = ();
     type ExtendDepositAmount = ();
     type ReleaseDelay = ();
-    type ForceEnterOrigin = frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>;
-    type ForceExtendOrigin = frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>;
-    type ForceExitOrigin = frame_system::EnsureRoot<AccountId>;
+    type ForceEnterOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
+    type ForceExtendOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
+    type ForceExitOrigin = EnsureRootOrMaintenanceOperator;
     type ForceDepositOrigin = frame_system::EnsureRoot<AccountId>;
     type Notify = ();
     type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
@@ -510,8 +553,8 @@ impl pallet_safe_mode::Config for Runtime {
 impl pallet_tx_pause::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type RuntimeCall = RuntimeCall;
-    type PauseOrigin = frame_system::EnsureRoot<AccountId>;
-    type UnpauseOrigin = frame_system::EnsureRoot<AccountId>;
+    type PauseOrigin = EnsureRootOrMaintenanceOperator;
+    type UnpauseOrigin = EnsureRootOrMaintenanceOperator;
     type WhitelistedCalls = TxPauseWhitelist;
     type MaxNameLen = ConstU32<256>;
     type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
@@ -1313,6 +1356,7 @@ construct_runtime!(
         Multisig: pallet_multisig,
         SafeMode: pallet_safe_mode,
         TxPause: pallet_tx_pause,
+        MaintenanceOperators: pallet_membership::<Instance2>,
     }
 );
 
