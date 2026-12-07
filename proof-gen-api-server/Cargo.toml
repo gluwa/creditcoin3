@@ -66,6 +66,7 @@ hex = { workspace = true }
 merkle = { workspace = true }
 prometheus-client = { workspace = true }
 stream = { workspace = true, features = ["cc3"] }
+subxt = { workspace = true }
 sysinfo = { workspace = true }
 
 [features]
