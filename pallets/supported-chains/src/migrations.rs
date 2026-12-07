@@ -12,6 +12,8 @@ use sp_runtime::TryRuntimeError;
 #[cfg(feature = "try-runtime")]
 use sp_std::vec::Vec;
 
+#[cfg(feature = "try-runtime")]
+use attestor_primitives::ChainKey;
 use supported_chains_primitives::WriteAbilityConfig;
 
 use crate::pallet::{Config, CoreFees, Pallet, WriteAbilityConfigs};
@@ -216,28 +218,63 @@ impl<T: Config> OnRuntimeUpgrade for MigrateV2ToV3<T> {
         )
     }
 
-    /// Records how many configs exist, so `post_upgrade` can check none was dropped in translation.
+    /// Records every config's `message_attestation_enabled` flag, so `post_upgrade` can check each
+    /// one came through translation unchanged. Fails if a stored config is not in the V2 layout,
+    /// since `translate` would drop it. Records nothing when the migration will skip.
     #[cfg(feature = "try-runtime")]
     fn pre_upgrade() -> Result<Vec<u8>, TryRuntimeError> {
-        use parity_scale_codec::Encode;
-        let count = WriteAbilityConfigs::<T>::iter_keys().count() as u64;
-        Ok(count.encode())
+        use parity_scale_codec::{DecodeAll, Encode};
+        if Pallet::<T>::on_chain_storage_version() >= StorageVersion::new(3) {
+            return Ok(None::<Vec<(ChainKey, bool)>>.encode());
+        }
+        let mut flags = Vec::new();
+        for chain_key in WriteAbilityConfigs::<T>::iter_keys() {
+            let raw = frame_support::storage::unhashed::get_raw(
+                &WriteAbilityConfigs::<T>::hashed_key_for(chain_key),
+            )
+            .ok_or(TryRuntimeError::Other(
+                "pre_upgrade: config vanished while reading",
+            ))?;
+            let old = WriteAbilityConfigV2::decode_all(&mut &raw[..]).map_err(|_| {
+                TryRuntimeError::Other("pre_upgrade: a config is not in the V2 layout")
+            })?;
+            flags.push((chain_key, old.message_attestation_enabled));
+        }
+        Ok(Some(flags).encode())
     }
 
     #[cfg(feature = "try-runtime")]
     fn post_upgrade(state: Vec<u8>) -> Result<(), TryRuntimeError> {
-        use parity_scale_codec::Decode;
+        use parity_scale_codec::{Decode, DecodeAll};
         ensure!(
             Pallet::<T>::on_chain_storage_version() >= StorageVersion::new(3),
             "post_upgrade: storage version not updated"
         );
-        let before = u64::decode(&mut &state[..])
+        let before = Option::<Vec<(ChainKey, bool)>>::decode(&mut &state[..])
             .map_err(|_| TryRuntimeError::Other("post_upgrade: bad pre_upgrade state"))?;
-        // `iter` decodes every value, so this also fails on an entry left in the old layout.
-        ensure!(
-            WriteAbilityConfigs::<T>::iter().count() as u64 == before,
-            "post_upgrade: WriteAbilityConfigs lost entries in translation"
-        );
+        if let Some(flags) = before {
+            ensure!(
+                WriteAbilityConfigs::<T>::iter_keys().count() == flags.len(),
+                "post_upgrade: WriteAbilityConfigs changed its number of entries"
+            );
+            // Read the raw bytes: a plain `get` ignores trailing bytes, so a value left in the
+            // V2 layout would decode as a V3 config with the key's first byte as its flag.
+            for (chain_key, enabled) in flags {
+                let raw = frame_support::storage::unhashed::get_raw(
+                    &WriteAbilityConfigs::<T>::hashed_key_for(chain_key),
+                )
+                .ok_or(TryRuntimeError::Other(
+                    "post_upgrade: a config was dropped in translation",
+                ))?;
+                let new = WriteAbilityConfig::decode_all(&mut &raw[..]).map_err(|_| {
+                    TryRuntimeError::Other("post_upgrade: a config is not in the V3 layout")
+                })?;
+                ensure!(
+                    new.message_attestation_enabled == enabled,
+                    "post_upgrade: a config's message_attestation_enabled flag changed"
+                );
+            }
+        }
         ensure!(
             !frame_support::storage::unhashed::contains_prefixed_key(&removed_owners_prefix::<T>()),
             "post_upgrade: WriteAbilityChainKeyOwners still has entries"

@@ -972,6 +972,85 @@ fn migrate_v2_to_v3_drops_the_key_and_clears_the_removed_index() {
     });
 }
 
+/// Writes two configs in the V2 layout `(write_ability_chain_key, message_attestation_enabled)` and
+/// puts the pallet at storage version 2.
+#[cfg(feature = "try-runtime")]
+fn put_v2_configs() {
+    use frame_support::storage::unhashed;
+    use frame_support::traits::StorageVersion;
+    use parity_scale_codec::Encode;
+
+    StorageVersion::new(2).put::<SupportedChain>();
+    for (chain_key, key, enabled) in [(1u64, [0x11u8; 32], true), (2, [0x22; 32], false)] {
+        unhashed::put_raw(
+            &WriteAbilityConfigs::<Test>::hashed_key_for(chain_key),
+            &(key, enabled).encode(),
+        );
+    }
+}
+
+#[cfg(feature = "try-runtime")]
+#[test]
+fn migrate_v2_to_v3_try_runtime_checks_pass() {
+    ExtBuilder.build_and_execute(|| {
+        put_v2_configs();
+        let state = MigrateV2ToV3::<Test>::pre_upgrade().unwrap();
+        MigrateV2ToV3::<Test>::on_runtime_upgrade();
+        MigrateV2ToV3::<Test>::post_upgrade(state).unwrap();
+    });
+}
+
+#[cfg(feature = "try-runtime")]
+#[test]
+fn migrate_v2_to_v3_post_upgrade_catches_a_changed_flag() {
+    ExtBuilder.build_and_execute(|| {
+        put_v2_configs();
+        let state = MigrateV2ToV3::<Test>::pre_upgrade().unwrap();
+        MigrateV2ToV3::<Test>::on_runtime_upgrade();
+        WriteAbilityConfigs::<Test>::insert(
+            2,
+            WriteAbilityConfig {
+                message_attestation_enabled: true,
+            },
+        );
+        assert!(MigrateV2ToV3::<Test>::post_upgrade(state).is_err());
+    });
+}
+
+#[cfg(feature = "try-runtime")]
+#[test]
+fn migrate_v2_to_v3_post_upgrade_catches_a_value_left_in_the_v2_layout() {
+    use frame_support::storage::unhashed;
+    use parity_scale_codec::Encode;
+
+    ExtBuilder.build_and_execute(|| {
+        put_v2_configs();
+        let state = MigrateV2ToV3::<Test>::pre_upgrade().unwrap();
+        MigrateV2ToV3::<Test>::on_runtime_upgrade();
+        // A plain `get` reads this as a V3 config with the key's first byte (0x00, false) as its
+        // flag, so only a raw-bytes check sees it.
+        let mut key = [0u8; 32];
+        key[31] = 2;
+        unhashed::put_raw(
+            &WriteAbilityConfigs::<Test>::hashed_key_for(2),
+            &(key, false).encode(),
+        );
+        assert!(MigrateV2ToV3::<Test>::post_upgrade(state).is_err());
+    });
+}
+
+#[cfg(feature = "try-runtime")]
+#[test]
+fn migrate_v2_to_v3_pre_upgrade_rejects_a_config_not_in_the_v2_layout() {
+    use frame_support::storage::unhashed;
+
+    ExtBuilder.build_and_execute(|| {
+        put_v2_configs();
+        unhashed::put_raw(&WriteAbilityConfigs::<Test>::hashed_key_for(3), &[1u8]);
+        assert!(MigrateV2ToV3::<Test>::pre_upgrade().is_err());
+    });
+}
+
 #[test]
 fn genesis_seeds_write_ability_configs() {
     let mut storage = frame_system::GenesisConfig::<Test>::default()
