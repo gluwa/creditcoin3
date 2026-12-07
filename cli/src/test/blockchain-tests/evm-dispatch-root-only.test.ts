@@ -1,4 +1,5 @@
 import { SubmittableExtrinsic } from '@polkadot/api/types';
+import { EventRecord, DispatchError } from '@polkadot/types/interfaces';
 import { ethers } from 'ethers';
 
 import { newApi, ApiPromise, KeyringPair } from '../../lib';
@@ -14,26 +15,33 @@ describe('EVM dispatchables signed by Substrate accounts', (): void => {
     let api: ApiPromise;
     let root: KeyringPair;
     let caller: TestAccount;
+    // An `All` proxy of `caller`.
+    let delegate: TestAccount;
     // The first 20 bytes of `caller`: the address it may still withdraw from.
     let source: string;
     let baseFee: bigint;
 
-    // Signs and sends `tx` as `caller`, resolving once it's in a block with the name of its
-    // dispatch error, if any.
-    const send = (tx: SubmittableExtrinsic<'promise'>): Promise<string | null> =>
+    // The name of a dispatch error: `section.name` for a module error, the variant otherwise.
+    const errorName = (error: DispatchError): string => {
+        if (error.isModule) {
+            const { section, name } = api.registry.findMetaError(error.asModule);
+            return `${section}.${name}`;
+        }
+        return error.toString();
+    };
+
+    // Signs and sends `tx` as `signer`, resolving once it's in a block with the name of its
+    // dispatch error, if any, and its events.
+    const submit = (
+        tx: SubmittableExtrinsic<'promise'>,
+        signer: KeyringPair,
+    ): Promise<{ error: string | null; events: EventRecord[] }> =>
         new Promise((resolve, reject) => {
             let unsubscribe: (() => void) | undefined;
-            tx.signAndSend(caller.keyring, { nonce: -1 }, ({ dispatchError, status }) => {
+            tx.signAndSend(signer, { nonce: -1 }, ({ dispatchError, events, status }) => {
                 if (status.isInBlock || status.isFinalized) {
                     unsubscribe?.();
-                    if (!dispatchError) {
-                        resolve(null);
-                    } else if (dispatchError.isModule) {
-                        const { section, name } = api.registry.findMetaError(dispatchError.asModule);
-                        resolve(`${section}.${name}`);
-                    } else {
-                        resolve(dispatchError.toString());
-                    }
+                    resolve({ error: dispatchError ? errorName(dispatchError) : null, events });
                 } else if (status.isDropped || status.isInvalid || status.isUsurped) {
                     unsubscribe?.();
                     reject(new Error(`extrinsic was not included: ${status.type}`));
@@ -44,6 +52,10 @@ describe('EVM dispatchables signed by Substrate accounts', (): void => {
                 })
                 .catch((error) => reject(new Error(error)));
         });
+
+    // Signs and sends `tx` as `caller`, resolving with the name of its dispatch error, if any.
+    const send = async (tx: SubmittableExtrinsic<'promise'>): Promise<string | null> =>
+        (await submit(tx, caller.keyring)).error;
 
     const evmCall = () =>
         api.tx.evm.call(
@@ -67,19 +79,23 @@ describe('EVM dispatchables signed by Substrate accounts', (): void => {
         root = (global as any).CREDITCOIN_CREATE_SIGNER('sudo');
         baseFee = BigInt((await api.query.baseFee.baseFeePerGas()).toString());
 
-        // Fund both accounts, so that a missing balance can't be what makes the calls fail.
+        // Fund all three accounts, so that a missing balance can't be what makes the calls fail.
         caller = randomTestAccount();
+        delegate = randomTestAccount();
         source = substrateAddressToEvmAddress(caller.address);
         const funding = await sudoInBlock(
             api,
             root,
             api.tx.utility.batchAll([
                 api.tx.balances.forceSetBalance(caller.address, parseAmount('100').toString()),
+                api.tx.balances.forceSetBalance(delegate.address, parseAmount('100').toString()),
                 api.tx.balances.forceSetBalance(evmAddressToSubstrateAddress(source), parseAmount('100').toString()),
             ]),
         );
         expect(dispatchErrorName(api, funding.innerError)).toBeNull();
-    }, 60_000);
+
+        expect(await send(api.tx.proxy.addProxy(delegate.address, 'All', 0))).toBeNull();
+    }, 120_000);
 
     afterAll(async () => {
         await api.disconnect();
@@ -99,6 +115,17 @@ describe('EVM dispatchables signed by Substrate accounts', (): void => {
 
     test('a batch cannot get around it', async () => {
         expect(await send(api.tx.utility.batchAll([evmCall()]))).toEqual('BadOrigin');
+    }, 60_000);
+
+    test('a proxy cannot get around it', async () => {
+        // `proxy.proxy` itself succeeds; the proxied call's result is in `ProxyExecuted`.
+        const { error, events } = await submit(api.tx.proxy.proxy(caller.address, null, evmCall()), delegate.keyring);
+        expect(error).toBeNull();
+        const executed = events.find(({ event }) => api.events.proxy.ProxyExecuted.is(event));
+        expect(executed).toBeDefined();
+        const result = (executed!.event as any).data.result;
+        expect(result.isErr).toBe(true);
+        expect(errorName(result.asErr)).toEqual('BadOrigin');
     }, 60_000);
 
     test('EVM.withdraw still works', async () => {

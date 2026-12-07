@@ -1386,6 +1386,7 @@ jobs:
             2:eth-estimate-gas-shortcut
             2:eth-new-heads
             2:evm-call-proof-size
+            2:evm-dispatch-root-only
             2:eth-base-fee-history
             2:evm-blockhash-window
             2:evm-authorization-list-limit
