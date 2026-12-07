@@ -1,0 +1,60 @@
+---
+# AI security review of every pull request into a trunk.
+#
+# Findings are posted as PR review comments. The job is advisory: it does
+# not block merging.
+#
+# Pull requests from forks are skipped, because GitHub does not pass
+# secrets to them. Running this on pull_request_target instead would hand
+# the API key to a job that reads untrusted code, so we don't.
+name: Security review
+
+"on":
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [dev, asc-dev, cc3-testnet, cc3-main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  security-review:
+    name: security-review
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+
+      - uses: anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda
+        with:
+          claude-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Set the SECURITY_REVIEW_MODEL repo variable to change the model.
+          claude-model: ${{ vars.SECURITY_REVIEW_MODEL || 'claude-opus-5-5' }}
+          comment-pr: true
+          run-every-commit: true
+          claudecode-timeout: 25
+          exclude-directories: target,node_modules,docs,chainspecs
+          custom-security-scan-instructions: |
+            This is a Substrate + Frontier blockchain with cross-chain
+            attestation (attestors, prover, relayer). Pay particular attention to:
+            - origin checks on extrinsics and precompiles (root/sudo/proxy paths)
+            - unchecked arithmetic, panics and unbounded loops in runtime code
+            - storage migrations that misdecode or drop data
+            - weight and proof-size under-estimation
+            - signature, proof and attestation verification bypasses
+            - replay of cross-chain messages and nonce handling
+          false-positive-filtering-instructions: |
+            Test code, benchmarks and CLI test helpers are not production.
+            Do not flag use of sudo or dev keys inside tests or dev chainspecs.
