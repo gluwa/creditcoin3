@@ -21,6 +21,7 @@ name: Security review (nightly)
     inputs:
       since:
         description: "Review commits since (git date, e.g. '7 days ago')"
+        type: string
         default: "1 day ago"
 
 permissions:
