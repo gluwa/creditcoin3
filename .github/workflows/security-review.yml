@@ -63,7 +63,8 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.SECURITY_REVIEW_SLACK_WEBHOOK }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: .github/security-review-slack.sh "Security review: Slack test"
+        run: >-
+          .github/security-review-slack.sh "Security review: Slack test"
 
   security-review:
     name: security-review
