@@ -248,7 +248,7 @@ pub mod pallet {
             encoding: ChainEncodingVersion,
             maturity_strategy: Option<String>,
         ) -> DispatchResult {
-            T::OperatorsOrigin::ensure_origin(origin)?;
+            let _who = ensure_signed(origin)?;
 
             ensure!(
                 !ChainIdAndNameToUniqKey::<T>::contains_key(chain_id, chain_name.as_bytes()),
