@@ -31,7 +31,7 @@ jobs:
   security-review-nightly:
     name: security-review-nightly (${{ matrix.branch }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -71,6 +71,9 @@ jobs:
           wc -l .security-review/*
 
       - name: Review the range
+        # Step-level so that hitting it fails the step instead of cancelling
+        # the job, and Slack still hears that the review did not finish.
+        timeout-minutes: 80
         if: steps.range.outputs.skip != 'true'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f
         with:
