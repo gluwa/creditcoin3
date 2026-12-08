@@ -450,11 +450,12 @@ impl pallet_sudo::Config for Runtime {
 ///   safe mode can then neither expire nor be exited;
 /// - `ImOnline` heartbeats, else validators look offline and get slashed;
 /// - `Babe` and `Grandpa` equivocation reports, and `Session` keys;
-/// - `System` (authorized upgrades), `Sudo` and the maintenance pallets themselves.
+/// - `System` (authorized upgrades), `Sudo` and the maintenance pallets themselves;
+/// - `Multisig`, which the sudo key signs through.
 ///
 /// Maintenance operators can pause calls, and a pause never expires, so whatever the sudo key
-/// signs through (a multisig or proxy pallet, if it ever moves to one) must be listed here too, or
-/// a rogue operator could lock root out.
+/// signs through must be listed here, or a rogue operator could lock root out. Add `Proxy` if
+/// the sudo key ever moves behind one.
 pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
     [
         <System as PalletInfoAccess>::name(),
@@ -465,6 +466,7 @@ pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
         <ImOnline as PalletInfoAccess>::name(),
         <Session as PalletInfoAccess>::name(),
         <Sudo as PalletInfoAccess>::name(),
+        <Multisig as PalletInfoAccess>::name(),
         <SafeMode as PalletInfoAccess>::name(),
         <TxPause as PalletInfoAccess>::name(),
         <MaintenanceOperators as PalletInfoAccess>::name(),
@@ -3217,6 +3219,56 @@ mod multisig_tests {
         })
     }
 
+    /// Safe mode and `TxPause` must never cut root off: the multisig that holds the sudo key
+    /// stays callable while safe mode is on, and nobody can pause it.
+    #[test]
+    fn sudo_via_multisig_survives_safe_mode_and_tx_pause() {
+        use frame_support::{dispatch::DispatchInfo, traits::Contains};
+        use sp_runtime::traits::DispatchTransaction;
+
+        new_test_ext().execute_with(|| {
+            assert_ok!(super::SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(super::SafeMode::is_entered());
+
+            // The pool accepts the signatories' `as_multi` instead of refusing it as filtered.
+            let code_hash = H256::repeat_byte(0x55);
+            let inner = authorize_upgrade_as_root(code_hash);
+            let open = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+                threshold: THRESHOLD,
+                other_signatories: others(&alice()),
+                maybe_timepoint: None,
+                call: Box::new(inner.clone()),
+                max_weight: inner.get_dispatch_info().call_weight,
+            });
+            assert!(<Runtime as frame_system::Config>::BaseCallFilter::contains(
+                &open
+            ));
+            assert_ok!(super::CheckSender::<Runtime>::new().validate_only(
+                RuntimeOrigin::signed(alice()),
+                &open,
+                &DispatchInfo::default(),
+                0,
+                TransactionSource::External,
+                0,
+            ));
+
+            // And the operation goes all the way through to root.
+            execute_as_multisig(inner);
+            assert!(upgrade_authorized(code_hash));
+
+            for call in ["as_multi", "approve_as_multi", "cancel_as_multi"] {
+                let name = (
+                    b"Multisig".to_vec().try_into().unwrap(),
+                    call.as_bytes().to_vec().try_into().unwrap(),
+                );
+                assert_noop!(
+                    super::TxPause::pause(RuntimeOrigin::root(), name),
+                    pallet_tx_pause::Error::<Runtime>::Unpausable
+                );
+            }
+        });
+    }
+
     /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
     /// shift every later pallet and break the encoded calls and events clients rely on.
     /// `MultiBlockMigrations` is the last pallet live chains already have: pinning it catches an
@@ -3371,7 +3423,7 @@ mod multisig_tests {
 #[cfg(test)]
 mod maintenance_tests {
     use super::{
-        Attestation, CheckSender, MaintenanceOperators, MultiBlockMigrations, Runtime, RuntimeCall,
+        Attestation, CheckSender, MaintenanceOperators, Multisig, Runtime, RuntimeCall,
         RuntimeOrigin, SafeMode, SafeModeDuration, System, TxPause, CTC,
     };
     use fp_self_contained::SelfContainedCall;
@@ -3459,9 +3511,10 @@ mod maintenance_tests {
 
     /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
     /// shift every later pallet and break the encoded calls and events clients rely on.
+    /// `multisig_is_appended_after_existing_pallets` pins `Multisig`; these follow it.
     #[test]
     fn maintenance_pallets_are_appended_after_existing_pallets() {
-        let last = <MultiBlockMigrations as PalletInfoAccess>::index();
+        let last = <Multisig as PalletInfoAccess>::index();
         assert_eq!(<SafeMode as PalletInfoAccess>::index(), last + 1);
         assert_eq!(<TxPause as PalletInfoAccess>::index(), last + 2);
         assert_eq!(
@@ -3554,7 +3607,14 @@ mod maintenance_tests {
                 }
             )));
 
-            for pallet in ["Sudo", "Timestamp", "DynamicFee", "ImOnline", "SafeMode"] {
+            for pallet in [
+                "Sudo",
+                "Multisig",
+                "Timestamp",
+                "DynamicFee",
+                "ImOnline",
+                "SafeMode",
+            ] {
                 assert_noop!(
                     TxPause::pause(RuntimeOrigin::root(), name(pallet, "any")),
                     pallet_tx_pause::Error::<Runtime>::Unpausable

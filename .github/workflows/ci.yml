@@ -1398,8 +1398,8 @@ jobs:
             2:gas-estimation
             2:grandpa-key-ownership-proof
             2:pallets/identity/identityOf
-            2:pallets/multisig/multisig
             2:pallets/maintenance/maintenance-mode
+            2:pallets/multisig/multisig
             2:pallets/operators/add-member
             2:pallets/operators/change-key
             2:pallets/operators/remove-member
