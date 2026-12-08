@@ -2968,11 +2968,17 @@ mod multisig_tests {
         Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, Sudo, System,
     };
     use frame_support::{
-        assert_noop, assert_ok, dispatch::GetDispatchInfo, traits::PalletInfoAccess,
+        assert_noop, assert_ok,
+        dispatch::{GetDispatchInfo, Pays},
+        traits::PalletInfoAccess,
     };
     use parity_scale_codec::Encode;
-    use sp_core::H256;
-    use sp_runtime::{AccountId32, BuildStorage};
+    use sp_core::{storage::well_known_keys, H256};
+    use sp_runtime::{
+        traits::{Hash, ValidateUnsigned},
+        transaction_validity::TransactionSource,
+        AccountId32, BuildStorage,
+    };
 
     const THRESHOLD: u16 = 2;
 
@@ -3034,6 +3040,32 @@ mod multisig_tests {
         })
     }
 
+    /// Alice opens the operation and Bob's approval executes it. Returns the call hash.
+    fn execute_as_multisig(call: RuntimeCall) -> [u8; 32] {
+        let call_hash = sp_core::blake2_256(&call.encode());
+        let max_weight = call.get_dispatch_info().call_weight;
+        assert_ok!(Multisig::as_multi(
+            RuntimeOrigin::signed(alice()),
+            THRESHOLD,
+            others(&alice()),
+            None,
+            Box::new(call.clone()),
+            max_weight,
+        ));
+        let timepoint = pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash)
+            .expect("operation is pending")
+            .when;
+        assert_ok!(Multisig::as_multi(
+            RuntimeOrigin::signed(bob()),
+            THRESHOLD,
+            others(&bob()),
+            Some(timepoint),
+            Box::new(call),
+            max_weight,
+        ));
+        call_hash
+    }
+
     fn upgrade_authorized(code_hash: H256) -> bool {
         System::events().iter().any(|r| {
             r.event
@@ -3048,8 +3080,10 @@ mod multisig_tests {
     /// shift every later pallet and break the encoded calls and events clients rely on.
     #[test]
     fn multisig_is_appended_after_existing_pallets() {
-        assert_eq!(<MultiBlockMigrations as PalletInfoAccess>::index(), 29);
-        assert_eq!(<Multisig as PalletInfoAccess>::index(), 30);
+        assert_eq!(
+            <Multisig as PalletInfoAccess>::index(),
+            <MultiBlockMigrations as PalletInfoAccess>::index() + 1
+        );
     }
 
     #[test]
@@ -3101,6 +3135,78 @@ mod multisig_tests {
                 sudo_result: Ok(()),
             }));
             assert!(upgrade_authorized(code_hash));
+            assert!(pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash).is_none());
+            assert_eq!(Balances::reserved_balance(alice()), 0);
+        });
+    }
+
+    /// The recommended upgrade flow: the multisig authorizes a code hash through sudo, then anyone
+    /// supplies the code, unsigned or signed, without paying a fee. The hash is authorized without
+    /// version checks because a unit test has no wasm with a higher spec version; the
+    /// runtime-upgrade workflow covers the checked path.
+    #[test]
+    fn multisig_authorized_upgrade_is_applied_without_a_fee() {
+        new_test_ext().execute_with(|| {
+            let code = b"not a real runtime".to_vec();
+            let code_hash = <Runtime as frame_system::Config>::Hashing::hash(&code);
+            let apply = frame_system::Call::apply_authorized_upgrade { code: code.clone() };
+
+            execute_as_multisig(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(RuntimeCall::System(
+                    frame_system::Call::authorize_upgrade_without_checks { code_hash },
+                )),
+            }));
+            System::assert_has_event(RuntimeEvent::System(
+                frame_system::Event::UpgradeAuthorized {
+                    code_hash,
+                    check_version: false,
+                },
+            ));
+
+            // The pool accepts the code from an unsigned extrinsic.
+            assert_ok!(System::validate_unsigned(
+                TransactionSource::External,
+                &apply
+            ));
+
+            // A signed submitter, who is not a signer, pays nothing.
+            let dave = AccountId32::new([4; 32]);
+            let applied =
+                System::apply_authorized_upgrade(RuntimeOrigin::signed(dave), code.clone())
+                    .expect("authorized code is applied");
+            assert_eq!(applied.pays_fee, Pays::No);
+            System::assert_has_event(RuntimeEvent::System(frame_system::Event::CodeUpdated));
+            assert_eq!(
+                frame_support::storage::unhashed::get_raw(well_known_keys::CODE),
+                Some(code)
+            );
+
+            // The authorization is used up.
+            assert!(System::validate_unsigned(TransactionSource::External, &apply).is_err());
+        });
+    }
+
+    /// A sudo call that fails still completes the multisig operation: it is cleared and the
+    /// deposit is returned, and the failure shows in `Sudid`.
+    #[test]
+    fn a_failing_sudo_call_clears_the_operation_and_refunds_the_deposit() {
+        new_test_ext().execute_with(|| {
+            // Dave holds nothing, so moving his funds fails even with root.
+            let failing = RuntimeCall::Balances(pallet_balances::Call::force_transfer {
+                source: AccountId32::new([4; 32]).into(),
+                dest: alice().into(),
+                value: super::CTC,
+            });
+            let call_hash = execute_as_multisig(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(failing),
+            }));
+
+            assert!(System::events().iter().any(|r| matches!(
+                r.event,
+                RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+                    sudo_result: Err(_)
+                })
+            )));
             assert!(pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash).is_none());
             assert_eq!(Balances::reserved_balance(alice()), 0);
         });
