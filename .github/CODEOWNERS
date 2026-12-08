@@ -5,8 +5,11 @@
 # routes review requests. Keep the two in sync when either changes.
 #
 # Note: CODEOWNERS is last-match-wins, so order matters below.
+#
+# Owners are named people rather than @gluwa/protocol so that review
+# requests go only to the human reviewers, not to every team member.
 
-* @gluwa/protocol
+* @DylanVerstraete @beqaabu
 
 # Paths that merge without review. Listed with no owner so that no
 # review is requested, matching the ruleset's exempt patterns.
@@ -18,12 +21,12 @@
 
 # Release and promotion machinery, re-owned to match the ruleset's
 # .github/**/*release*, *promot*, *propose* and *runtime-upgrade* globs.
-/.github/check-promotion-is-safe.sh                  @gluwa/protocol
-/.github/extract-release-tag.sh                      @gluwa/protocol
-/.github/workflows/create-devnet-release.yml         @gluwa/protocol
-/.github/workflows/promote-branch.yml                @gluwa/protocol
-/.github/workflows/propose-mainnet-pr.yml            @gluwa/protocol
-/.github/workflows/propose-testnet-pr.yml            @gluwa/protocol
-/.github/workflows/rebase-branch-and-propose-pr.yml  @gluwa/protocol
-/.github/workflows/release.yml                       @gluwa/protocol
-/.github/workflows/runtime-upgrade.yml               @gluwa/protocol
+/.github/check-promotion-is-safe.sh                  @DylanVerstraete @beqaabu
+/.github/extract-release-tag.sh                      @DylanVerstraete @beqaabu
+/.github/workflows/create-devnet-release.yml         @DylanVerstraete @beqaabu
+/.github/workflows/promote-branch.yml                @DylanVerstraete @beqaabu
+/.github/workflows/propose-mainnet-pr.yml            @DylanVerstraete @beqaabu
+/.github/workflows/propose-testnet-pr.yml            @DylanVerstraete @beqaabu
+/.github/workflows/rebase-branch-and-propose-pr.yml  @DylanVerstraete @beqaabu
+/.github/workflows/release.yml                       @DylanVerstraete @beqaabu
+/.github/workflows/runtime-upgrade.yml               @DylanVerstraete @beqaabu
