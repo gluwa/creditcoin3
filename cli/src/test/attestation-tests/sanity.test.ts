@@ -73,6 +73,10 @@ describe('BlockAttested events', (): void => {
         // subscription resolves, so a suspending callback can't turn expect() failures
         // into unhandled rejections and flake the run.
         const attestedByChain: { chain: string; height: number }[] = [];
+        // Catch-up replay over the preloaded chain can satisfy the event counts below
+        // without the attestors ever reaching the tip observed at subscription time, so
+        // require at least one Anvil-1 attestation past `startBlock_Anvil1`.
+        const maxAttestedHeight: { [key: string]: number } = { '2': 0, '4': 0 };
         const initialBlock = (await getChainStatus(api)).bestNumber;
 
         const isDone = (): boolean =>
@@ -80,7 +84,8 @@ describe('BlockAttested events', (): void => {
             intervalChangedEvents[chain_Anvil2_Key] >= minIntervalChanges &&
             attestedAfterIntervalChange_Anvil2 >= minAttestedAfterIntervalChange &&
             attestedEvents[chain_Anvil1_Key] >= 15 &&
-            attestedEvents[chain_Anvil2_Key] >= 4;
+            attestedEvents[chain_Anvil2_Key] >= 4 &&
+            maxAttestedHeight[chain_Anvil1_Key] > startBlock_Anvil1;
 
         let done = false;
         let unsubscribe: (() => void) | undefined;
@@ -108,6 +113,10 @@ describe('BlockAttested events', (): void => {
 
                             const height = (headerNumber as U64).toNumber();
                             attestedByChain.push({ chain: supportedChainKeyStr, height });
+                            maxAttestedHeight[supportedChainKeyStr] = Math.max(
+                                maxAttestedHeight[supportedChainKeyStr],
+                                height,
+                            );
                             if (
                                 supportedChainKeyStr === String(chain_Anvil2_Key) &&
                                 intervalChangedEvents[chain_Anvil2_Key] > 0
@@ -215,13 +224,18 @@ describe('BlockAttested events', (): void => {
                     heights.push(height);
                 }
             }
-            for (const [chain, heights] of byChain.entries()) {
+            for (const heights of byChain.values()) {
                 const distinct = new Set(heights);
                 expect(distinct.size).toBe(heights.length);
                 for (let i = 1; i < heights.length; i++) {
                     expect(heights[i]).toBeGreaterThan(heights[i - 1]);
                 }
             }
+
+            // The event counts and the height invariants above are also satisfiable by
+            // catch-up alone, so require that Anvil-1 moved past the head observed when the
+            // subscription started: that is what proves the attestors follow the live chain.
+            expect(maxAttestedHeight[chain_Anvil1_Key]).toBeGreaterThan(startBlock_Anvil1);
 
             const endBlock_Anvil1 = await provider_Anvil1.getBlockNumber();
             // The pallet rejects any commit below LastDigest + interval and each commit emits
