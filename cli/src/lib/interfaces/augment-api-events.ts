@@ -35,6 +35,7 @@ import type {
     PalletAttestationAttestorElectionPolicy,
     PalletBalancesUnexpectedKind,
     PalletImOnlineSr25519AppSr25519Public,
+    PalletMultisigTimepoint,
     PalletNominationPoolsClaimPermission,
     PalletNominationPoolsCommissionChangeRate,
     PalletNominationPoolsCommissionClaimPermission,
@@ -676,6 +677,79 @@ declare module '@polkadot/api-base/types/events' {
              * Its end is indicated by `UpgradeCompleted` or `UpgradeFailed`.
              **/
             UpgradeStarted: AugmentedEvent<ApiType, [migrations: u32], { migrations: u32 }>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
+        multisig: {
+            /**
+             * The deposit for a multisig operation has been updated/poked.
+             **/
+            DepositPoked: AugmentedEvent<
+                ApiType,
+                [who: AccountId32, callHash: U8aFixed, oldDeposit: u128, newDeposit: u128],
+                { who: AccountId32; callHash: U8aFixed; oldDeposit: u128; newDeposit: u128 }
+            >;
+            /**
+             * A multisig operation has been approved by someone.
+             **/
+            MultisigApproval: AugmentedEvent<
+                ApiType,
+                [approving: AccountId32, timepoint: PalletMultisigTimepoint, multisig: AccountId32, callHash: U8aFixed],
+                {
+                    approving: AccountId32;
+                    timepoint: PalletMultisigTimepoint;
+                    multisig: AccountId32;
+                    callHash: U8aFixed;
+                }
+            >;
+            /**
+             * A multisig operation has been cancelled.
+             **/
+            MultisigCancelled: AugmentedEvent<
+                ApiType,
+                [
+                    cancelling: AccountId32,
+                    timepoint: PalletMultisigTimepoint,
+                    multisig: AccountId32,
+                    callHash: U8aFixed,
+                ],
+                {
+                    cancelling: AccountId32;
+                    timepoint: PalletMultisigTimepoint;
+                    multisig: AccountId32;
+                    callHash: U8aFixed;
+                }
+            >;
+            /**
+             * A multisig operation has been executed.
+             **/
+            MultisigExecuted: AugmentedEvent<
+                ApiType,
+                [
+                    approving: AccountId32,
+                    timepoint: PalletMultisigTimepoint,
+                    multisig: AccountId32,
+                    callHash: U8aFixed,
+                    result: Result<Null, SpRuntimeDispatchError>,
+                ],
+                {
+                    approving: AccountId32;
+                    timepoint: PalletMultisigTimepoint;
+                    multisig: AccountId32;
+                    callHash: U8aFixed;
+                    result: Result<Null, SpRuntimeDispatchError>;
+                }
+            >;
+            /**
+             * A new multisig operation has begun.
+             **/
+            NewMultisig: AugmentedEvent<
+                ApiType,
+                [approving: AccountId32, multisig: AccountId32, callHash: U8aFixed],
+                { approving: AccountId32; multisig: AccountId32; callHash: U8aFixed }
+            >;
             /**
              * Generic event
              **/

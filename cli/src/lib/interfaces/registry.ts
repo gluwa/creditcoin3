@@ -154,6 +154,11 @@ import type {
     PalletMigrationsEvent,
     PalletMigrationsHistoricCleanupSelector,
     PalletMigrationsMigrationCursor,
+    PalletMultisigCall,
+    PalletMultisigError,
+    PalletMultisigEvent,
+    PalletMultisigMultisig,
+    PalletMultisigTimepoint,
     PalletNominationPoolsBondExtra,
     PalletNominationPoolsBondedPoolInner,
     PalletNominationPoolsCall,
@@ -409,6 +414,11 @@ declare module '@polkadot/types/types/registry' {
         PalletMigrationsEvent: PalletMigrationsEvent;
         PalletMigrationsHistoricCleanupSelector: PalletMigrationsHistoricCleanupSelector;
         PalletMigrationsMigrationCursor: PalletMigrationsMigrationCursor;
+        PalletMultisigCall: PalletMultisigCall;
+        PalletMultisigError: PalletMultisigError;
+        PalletMultisigEvent: PalletMultisigEvent;
+        PalletMultisigMultisig: PalletMultisigMultisig;
+        PalletMultisigTimepoint: PalletMultisigTimepoint;
         PalletNominationPoolsBondExtra: PalletNominationPoolsBondExtra;
         PalletNominationPoolsBondedPoolInner: PalletNominationPoolsBondedPoolInner;
         PalletNominationPoolsCall: PalletNominationPoolsCall;
