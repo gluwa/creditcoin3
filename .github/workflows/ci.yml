@@ -46,6 +46,7 @@ jobs:
       regenerate_metadata: ${{ steps.mode.outputs.soak != 'true' && steps.filter.outputs.regenerate_metadata || 'false' }}
       extrinsics: ${{ steps.mode.outputs.soak != 'true' && steps.filter.outputs.extrinsics || 'false' }}
       attestor_compatibility: ${{ steps.mode.outputs.soak != 'true' && steps.filter.outputs.attestor_compatibility || 'false' }}
+      attestor_runtime_upgrade: ${{ steps.mode.outputs.soak != 'true' && steps.filter.outputs.attestor_runtime_upgrade || 'false' }}
       validator_compatibility: ${{ steps.mode.outputs.soak != 'true' && steps.filter.outputs.validator_compatibility || 'false' }}
       proof_gen: ${{ steps.mode.outputs.soak != 'true' && steps.filter.outputs.proof_gen || 'false' }}
       devnet_release_tag: ${{ steps.devnet-env.outputs.release_tag }}
@@ -252,6 +253,19 @@ jobs:
               - "node/**"
               - "runtime/**"
               - ".github/workflows/attestor-compatibility.yml"
+            # What decides whether attestors survive a runtime upgrade: the attestor and its
+            # cc-client (including subxt through Cargo.lock), and the node and runtime it runs on.
+            attestor_runtime_upgrade:
+              - "attestor/**"
+              - "common/**"
+              - "pallets/attestation/**"
+              - "node/**"
+              - "runtime/**"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+              - ".github/workflows/attestor-runtime-upgrade.yml"
+              - "cli/src/scripts/attestorRuntimeUpgrade.ts"
+              - ".github/wait-for-attestors.sh"
             # Likewise from validator-compatibility.yml.
             validator_compatibility:
               - "node/**"
@@ -2337,6 +2351,73 @@ jobs:
       # Red by construction on dev whenever pallet-attestation's metadata changes; a
       # warning there, blocking on promotion PRs.
       informational: ${{ github.base_ref == 'dev' }}
+    secrets: inherit
+
+  # The wasm attestor-runtime-upgrade upgrades to: this commit's fast-runtime runtime with
+  # spec_version bumped by one (in the CI checkout only). Built alongside the node.
+  build-runtime-upgrade-wasm:
+    needs:
+      - should-run
+    if: ${{ needs.should-run.outputs.attestor_runtime_upgrade == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    outputs:
+      spec-version: ${{ steps.bump.outputs.spec-version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Bump spec_version
+        id: bump
+        run: |
+          set -euo pipefail
+          current=$(grep -oE 'spec_version: [0-9]+' runtime/src/version.rs | grep -oE '[0-9]+')
+          next=$(( current + 1 ))
+          sed -i -E "s/spec_version: ${current},/spec_version: ${next},/" runtime/src/version.rs
+          grep -q "spec_version: ${next}," runtime/src/version.rs
+          echo "INFO: spec_version ${current} -> ${next}"
+          echo "spec-version=${next}" >> "$GITHUB_OUTPUT"
+
+      - name: Install protobuf
+        run: bash .github/install-protoc.sh
+
+      - name: Configure rustc version
+        run: |
+          RUSTC_VERSION=$(grep channel rust-toolchain.toml | tail -n1 | tr -d " " | cut -f2 -d'"')
+          echo "RUSTC_VERSION=$RUSTC_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUSTC_VERSION }}
+          targets: wasm32v1-none
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: runtime-upgrade-wasm
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Build the runtime
+        run: cargo build --release -p creditcoin3-runtime --features fast-runtime
+
+      - name: Upload the upgrade wasm
+        uses: actions/upload-artifact@v7
+        with:
+          name: runtime-upgrade-wasm
+          path: target/release/wbuild/creditcoin3-runtime/creditcoin3_runtime.compact.compressed.wasm
+          if-no-files-found: error
+
+  attestor-runtime-upgrade:
+    needs:
+      - should-run
+      - build-creditcoin-node-for-testing-ci
+      - build-runtime-upgrade-wasm
+    if: ${{ needs.should-run.outputs.attestor_runtime_upgrade == 'true' }}
+    uses: ./.github/workflows/attestor-runtime-upgrade.yml
+    with:
+      sut-artifact: binary-for-testing-ci
+      wasm-artifact: runtime-upgrade-wasm
+      upgrade-spec-version: ${{ needs.build-runtime-upgrade-wasm.outputs.spec-version }}
     secrets: inherit
 
   validator-compatibility:
