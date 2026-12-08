@@ -3078,8 +3078,11 @@ mod multisig_tests {
 
     /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
     /// shift every later pallet and break the encoded calls and events clients rely on.
+    /// `MultiBlockMigrations` is the last pallet live chains already have: pinning it catches an
+    /// insertion anywhere before it, and new pallets are checked relative to it.
     #[test]
     fn multisig_is_appended_after_existing_pallets() {
+        assert_eq!(<MultiBlockMigrations as PalletInfoAccess>::index(), 29);
         assert_eq!(
             <Multisig as PalletInfoAccess>::index(),
             <MultiBlockMigrations as PalletInfoAccess>::index() + 1
