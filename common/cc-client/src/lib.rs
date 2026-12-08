@@ -284,7 +284,14 @@ fn is_transient_call_message(msg: &str) -> bool {
 /// [`ArcSwap`] inside [`Client`] so that a successful [`Client::reconnect`]
 /// atomically replaces the live connection for *every* `Arc<Client>`
 /// holder at once.
+/// Source of [`ClientInner::id`]. A serial rather than the allocation address: a superseded
+/// `ClientInner` is freed once its last holder drops it, and a later connection could then be
+/// allocated at the same address.
+static NEXT_CONNECTION_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 struct ClientInner {
+    /// Process-wide serial number of this connection, see [`Client::connection_id`].
+    id: usize,
     rpc: RpcClient,
     api: OnlineClient<SubstrateConfig>,
     legacy: LegacyRpcMethods<SubstrateConfig>,
@@ -433,7 +440,13 @@ impl Client {
         let rpc = Self::build_rpc_client(url).await?;
         let api = OnlineClient::<SubstrateConfig>::from_rpc_client(rpc.clone()).await?;
         let legacy = LegacyRpcMethods::<SubstrateConfig>::new(rpc.clone());
-        Ok(ClientInner { rpc, api, legacy })
+        let id = NEXT_CONNECTION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(ClientInner {
+            id,
+            rpc,
+            api,
+            legacy,
+        })
     }
 
     /// Open the raw JSON-RPC WebSocket. Mirrors what `RpcClient::from_insecure_url` builds
@@ -607,7 +620,7 @@ impl Client {
     /// otherwise never end on its own.
     #[must_use]
     pub fn connection_id(&self) -> usize {
-        std::sync::Arc::as_ptr(&self.inner.load_full()) as usize
+        self.inner.load().id
     }
 
     /// Snapshot of the live subxt `LegacyRpcMethods`. See [`Client::api`] for
