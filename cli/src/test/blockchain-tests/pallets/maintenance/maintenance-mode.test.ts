@@ -22,6 +22,9 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
     // `TxPause` names a call by its (pallet, call) pair.
     const TRANSFER_KEEP_ALIVE: [string, string] = ['Balances', 'transfer_keep_alive'];
 
+    // The block the last included transaction went into; `untilFinalized` waits for it.
+    let lastIncluded = '';
+
     // Signs and sends `tx`, resolving with its dispatch error (null on success) once it is in a block.
     const inBlock = (tx: SubmittableExtrinsic<'promise'>, signer: KeyringPair): Promise<string | null> =>
         new Promise((resolve, reject) => {
@@ -29,6 +32,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             tx.signAndSend(signer, { nonce: -1 }, ({ dispatchError, status }) => {
                 if (status.isInBlock || status.isFinalized) {
                     unsubscribe?.();
+                    lastIncluded = (status.isInBlock ? status.asInBlock : status.asFinalized).toHex();
                     resolve(dispatchErrorName(api, (dispatchError as SpRuntimeDispatchError | undefined) ?? null));
                 } else if (status.isDropped || status.isInvalid || status.isUsurped) {
                     unsubscribe?.();
@@ -48,7 +52,8 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         expect(inBlock(tx, signer)).rejects.toThrow(/Transaction call is not expected|not included: Invalid/);
 
     const sudo = async (call: SubmittableExtrinsic<'promise'>) => {
-        const { innerError } = await sudoInBlock(api, root, call);
+        const { innerError, blockHash } = await sudoInBlock(api, root, call);
+        lastIncluded = blockHash;
         expect(dispatchErrorName(api, innerError)).toBeNull();
     };
 
@@ -72,11 +77,23 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
 
     // With several validators the block a change went into may sit on a fork, and the pool
     // validates the next transaction against the node's best block, which may not have it yet.
-    // Every best block builds on the finalized one, so wait until the change is finalized.
+    // Every best block builds on the finalized one, so wait until the block holding the last
+    // change is finalized, not merely until the finalized state looks right: a finalized head
+    // that never saw a pause also reads as "not paused".
     const untilFinalized = async (what: string, holds: (at: ApiDecoration<'promise'>) => Promise<boolean>) => {
+        const included = await api.rpc.chain.getHeader(lastIncluded);
         for (let i = 0; i < 120; i++) {
-            if (await holds(await api.at(await api.rpc.chain.getFinalizedHead()))) {
-                return;
+            const finalized = await api.rpc.chain.getFinalizedHead();
+            const finalizedNumber = (await api.rpc.chain.getHeader(finalized)).number.toNumber();
+            if (finalizedNumber >= included.number.toNumber()) {
+                const canonical = (await api.rpc.chain.getBlockHash(included.number.toNumber())).toHex();
+                if (canonical !== lastIncluded) {
+                    throw new Error(`${what}: block ${lastIncluded} was not finalized, ${canonical} was`);
+                }
+                if (await holds(await api.at(finalized))) {
+                    return;
+                }
+                throw new Error(`${what}: finalized, but the state does not show it`);
             }
             await new Promise((r) => setTimeout(r, 1_000));
         }
@@ -90,11 +107,11 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
     // Lift whatever a failed test left behind, so it does not fail the tests after it too.
     const liftAll = async () => {
         if (await safeModeEntered()) {
-            await sudoInBlock(api, root, api.tx.safeMode.forceExit());
+            await sudo(api.tx.safeMode.forceExit());
             await safeModeIs(false);
         }
         if (await transferPaused()) {
-            await sudoInBlock(api, root, api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
+            await sudo(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
             await transferPausedIs(false);
         }
     };
@@ -116,17 +133,21 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         );
     }, 120_000);
 
-    beforeEach(liftAll, 300_000);
+    // Each lift can wait up to 120 s for finality.
+    beforeEach(liftAll, 360_000);
 
     afterAll(async () => {
         // If a test failed half way, lift the pause so later suites can still transact.
-        await liftAll();
-        if (await isOperator()) {
-            await sudoInBlock(api, root, api.tx.maintenanceOperators.removeMember(operator.address));
+        try {
+            await liftAll();
+        } finally {
+            if (await isOperator()) {
+                await sudoInBlock(api, root, api.tx.maintenanceOperators.removeMember(operator.address));
+            }
+            await api.disconnect();
+            await provider.destroy();
         }
-        await api.disconnect();
-        await provider.destroy();
-    }, 120_000);
+    }, 420_000);
 
     testIf(
         IS_LOCAL_NODE,
