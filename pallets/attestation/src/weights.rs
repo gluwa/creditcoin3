@@ -52,11 +52,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::PendingAttestationInterval` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_chain_attestation_interval() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `534`
-		//  Estimated: `3999`
-		// Minimum execution time: 61_061_000 picoseconds.
-		Weight::from_parts(80_082_000, 0)
-			.saturating_add(Weight::from_parts(0, 3999))
+		//  Measured:  `567`
+		//  Estimated: `4032`
+		// Minimum execution time: 43_290_000 picoseconds.
+		Weight::from_parts(63_360_000, 0)
+			.saturating_add(Weight::from_parts(0, 4032))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -74,11 +74,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::AttestationCheckpointInterval` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_attestations_per_checkpoint() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `392`
-		//  Estimated: `3857`
-		// Minimum execution time: 36_371_000 picoseconds.
-		Weight::from_parts(63_232_000, 0)
-			.saturating_add(Weight::from_parts(0, 3857))
+		//  Measured:  `425`
+		//  Estimated: `3890`
+		// Minimum execution time: 37_110_000 picoseconds.
+		Weight::from_parts(55_600_000, 0)
+			.saturating_add(Weight::from_parts(0, 3890))
 			.saturating_add(T::DbWeight::get().reads(5))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -100,11 +100,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::PendingMaxCatchup` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_max_catchup() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `728`
-		//  Estimated: `4193`
-		// Minimum execution time: 50_191_000 picoseconds.
-		Weight::from_parts(75_182_000, 0)
-			.saturating_add(Weight::from_parts(0, 4193))
+		//  Measured:  `761`
+		//  Estimated: `4226`
+		// Minimum execution time: 46_571_000 picoseconds.
+		Weight::from_parts(69_551_000, 0)
+			.saturating_add(Weight::from_parts(0, 4226))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -122,11 +122,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::PendingTargetSampleSize` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_target_sample_size() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `392`
-		//  Estimated: `3857`
-		// Minimum execution time: 42_961_000 picoseconds.
-		Weight::from_parts(69_742_000, 0)
-			.saturating_add(Weight::from_parts(0, 3857))
+		//  Measured:  `425`
+		//  Estimated: `3890`
+		// Minimum execution time: 33_410_000 picoseconds.
+		Weight::from_parts(49_091_000, 0)
+			.saturating_add(Weight::from_parts(0, 3890))
 			.saturating_add(T::DbWeight::get().reads(5))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -174,11 +174,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::AttestorCollateral` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn register_attestor() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2752`
-		//  Estimated: `6217`
-		// Minimum execution time: 371_829_000 picoseconds.
-		Weight::from_parts(453_862_000, 0)
-			.saturating_add(Weight::from_parts(0, 6217))
+		//  Measured:  `2818`
+		//  Estimated: `6283`
+		// Minimum execution time: 331_572_000 picoseconds.
+		Weight::from_parts(389_412_000, 0)
+			.saturating_add(Weight::from_parts(0, 6283))
 			.saturating_add(T::DbWeight::get().reads(21))
 			.saturating_add(T::DbWeight::get().writes(13))
 	}
@@ -218,11 +218,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::RetiredAttestorBlsKeys` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn unregister_attestor() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1917`
-		//  Estimated: `5382`
-		// Minimum execution time: 220_996_000 picoseconds.
-		Weight::from_parts(261_997_000, 0)
-			.saturating_add(Weight::from_parts(0, 5382))
+		//  Measured:  `1950`
+		//  Estimated: `5415`
+		// Minimum execution time: 185_891_000 picoseconds.
+		Weight::from_parts(284_771_000, 0)
+			.saturating_add(Weight::from_parts(0, 5415))
 			.saturating_add(T::DbWeight::get().reads(16))
 			.saturating_add(T::DbWeight::get().writes(13))
 	}
@@ -244,11 +244,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::MaxAttestors` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_max_attestors() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1276`
-		//  Estimated: `4741`
-		// Minimum execution time: 46_321_000 picoseconds.
-		Weight::from_parts(60_092_000, 0)
-			.saturating_add(Weight::from_parts(0, 4741))
+		//  Measured:  `1309`
+		//  Estimated: `4774`
+		// Minimum execution time: 69_491_000 picoseconds.
+		Weight::from_parts(83_990_000, 0)
+			.saturating_add(Weight::from_parts(0, 4774))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -268,11 +268,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	fn register_invulnerable() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `680`
-		//  Estimated: `4145`
-		// Minimum execution time: 53_762_000 picoseconds.
-		Weight::from_parts(69_902_000, 0)
-			.saturating_add(Weight::from_parts(0, 4145))
+		//  Measured:  `713`
+		//  Estimated: `4178`
+		// Minimum execution time: 48_860_000 picoseconds.
+		Weight::from_parts(89_351_000, 0)
+			.saturating_add(Weight::from_parts(0, 4178))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -290,8 +290,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `249`
 		//  Estimated: `3714`
-		// Minimum execution time: 31_620_000 picoseconds.
-		Weight::from_parts(49_542_000, 0)
+		// Minimum execution time: 29_160_000 picoseconds.
+		Weight::from_parts(54_200_000, 0)
 			.saturating_add(Weight::from_parts(0, 3714))
 			.saturating_add(T::DbWeight::get().reads(5))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -304,8 +304,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `288`
 		//  Estimated: `3753`
-		// Minimum execution time: 15_410_000 picoseconds.
-		Weight::from_parts(30_900_000, 0)
+		// Minimum execution time: 17_440_000 picoseconds.
+		Weight::from_parts(33_101_000, 0)
 			.saturating_add(Weight::from_parts(0, 3753))
 			.saturating_add(T::DbWeight::get().reads(1))
 			.saturating_add(T::DbWeight::get().writes(1))
@@ -364,15 +364,15 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// The range of component `m` is `[1, 99]`.
 	fn commit_attestation(s: u32, m: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2233 + m * (207 ±0)`
-		//  Estimated: `8174 + m * (2682 ±0)`
-		// Minimum execution time: 51_981_217_000 picoseconds.
-		Weight::from_parts(42_124_656_326, 0)
-			.saturating_add(Weight::from_parts(0, 8174))
-			// Standard Error: 2_059_689
-			.saturating_add(Weight::from_parts(11_279_509, 0).saturating_mul(s.into()))
-			// Standard Error: 78_497_776
-			.saturating_add(Weight::from_parts(2_692_318_131, 0).saturating_mul(m.into()))
+		//  Measured:  `2266 + m * (207 ±0)`
+		//  Estimated: `8207 + m * (2682 ±0)`
+		// Minimum execution time: 46_657_290_000 picoseconds.
+		Weight::from_parts(39_871_135_794, 0)
+			.saturating_add(Weight::from_parts(0, 8207))
+			// Standard Error: 1_280_438
+			.saturating_add(Weight::from_parts(7_588_262, 0).saturating_mul(s.into()))
+			// Standard Error: 29_637_456
+			.saturating_add(Weight::from_parts(2_383_412_622, 0).saturating_mul(m.into()))
 			.saturating_add(T::DbWeight::get().reads(25))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(m.into())))
 			.saturating_add(T::DbWeight::get().writes(11))
@@ -430,13 +430,13 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// The range of component `q` is `[0, 2047]`.
 	fn commit_attestation_queued(q: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2487 + q * (3788 ±0)`
-		//  Estimated: `8427 + q * (6263 ±0)`
-		// Minimum execution time: 50_596_229_000 picoseconds.
-		Weight::from_parts(53_570_189_750, 0)
-			.saturating_add(Weight::from_parts(0, 8427))
-			// Standard Error: 4_540_090
-			.saturating_add(Weight::from_parts(67_344_596, 0).saturating_mul(q.into()))
+		//  Measured:  `2520 + q * (3788 ±0)`
+		//  Estimated: `8460 + q * (6263 ±0)`
+		// Minimum execution time: 47_469_847_000 picoseconds.
+		Weight::from_parts(58_181_180_500, 0)
+			.saturating_add(Weight::from_parts(0, 8460))
+			// Standard Error: 1_512_431
+			.saturating_add(Weight::from_parts(52_237_731, 0).saturating_mul(q.into()))
 			.saturating_add(T::DbWeight::get().reads(27))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(q.into())))
 			.saturating_add(T::DbWeight::get().writes(14))
@@ -449,11 +449,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 420_000 picoseconds.
-		Weight::from_parts(637_499, 0)
+		// Minimum execution time: 410_000 picoseconds.
+		Weight::from_parts(837_499, 0)
 			.saturating_add(Weight::from_parts(0, 0))
-			// Standard Error: 41_954
-			.saturating_add(Weight::from_parts(2_108_084, 0).saturating_mul(r.into()))
+			// Standard Error: 14_737
+			.saturating_add(Weight::from_parts(1_900_565, 0).saturating_mul(r.into()))
 	}
 	/// Storage: `System::Number` (r:1 w:0)
 	/// Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -469,8 +469,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `20`
 		//  Estimated: `1505`
-		// Minimum execution time: 19_510_000 picoseconds.
-		Weight::from_parts(26_451_000, 0)
+		// Minimum execution time: 25_220_000 picoseconds.
+		Weight::from_parts(34_190_000, 0)
 			.saturating_add(Weight::from_parts(0, 1505))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -499,11 +499,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	fn attest() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1541`
-		//  Estimated: `5006`
-		// Minimum execution time: 46_250_969_000 picoseconds.
-		Weight::from_parts(52_973_167_000, 0)
-			.saturating_add(Weight::from_parts(0, 5006))
+		//  Measured:  `1574`
+		//  Estimated: `5039`
+		// Minimum execution time: 44_409_157_000 picoseconds.
+		Weight::from_parts(44_792_913_000, 0)
+			.saturating_add(Weight::from_parts(0, 5039))
 			.saturating_add(T::DbWeight::get().reads(11))
 			.saturating_add(T::DbWeight::get().writes(5))
 	}
@@ -527,11 +527,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	fn set_attestor_peer_key() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1028`
-		//  Estimated: `6968`
-		// Minimum execution time: 374_389_000 picoseconds.
-		Weight::from_parts(443_221_000, 0)
-			.saturating_add(Weight::from_parts(0, 6968))
+		//  Measured:  `1061`
+		//  Estimated: `7001`
+		// Minimum execution time: 371_781_000 picoseconds.
+		Weight::from_parts(524_704_000, 0)
+			.saturating_add(Weight::from_parts(0, 7001))
 			.saturating_add(T::DbWeight::get().reads(10))
 			.saturating_add(T::DbWeight::get().writes(5))
 	}
@@ -557,13 +557,13 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// The range of component `a` is `[1, 100]`.
 	fn set_peer_registration_required(a: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `909 + a * (257 ±0)`
-		//  Estimated: `4374 + a * (2733 ±0)`
-		// Minimum execution time: 128_674_000 picoseconds.
-		Weight::from_parts(109_103_113, 0)
-			.saturating_add(Weight::from_parts(0, 4374))
-			// Standard Error: 658_704
-			.saturating_add(Weight::from_parts(23_440_636, 0).saturating_mul(a.into()))
+		//  Measured:  `942 + a * (257 ±0)`
+		//  Estimated: `4407 + a * (2733 ±0)`
+		// Minimum execution time: 101_871_000 picoseconds.
+		Weight::from_parts(114_543_530, 0)
+			.saturating_add(Weight::from_parts(0, 4407))
+			// Standard Error: 763_727
+			.saturating_add(Weight::from_parts(20_412_219, 0).saturating_mul(a.into()))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(a.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -585,8 +585,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `449`
 		//  Estimated: `3914`
-		// Minimum execution time: 52_631_000 picoseconds.
-		Weight::from_parts(98_593_000, 0)
+		// Minimum execution time: 62_070_000 picoseconds.
+		Weight::from_parts(79_800_000, 0)
 			.saturating_add(Weight::from_parts(0, 3914))
 			.saturating_add(T::DbWeight::get().reads(6))
 			.saturating_add(T::DbWeight::get().writes(4))
@@ -607,11 +607,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
 	fn withdraw_unbonded() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1607`
-		//  Estimated: `5072`
-		// Minimum execution time: 105_163_000 picoseconds.
-		Weight::from_parts(165_544_000, 0)
-			.saturating_add(Weight::from_parts(0, 5072))
+		//  Measured:  `1640`
+		//  Estimated: `5105`
+		// Minimum execution time: 111_700_000 picoseconds.
+		Weight::from_parts(167_681_000, 0)
+			.saturating_add(Weight::from_parts(0, 5105))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(4))
 	}
@@ -635,11 +635,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::CheckpointBuckets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn import_checkpoints() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `680`
-		//  Estimated: `249170`
-		// Minimum execution time: 1_977_889_000 picoseconds.
-		Weight::from_parts(2_923_163_000, 0)
-			.saturating_add(Weight::from_parts(0, 249170))
+		//  Measured:  `713`
+		//  Estimated: `249203`
+		// Minimum execution time: 2_639_106_000 picoseconds.
+		Weight::from_parts(2_924_407_000, 0)
+			.saturating_add(Weight::from_parts(0, 249203))
 			.saturating_add(T::DbWeight::get().reads(107))
 			.saturating_add(T::DbWeight::get().writes(203))
 	}
@@ -677,11 +677,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::CheckpointingQueues` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn forward_patch_checkpoints() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `7191`
-		//  Estimated: `258156`
-		// Minimum execution time: 3_646_590_000 picoseconds.
-		Weight::from_parts(4_628_445_000, 0)
-			.saturating_add(Weight::from_parts(0, 258156))
+		//  Measured:  `7224`
+		//  Estimated: `258189`
+		// Minimum execution time: 3_416_030_000 picoseconds.
+		Weight::from_parts(3_619_782_000, 0)
+			.saturating_add(Weight::from_parts(0, 258189))
 			.saturating_add(T::DbWeight::get().reads(152))
 			.saturating_add(T::DbWeight::get().writes(448))
 	}
@@ -703,11 +703,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::AttestationChainGenesisBlockNumber` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_attestation_chain_genesis_block_number() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `797`
-		//  Estimated: `4262`
-		// Minimum execution time: 78_822_000 picoseconds.
-		Weight::from_parts(118_643_000, 0)
-			.saturating_add(Weight::from_parts(0, 4262))
+		//  Measured:  `830`
+		//  Estimated: `4295`
+		// Minimum execution time: 56_620_000 picoseconds.
+		Weight::from_parts(80_491_000, 0)
+			.saturating_add(Weight::from_parts(0, 4295))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -725,11 +725,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::ChainElectionPolicy` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_election_policy() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `392`
-		//  Estimated: `3857`
-		// Minimum execution time: 35_621_000 picoseconds.
-		Weight::from_parts(62_692_000, 0)
-			.saturating_add(Weight::from_parts(0, 3857))
+		//  Measured:  `425`
+		//  Estimated: `3890`
+		// Minimum execution time: 34_640_000 picoseconds.
+		Weight::from_parts(49_370_000, 0)
+			.saturating_add(Weight::from_parts(0, 3890))
 			.saturating_add(T::DbWeight::get().reads(5))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -747,11 +747,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	fn authorize_attestor() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `680`
-		//  Estimated: `4145`
-		// Minimum execution time: 49_241_000 picoseconds.
-		Weight::from_parts(75_212_000, 0)
-			.saturating_add(Weight::from_parts(0, 4145))
+		//  Measured:  `713`
+		//  Estimated: `4178`
+		// Minimum execution time: 51_141_000 picoseconds.
+		Weight::from_parts(67_651_000, 0)
+			.saturating_add(Weight::from_parts(0, 4178))
 			.saturating_add(T::DbWeight::get().reads(6))
 			.saturating_add(T::DbWeight::get().writes(3))
 	}
@@ -775,8 +775,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `592`
 		//  Estimated: `4057`
-		// Minimum execution time: 84_052_000 picoseconds.
-		Weight::from_parts(134_463_000, 0)
+		// Minimum execution time: 83_430_000 picoseconds.
+		Weight::from_parts(105_900_000, 0)
 			.saturating_add(Weight::from_parts(0, 4057))
 			.saturating_add(T::DbWeight::get().reads(8))
 			.saturating_add(T::DbWeight::get().writes(5))
@@ -815,11 +815,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::KickedAttestors` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn kick_active_attestor() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1919`
-		//  Estimated: `5384`
-		// Minimum execution time: 223_076_000 picoseconds.
-		Weight::from_parts(284_127_000, 0)
-			.saturating_add(Weight::from_parts(0, 5384))
+		//  Measured:  `1985`
+		//  Estimated: `5450`
+		// Minimum execution time: 190_601_000 picoseconds.
+		Weight::from_parts(259_711_000, 0)
+			.saturating_add(Weight::from_parts(0, 5450))
 			.saturating_add(T::DbWeight::get().reads(15))
 			.saturating_add(T::DbWeight::get().writes(10))
 	}
@@ -845,13 +845,13 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// The range of component `a` is `[1, 99]`.
 	fn force_election(a: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `907 + a * (138 ±0)`
-		//  Estimated: `4372 + a * (2614 ±0)`
-		// Minimum execution time: 126_113_000 picoseconds.
-		Weight::from_parts(151_601_221, 0)
-			.saturating_add(Weight::from_parts(0, 4372))
-			// Standard Error: 481_241
-			.saturating_add(Weight::from_parts(16_480_028, 0).saturating_mul(a.into()))
+		//  Measured:  `940 + a * (138 ±0)`
+		//  Estimated: `4405 + a * (2614 ±0)`
+		// Minimum execution time: 104_941_000 picoseconds.
+		Weight::from_parts(129_561_780, 0)
+			.saturating_add(Weight::from_parts(0, 4405))
+			// Standard Error: 832_086
+			.saturating_add(Weight::from_parts(14_673_969, 0).saturating_mul(a.into()))
 			.saturating_add(T::DbWeight::get().reads(9))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(a.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -884,11 +884,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `292 + c * (100 ±0)`
 		//  Estimated: `3758 + c * (2575 ±0)`
-		// Minimum execution time: 83_462_000 picoseconds.
-		Weight::from_parts(48_602_903, 0)
+		// Minimum execution time: 74_541_000 picoseconds.
+		Weight::from_parts(45_921_669, 0)
 			.saturating_add(Weight::from_parts(0, 3758))
-			// Standard Error: 4_500_565
-			.saturating_add(Weight::from_parts(58_952_346, 0).saturating_mul(c.into()))
+			// Standard Error: 2_444_357
+			.saturating_add(Weight::from_parts(44_913_830, 0).saturating_mul(c.into()))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().reads((3_u64).saturating_mul(c.into())))
 			.saturating_add(T::DbWeight::get().writes(2))
@@ -925,11 +925,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::CheckpointingQueues` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn revert_to() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `19277`
-		//  Estimated: `1257767`
-		// Minimum execution time: 8_203_853_000 picoseconds.
-		Weight::from_parts(9_538_926_000, 0)
-			.saturating_add(Weight::from_parts(0, 1257767))
+		//  Measured:  `19310`
+		//  Estimated: `1257800`
+		// Minimum execution time: 6_635_391_000 picoseconds.
+		Weight::from_parts(8_574_523_000, 0)
+			.saturating_add(Weight::from_parts(0, 1257800))
 			.saturating_add(T::DbWeight::get().reads(549))
 			.saturating_add(T::DbWeight::get().writes(1046))
 	}
