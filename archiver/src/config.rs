@@ -72,10 +72,15 @@ pub struct Config {
     /// Seconds without a new root before the stream is declared stalled and rebuilt
     /// (reconnect + anchor check). This is the outer watchdog; it must be longer than the
     /// retry budget for one height inside the stream, or the watchdog tears the stream down
-    /// mid-retry and the stream's own stall limit never takes effect. That budget is up to
-    /// three fetches of the height (one plus the stream's two retries, 2 s and 4 s apart), each
-    /// walking 5 sweeps over `[primary, fallbacks]` with 10/20/40/60 s back-off (130 s of
-    /// waiting): about 400 s, plus the requests themselves.
+    /// mid-retry and a block that only a fallback can serve never gets served. That budget is
+    /// up to three fetches of the height (one plus the stream's two retries, 2 s and 4 s
+    /// apart), each walking 5 sweeps over `[primary, fallbacks]` with 10/20/40/60 s back-off
+    /// (130 s of waiting): about 400 s, plus the requests themselves.
+    ///
+    /// The stream itself gives up on a height only after three such rounds (about 20
+    /// minutes). The default deliberately rebuilds the stream before that, which restarts the
+    /// count, so a height that keeps failing is retried until the endpoints serve it rather
+    /// than stopping the archiver. Set this above that to have the archiver exit instead.
     #[arg(long, env = "STREAM_TIMEOUT_SECS", default_value = "450")]
     pub stream_timeout_secs: NonZeroU64,
 

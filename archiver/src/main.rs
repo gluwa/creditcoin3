@@ -884,9 +884,10 @@ fn unrecoverable_fetch(err: stream_eth::Error) -> anyhow::Error {
          FETCH_MODE, that every RPC endpoint exposes the methods it needs, and for pre-Byzantium \
          Ethereum mainnet blocks that an endpoint reports receipt status (Erigon/Reth-style)"
     } else {
-        // The stream gave up after the same height kept failing; the endpoints may recover.
-        "every source RPC kept returning an unusable block at the same height for about 20 \
-         minutes; check that the endpoints are synced and serve that block, then restart"
+        // The stream gave up after the same height kept failing, which needs a
+        // STREAM_TIMEOUT_SECS above the stream's own stall limit; the endpoints may recover.
+        "every source RPC kept returning an unusable block at the same height; check that the \
+         endpoints are synced and serve that block, then restart"
     };
     anyhow::Error::new(err).context(context)
 }
