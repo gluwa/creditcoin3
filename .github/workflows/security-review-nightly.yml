@@ -114,24 +114,25 @@ jobs:
             --model ${{ vars.SECURITY_NIGHTLY_MODEL || vars.SECURITY_REVIEW_MODEL || 'claude-opus-5-5' }}
             --allowedTools "Read,Grep,Glob,Write"
 
+      # The script comes from the workflow's own revision, not from the
+      # reviewed checkout, which may predate it (an older PR head, or a
+      # branch it has not reached yet). Checked out here, after the review,
+      # because the main checkout cleans the workspace.
+      - name: Get the Slack script
+        if: ${{ !cancelled() && steps.range.outputs.skip != 'true' }}
+        uses: actions/checkout@v4
+        with:
+          path: .workflow-scripts
+          sparse-checkout: .github/security-review-slack.sh
+          sparse-checkout-cone-mode: false
+
       - name: Send findings to Slack
         if: ${{ !cancelled() && steps.range.outputs.skip != 'true' }}
         env:
-          FINDINGS: ${{ runner.temp }}/findings.md
           WEBHOOK: ${{ secrets.SECURITY_REVIEW_SLACK_WEBHOOK }}
           BRANCH: ${{ matrix.branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ ! -s "$FINDINGS" ]; then
-            body="Nightly security review did not finish: $RUN_URL"
-          elif [ "$(tr -d '[:space:]' < "$FINDINGS")" = "NOFINDINGS" ]; then
-            echo "No findings."
-            exit 0
-          else
-            body="$(head -c 35000 "$FINDINGS")"
-          fi
-          jq -n --arg b "$BRANCH" --arg body "$body" \
-            '{text: ("Nightly security review of " + $b + "\n\n" + $body)}' |
-            curl -fsS -X POST -H 'content-type: application/json' \
-              --data @- "$WEBHOOK" > /dev/null
-          echo "Result sent to Slack."
+        run: >-
+          .workflow-scripts/.github/security-review-slack.sh
+          "Nightly security review of $BRANCH"
+          "${{ runner.temp }}/findings.md"
