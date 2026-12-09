@@ -965,26 +965,39 @@ fn note_verified_vote_peer(
 ) -> Option<libp2p::PeerId> {
     if let Some(peer) = registry.peer(&attestor) {
         // A waiting member can be elected before the next registry refresh. A verified vote
-        // then installs its canonical binding, so a later deactivation is still evicted.
-        note_attestor_peer(bindings, attestor, peer);
+        // then installs its canonical binding, so a later deactivation is still evicted. A
+        // learned peer it held before registering is released like a legacy move.
+        let released = note_attestor_peer(bindings, attestor, peer)
+            .and_then(|old| release_learned_peer(admission, bindings, registry, old));
         admission.reserve(peer);
-        return None;
+        return released;
     }
     if !registry.is_legacy_member(&attestor) {
         return None;
     }
-    let mut released = None;
-    if let Some(old) = note_attestor_peer(bindings, attestor, source) {
-        if !bindings
-            .iter()
-            .any(|(id, peer)| *peer == old && registry.is_legacy_member(id))
-        {
-            admission.unreserve(&old);
-            released = Some(old);
-        }
-    }
+    let released = note_attestor_peer(bindings, attestor, source)
+        .and_then(|old| release_learned_peer(admission, bindings, registry, old));
     admission.reserve(source);
     released
+}
+
+/// Drop the learned reservation of `old` once no legacy member still maps to it, returning it
+/// for [`evict_replaced_peer`]. Committee and configured reservations are separate sources that
+/// [`admission::Behaviour::unreserve`] leaves intact.
+fn release_learned_peer(
+    admission: &mut admission::Behaviour,
+    bindings: &[(AttestorId, libp2p::PeerId)],
+    registry: &crate::peer_registry::Registry,
+    old: libp2p::PeerId,
+) -> Option<libp2p::PeerId> {
+    if bindings
+        .iter()
+        .any(|(id, peer)| *peer == old && registry.is_legacy_member(id))
+    {
+        return None;
+    }
+    admission.unreserve(&old);
+    Some(old)
 }
 
 /// After a vote moved an attestor off `old`: drop `old` from the routing table and close its
@@ -2199,6 +2212,68 @@ mod tests {
         assert!(!swarm.behaviour().admission.is_reserved(&old));
         assert!(swarm.behaviour().admission.is_reserved(&new));
         assert!(swarm.behaviour().admission.is_reserved(&boot));
+    }
+
+    /// A member that voted from a learned peer and then registered a different one releases the
+    /// learned reservation as soon as a verified vote installs the registered peer.
+    #[tokio::test]
+    async fn registering_a_new_peer_releases_the_learned_one() {
+        let mut swarm = swarm();
+        let (learned, registered) = (libp2p::PeerId::random(), libp2p::PeerId::random());
+        let mut bindings = Vec::new();
+        note_verified_vote_peer(
+            &mut swarm.behaviour_mut().admission,
+            &mut bindings,
+            &registry(false, vec![(att(1), None)]),
+            att(1),
+            learned,
+        );
+        assert!(swarm.behaviour().admission.is_reserved(&learned));
+
+        let released = note_verified_vote_peer(
+            &mut swarm.behaviour_mut().admission,
+            &mut bindings,
+            &registry(false, vec![(att(1), Some(registered))]),
+            att(1),
+            learned,
+        );
+        assert_eq!(released, Some(learned));
+        assert_eq!(bindings, vec![(att(1), registered)]);
+        assert!(!swarm.behaviour().admission.is_reserved(&learned));
+        assert!(swarm.behaviour().admission.is_reserved(&registered));
+    }
+
+    /// Releasing a learned binding leaves the committee reservation of a registered member that
+    /// uses the same peer.
+    #[tokio::test]
+    async fn releasing_a_learned_peer_keeps_a_registered_members_reservation() {
+        let mut swarm = swarm();
+        let (shared, new) = (libp2p::PeerId::random(), libp2p::PeerId::random());
+        let registry = registry(false, vec![(att(1), None), (att(3), Some(shared))]);
+        swarm
+            .behaviour_mut()
+            .admission
+            .set_committee_peers(registry.registered_peers(), false);
+        let mut bindings = vec![(att(3), shared)];
+        note_verified_vote_peer(
+            &mut swarm.behaviour_mut().admission,
+            &mut bindings,
+            &registry,
+            att(1),
+            shared,
+        );
+
+        let released = note_verified_vote_peer(
+            &mut swarm.behaviour_mut().admission,
+            &mut bindings,
+            &registry,
+            att(1),
+            new,
+        );
+        assert_eq!(released, Some(shared));
+        assert!(swarm.behaviour().admission.is_reserved(&shared));
+        super::evict_replaced_peer(&mut swarm, &bindings, &registry, shared);
+        assert!(swarm.behaviour().admission.is_reserved(&shared));
     }
 
     /// `old` is bound to a legacy member (att 1) and to a former member (att 2) whose binding is
