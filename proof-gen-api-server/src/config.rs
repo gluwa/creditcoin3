@@ -189,6 +189,9 @@ pub struct ChainConfig {
     pub archiver_url: Option<String>,
     /// Per-chain cache sizing. Defaults reproduce the historical behavior.
     pub cache: ChainCacheConfig,
+    /// How large a block of this chain, and an RPC reply carrying one, may be. One process
+    /// applies the largest of its chains' limits; see [`Config::block_limits`].
+    pub block_limits: eth::BlockLimits,
 }
 
 /// Server configuration after CLI / file resolution.
@@ -218,11 +221,27 @@ impl Config {
                 eth_rpc_fallback_urls: Vec::new(),
                 archiver_url: None,
                 cache: ChainCacheConfig::default(),
+                block_limits: eth::BlockLimits::default(),
             }],
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
             max_batch_span: DEFAULT_MAX_BATCH_SPAN,
             admission: AdmissionConfig::default(),
         }
+    }
+
+    /// The source block limits this process applies: per field, the largest of its chains'
+    /// limits. Limits are per process (see [`eth::set_block_limits`]), and a smaller one would
+    /// refuse blocks that chain's attestors accept, so no proof could cover them.
+    pub fn block_limits(&self) -> eth::BlockLimits {
+        self.chains
+            .iter()
+            .map(|chain| chain.block_limits)
+            .reduce(|a, b| eth::BlockLimits {
+                max_transactions: a.max_transactions.max(b.max_transactions),
+                max_logs: a.max_logs.max(b.max_logs),
+                max_response_bytes: a.max_response_bytes.max(b.max_response_bytes),
+            })
+            .unwrap_or_default()
     }
 
     pub fn chain_keys(&self) -> HashSet<u64> {
@@ -295,6 +314,30 @@ pub struct ChainConfigFile {
     /// ```
     #[serde(default)]
     pub cache: ChainCacheConfigFile,
+    /// Optional source block limits. Omit the block for the defaults, which fit Ethereum; raise
+    /// them only for a chain that produces larger blocks, to match its attestors and archiver.
+    ///
+    /// ```yaml
+    /// block_limits:
+    ///   max_transactions: 60000
+    ///   max_logs: 2000000
+    ///   max_response_bytes: "512MiB"
+    /// ```
+    #[serde(default)]
+    pub block_limits: BlockLimitsFile,
+}
+
+/// YAML layout of a chain's `block_limits:` block; see [`eth::BlockLimits`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockLimitsFile {
+    #[serde(default)]
+    pub max_transactions: Option<usize>,
+    #[serde(default)]
+    pub max_logs: Option<usize>,
+    /// Accepts a plain byte count or a human-readable size (`"512MiB"`).
+    #[serde(default, deserialize_with = "deserialize_byte_size")]
+    pub max_response_bytes: Option<u64>,
 }
 
 /// YAML layout of a chain's `cache:` block. Every field is optional; see
@@ -404,6 +447,7 @@ impl ConfigFile {
             let eth_rpc_fallback_urls =
                 validate_fallback_urls(c.chain_key, c.eth_rpc_fallback_urls)?;
             let cache = resolve_cache_config(c.chain_key, c.cache)?;
+            let block_limits = resolve_block_limits(c.chain_key, c.block_limits)?;
             if let Some(depth) = c.block_confirmation_depth {
                 tracing::warn!(
                     chain_key = c.chain_key,
@@ -419,6 +463,7 @@ impl ConfigFile {
                 eth_rpc_fallback_urls,
                 archiver_url: c.archiver_url,
                 cache,
+                block_limits,
             });
         }
         Ok(Config {
@@ -432,6 +477,35 @@ impl ConfigFile {
             admission: resolve_admission(self.admission)?,
         })
     }
+}
+
+/// Resolve a chain's `block_limits:` block, filling omitted fields with the defaults. A zero
+/// would refuse every block, so it is rejected.
+fn resolve_block_limits(chain_key: u64, file: BlockLimitsFile) -> Result<eth::BlockLimits> {
+    let defaults = eth::BlockLimits::default();
+    let pick = |field: &str, value: Option<usize>, default: usize| match value {
+        Some(0) => bail!("chain_key {chain_key}: `block_limits.{field}` must be greater than 0"),
+        Some(value) => Ok(value),
+        None => Ok(default),
+    };
+    let max_response_bytes = file
+        .max_response_bytes
+        .map(usize::try_from)
+        .transpose()
+        .with_context(|| format!("chain_key {chain_key}: `block_limits.max_response_bytes`"))?;
+    Ok(eth::BlockLimits {
+        max_transactions: pick(
+            "max_transactions",
+            file.max_transactions,
+            defaults.max_transactions,
+        )?,
+        max_logs: pick("max_logs", file.max_logs, defaults.max_logs)?,
+        max_response_bytes: pick(
+            "max_response_bytes",
+            max_response_bytes,
+            defaults.max_response_bytes,
+        )?,
+    })
 }
 
 /// Resolve a chain's `cache:` block, filling omitted fields with their defaults.
@@ -686,6 +760,84 @@ chains:
             err.contains("`eth_rpc_fallback_urls[0]` is empty"),
             "expected empty-url error, got: {err}"
         );
+    }
+
+    #[test]
+    fn block_limits_default_unless_set() {
+        let yaml = r#"
+bind_host: "0.0.0.0"
+bind_port: 3100
+chains:
+  - chain_key: 2
+    eth_rpc_url: "http://localhost:8545"
+"#;
+        let cfg = parse(yaml).expect("yaml should parse");
+        assert_eq!(cfg.chains[0].block_limits, eth::BlockLimits::default());
+        assert_eq!(cfg.block_limits(), eth::BlockLimits::default());
+    }
+
+    #[test]
+    fn the_process_applies_the_largest_block_limits_of_its_chains() {
+        let yaml = r#"
+bind_host: "0.0.0.0"
+bind_port: 3100
+chains:
+  - chain_key: 2
+    eth_rpc_url: "http://localhost:8545"
+  - chain_key: 9
+    eth_rpc_url: "http://localhost:8546"
+    block_limits:
+      max_logs: 2000000
+      max_response_bytes: "512MiB"
+  - chain_key: 10
+    eth_rpc_url: "http://localhost:8547"
+    block_limits:
+      max_transactions: 60000
+"#;
+        let cfg = parse(yaml).expect("yaml should parse");
+        let defaults = eth::BlockLimits::default();
+        assert_eq!(
+            cfg.chains[1].block_limits,
+            eth::BlockLimits {
+                max_logs: 2_000_000,
+                max_response_bytes: 512 * 1024 * 1024,
+                ..defaults
+            }
+        );
+        assert_eq!(
+            cfg.block_limits(),
+            eth::BlockLimits {
+                max_transactions: 60_000,
+                max_logs: 2_000_000,
+                max_response_bytes: 512 * 1024 * 1024,
+            }
+        );
+    }
+
+    #[test]
+    fn block_limits_reject_zero_and_unknown_fields() {
+        for (block, expected) in [
+            (
+                "max_transactions: 0",
+                "`block_limits.max_transactions` must be greater than 0",
+            ),
+            (
+                "max_logs: 0",
+                "`block_limits.max_logs` must be greater than 0",
+            ),
+            (
+                "max_response_bytes: 0",
+                "`block_limits.max_response_bytes` must be greater than 0",
+            ),
+            ("max_txs: 10", "unknown field"),
+        ] {
+            let yaml = format!(
+                "bind_host: \"0.0.0.0\"\nbind_port: 3100\nchains:\n  - chain_key: 2\n    \
+                 eth_rpc_url: \"http://localhost:8545\"\n    block_limits:\n      {block}\n"
+            );
+            let err = format!("{:#}", parse(&yaml).unwrap_err());
+            assert!(err.contains(expected), "{block}: {err}");
+        }
     }
 
     #[test]

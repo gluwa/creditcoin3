@@ -185,6 +185,24 @@ pub struct Config {
     #[arg(long, env = "FETCH_MODE", default_value = "json")]
     pub fetch_mode: eth::BlockFetchMode,
 
+    /// Most transactions, and so receipts, accepted in one source block. A block over it is
+    /// refused by every endpoint alike, so archiving stops at a real block that large. Also
+    /// bounds the work one reply can cost. Raise it only for a chain that produces such blocks,
+    /// on every service that fetches them (the attestors included).
+    #[arg(long, env = "MAX_BLOCK_TRANSACTIONS", default_value = "50000")]
+    pub max_block_transactions: NonZeroUsize,
+
+    /// Most logs accepted across the receipts of one source block; see
+    /// `--max-block-transactions`. On a high-gas chain cheap logs can fill a block past the
+    /// default.
+    #[arg(long, env = "MAX_BLOCK_LOGS", default_value = "500000")]
+    pub max_block_logs: NonZeroUsize,
+
+    /// Largest source RPC reply accepted, in bytes: an HTTP body or a websocket message. A block
+    /// whose receipts need a larger reply cannot be fetched; see `--max-block-transactions`.
+    #[arg(long, env = "MAX_RESPONSE_BYTES", default_value = "134217728")]
+    pub max_response_bytes: NonZeroUsize,
+
     /// Threads for merkle root computation. Defaults to `available CPUs - (max_fetch_tasks + 1)`,
     /// floored at 1; set explicitly when running several shards on one box or under a cgroup
     /// CPU quota, where that formula starves the compute pool.
@@ -193,6 +211,15 @@ pub struct Config {
 }
 
 impl Config {
+    /// The source block limits this archiver applies; see [`eth::BlockLimits`].
+    pub fn block_limits(&self) -> eth::BlockLimits {
+        eth::BlockLimits {
+            max_transactions: self.max_block_transactions.get(),
+            max_logs: self.max_block_logs.get(),
+            max_response_bytes: self.max_response_bytes.get(),
+        }
+    }
+
     /// The RPC URL the root stream (subscription or poll, plus block fetches) is dialled on:
     /// `--rpc-ws` when given, else `--rpc-http` in head-polling mode.
     pub fn stream_rpc_url(&self) -> &Url {
@@ -218,6 +245,43 @@ mod tests {
     #[test]
     fn eth_rps_parses_from_the_flag() {
         assert_eq!(parse(&["--eth-rps", "2"]).eth_rps, NonZeroU32::new(2));
+    }
+
+    #[test]
+    fn block_limits_default_to_the_eth_defaults() {
+        assert_eq!(parse(&[]).block_limits(), eth::BlockLimits::default());
+    }
+
+    #[test]
+    fn block_limits_parse_from_the_flags() {
+        let cfg = parse(&[
+            "--max-block-transactions",
+            "60000",
+            "--max-block-logs",
+            "2000000",
+            "--max-response-bytes",
+            "536870912",
+        ]);
+        assert_eq!(
+            cfg.block_limits(),
+            eth::BlockLimits {
+                max_transactions: 60_000,
+                max_logs: 2_000_000,
+                max_response_bytes: 536_870_912,
+            }
+        );
+    }
+
+    #[test]
+    fn block_limits_reject_zero() {
+        for flag in [
+            "--max-block-transactions",
+            "--max-block-logs",
+            "--max-response-bytes",
+        ] {
+            let args = ["archiver", "--rpc-http", "http://localhost:8545", flag, "0"];
+            assert!(Config::try_parse_from(args).is_err(), "{flag} 0");
+        }
     }
 
     #[test]
