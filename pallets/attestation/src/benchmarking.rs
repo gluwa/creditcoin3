@@ -471,10 +471,11 @@ mod benchmarks {
             attestation,
         );
 
-        // Catch-up checkpointed straight from the proof.
+        // Catch-up checkpointed straight from the proof, the head included when it is off the
+        // checkpoint grid.
         assert_eq!(
             LastCheckpoint::<T>::get(DEV_CHAIN_KEY).map(|c| c.block_number),
-            Some(att_header / 100 * 100)
+            Some(att_header)
         );
     }
 
