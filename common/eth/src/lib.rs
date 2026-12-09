@@ -963,7 +963,15 @@ pub fn rpc_block_from_raw(
         let contract_address = to.is_none().then(|| from.create(envelope.nonce()));
 
         let cumulative_gas_used = receipt.cumulative_gas_used();
-        let gas_used = cumulative_gas_used.saturating_sub(previous_cumulative_gas);
+        // Same rule as `canonicalize_gas_used`, so both fetch modes accept the same blocks.
+        let gas_used = cumulative_gas_used
+            .checked_sub(previous_cumulative_gas)
+            .ok_or(Error::DecreasingCumulativeGas {
+                number,
+                index,
+                previous: previous_cumulative_gas,
+                cumulative: cumulative_gas_used,
+            })?;
         previous_cumulative_gas = cumulative_gas_used;
 
         let inner = receipt.map_logs(|log| {
@@ -3736,6 +3744,31 @@ mod raw_rlp_tests {
             rpc_block_from_raw(number, &raw_block, &bad),
             Err(Error::RawReceiptDecode(_, 1, _))
         ));
+    }
+
+    #[test]
+    fn raw_path_rejects_decreasing_cumulative_gas_like_json_mode() {
+        let (_, block, mut receipts) = fixture();
+        let number = block.header.number;
+        let previous = receipts[0].cumulative_gas_used();
+        let (ReceiptEnvelope::Legacy(r)
+        | ReceiptEnvelope::Eip2930(r)
+        | ReceiptEnvelope::Eip1559(r)
+        | ReceiptEnvelope::Eip4844(r)
+        | ReceiptEnvelope::Eip7702(r)) = &mut receipts[1];
+        r.receipt.cumulative_gas_used = previous - 1;
+        let (raw_block, raw_receipts) = raw(&block, &receipts);
+
+        let err = rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::DecreasingCumulativeGas { number: n, index: 1, previous: p, cumulative: c }
+                    if n == number && p == previous && c == previous - 1
+            ),
+            "{err:?}"
+        );
+        assert!(err.inconsistent_block_payload_for_fallback());
     }
 
     #[test]
