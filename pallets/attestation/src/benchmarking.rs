@@ -314,6 +314,8 @@ mod benchmarks {
             attestor_id.clone(),
         )
         .expect("unregister to populate retired-key storage");
+        // An elapsed kick cooldown, which registration reads and then drops.
+        KickedAttestors::<T>::insert(DEV_CHAIN_KEY, &attestor_id, 0);
 
         let signed_origin = att.stash_origin;
 
@@ -321,8 +323,13 @@ mod benchmarks {
         _(
             signed_origin as <T as frame_system::Config>::RuntimeOrigin,
             DEV_CHAIN_KEY,
-            attestor_id,
-        )
+            attestor_id.clone(),
+        );
+
+        assert!(!KickedAttestors::<T>::contains_key(
+            DEV_CHAIN_KEY,
+            &attestor_id
+        ));
     }
 
     #[benchmark]
@@ -571,6 +578,8 @@ mod benchmarks {
         AttestorPeerKeys::<T>::insert(DEV_CHAIN_KEY, &attestor_id, peer_key);
         PeerKeyOwner::<T>::insert(DEV_CHAIN_KEY, peer_key, &attestor_id);
         PeerRegistrationRequired::<T>::insert(DEV_CHAIN_KEY, true);
+        // An elapsed kick cooldown, which `attest` reads and then drops.
+        KickedAttestors::<T>::insert(DEV_CHAIN_KEY, &attestor_id, 0);
 
         let signed_origin = attestor.attestor_origin;
 
@@ -583,11 +592,15 @@ mod benchmarks {
         );
 
         assert_eq!(
-            Attestors::<T>::get(DEV_CHAIN_KEY, attestor_id)
+            Attestors::<T>::get(DEV_CHAIN_KEY, &attestor_id)
                 .unwrap()
                 .status,
             attestor_primitives::AttestorStatus::Waiting
         );
+        assert!(!KickedAttestors::<T>::contains_key(
+            DEV_CHAIN_KEY,
+            &attestor_id
+        ));
     }
 
     #[benchmark]
@@ -709,6 +722,27 @@ mod benchmarks {
         fn attest_with_peer_registration_required_benchmark_fixture() {
             new_ext().execute_with(|| {
                 Pallet::<Test>::test_bench_by_name(b"attest").unwrap();
+            });
+        }
+
+        #[test]
+        fn register_with_elapsed_kick_cooldown_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"register_attestor").unwrap();
+            });
+        }
+
+        #[test]
+        fn remove_authorized_waiting_attestor_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"remove_authorized_attestor").unwrap();
+            });
+        }
+
+        #[test]
+        fn kick_active_attestor_benchmark_fixture() {
+            new_ext().execute_with(|| {
+                Pallet::<Test>::test_bench_by_name(b"kick_active_attestor").unwrap();
             });
         }
     }
@@ -914,12 +948,29 @@ mod benchmarks {
             attestor_id.clone(),
         ).expect("If authorizing the attestor doesn't work, then we aren't benchmarking the right path anyways.");
 
+        // Worst case: under `AuthorizedOnly` a waiting attestor is chilled at once, which
+        // rewrites its record and the active set.
+        assert_ok!(Attestation::<T>::attest(
+            att.attestor_origin.clone(),
+            DEV_CHAIN_KEY,
+            att.public_key,
+            att.signature,
+        ));
+        ChainElectionPolicy::<T>::insert(DEV_CHAIN_KEY, AttestorElectionPolicy::AuthorizedOnly);
+
         #[extrinsic_call]
         _(
             root_origin as <T as frame_system::Config>::RuntimeOrigin,
             DEV_CHAIN_KEY,
-            attestor_id,
-        )
+            attestor_id.clone(),
+        );
+
+        assert_eq!(
+            Attestors::<T>::get(DEV_CHAIN_KEY, attestor_id)
+                .unwrap()
+                .status,
+            attestor_primitives::AttestorStatus::Idle
+        );
     }
 
     #[benchmark]
