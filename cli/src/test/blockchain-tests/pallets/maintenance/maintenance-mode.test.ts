@@ -104,15 +104,27 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
     const transferPausedIs = (on: boolean) =>
         untilFinalized(`transfer ${on ? 'paused' : 'unpaused'}`, async (at) => (await transferPaused(at)) === on);
 
-    // Lift whatever a failed test left behind, so it does not fail the tests after it too.
+    // Lift whatever a failed test left behind, so it does not fail the tests after it too. A fork
+    // can drop the lift before it is finalized, so check the state again and retry.
+    const LIFT_ATTEMPTS = 3;
     const liftAll = async () => {
-        if (await safeModeEntered()) {
-            await sudo(api.tx.safeMode.forceExit());
-            await safeModeIs(false);
-        }
-        if (await transferPaused()) {
-            await sudo(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
-            await transferPausedIs(false);
+        for (let attempt = 1; ; attempt++) {
+            try {
+                if (await safeModeEntered()) {
+                    await sudo(api.tx.safeMode.forceExit());
+                    await safeModeIs(false);
+                }
+                if (await transferPaused()) {
+                    await sudo(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
+                    await transferPausedIs(false);
+                }
+                return;
+            } catch (error) {
+                if (attempt === LIFT_ATTEMPTS) {
+                    throw error;
+                }
+                console.warn(`lifting maintenance mode failed (attempt ${attempt}), retrying: ${String(error)}`);
+            }
         }
     };
 
@@ -133,8 +145,8 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         );
     }, 120_000);
 
-    // Each lift can wait up to 120 s for finality.
-    beforeEach(liftAll, 360_000);
+    // Each attempt can wait up to 120 s for finality per lift.
+    beforeEach(liftAll, 800_000);
 
     afterAll(async () => {
         // If a test failed half way, lift the pause so later suites can still transact.
@@ -147,7 +159,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             await api.disconnect();
             await provider.destroy();
         }
-    }, 420_000);
+    }, 860_000);
 
     testIf(
         IS_LOCAL_NODE,
