@@ -52,7 +52,9 @@ env:
   ATTESTOR_COUNT: 3
   LOG_DIR: /var/tmp/attestor-runtime-upgrade
   DATA_DIR: /var/tmp/attestor-runtime-upgrade-data
-  ATTESTOR_FATAL_PATTERN: 'not compatible with the node|Metadata error|pallet metadata mismatch|panicked'
+  # `runtime metadata:` / `binary needs rebuild` is the attestor shutting itself down because
+  # the Attestation pallet changed under it (Error::RuntimeMetadata).
+  ATTESTOR_FATAL_PATTERN: 'not compatible with the node|Metadata error|pallet metadata mismatch|panicked|runtime metadata:|binary needs rebuild'
 
 jobs:
   attestor-runtime-upgrade:

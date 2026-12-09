@@ -167,7 +167,6 @@ async function run(opts: {
             throw new Error(`spec_version did not go up: ${specBefore} -> ${specAfter}`);
         }
         console.log(`OK: spec_version ${specBefore} -> ${specAfter} from block ${upgradeBlock + 1}`);
-        fs.writeFileSync('upgrade-block.txt', `${upgradeBlock}\n`);
 
         await waitForAttestations(api, chainKey, upgradeBlock + 1, Number(opts.after), timeoutMin, 'after upgrade');
         console.log(`OK: attestors kept attesting on spec_version ${specAfter}`);
