@@ -1,4 +1,4 @@
-import { SubmittableExtrinsic } from '@polkadot/api/types';
+import type { ApiDecoration, SubmittableExtrinsic } from '@polkadot/api/types';
 import type { SpRuntimeDispatchError } from '@polkadot/types/lookup';
 import { WebSocketProvider, ethers } from 'ethers';
 
@@ -41,9 +41,11 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
                 .catch((error) => reject(new Error(error)));
         });
 
-    // A call the filter refuses is rejected at submission, so it is neither included nor charged.
+    // A call the filter refuses is never included, so it is never charged. The pool refuses it at
+    // submission, or, if the node's best block did not have the pause yet, drops it as invalid on
+    // the next block.
     const expectRefused = (tx: SubmittableExtrinsic<'promise'>, signer: KeyringPair) =>
-        expect(inBlock(tx, signer)).rejects.toThrow(/Transaction call is not expected/);
+        expect(inBlock(tx, signer)).rejects.toThrow(/Transaction call is not expected|not included: Invalid/);
 
     const sudo = async (call: SubmittableExtrinsic<'promise'>) => {
         const { innerError } = await sudoInBlock(api, root, call);
@@ -63,8 +65,39 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         });
     };
 
-    const safeModeEntered = async () => (await api.query.safeMode.enteredUntil()).isSome;
-    const transferPaused = async () => (await api.query.txPause.pausedCalls(TRANSFER_KEEP_ALIVE)).isSome;
+    const safeModeEntered = async (at: ApiDecoration<'promise'> = api) =>
+        (await at.query.safeMode.enteredUntil()).isSome;
+    const transferPaused = async (at: ApiDecoration<'promise'> = api) =>
+        (await at.query.txPause.pausedCalls(TRANSFER_KEEP_ALIVE)).isSome;
+
+    // With several validators the block a change went into may sit on a fork, and the pool
+    // validates the next transaction against the node's best block, which may not have it yet.
+    // Every best block builds on the finalized one, so wait until the change is finalized.
+    const untilFinalized = async (what: string, holds: (at: ApiDecoration<'promise'>) => Promise<boolean>) => {
+        for (let i = 0; i < 120; i++) {
+            if (await holds(await api.at(await api.rpc.chain.getFinalizedHead()))) {
+                return;
+            }
+            await new Promise((r) => setTimeout(r, 1_000));
+        }
+        throw new Error(`not finalized after 120 s: ${what}`);
+    };
+    const safeModeIs = (on: boolean) =>
+        untilFinalized(`safe mode ${on ? 'on' : 'off'}`, async (at) => (await safeModeEntered(at)) === on);
+    const transferPausedIs = (on: boolean) =>
+        untilFinalized(`transfer ${on ? 'paused' : 'unpaused'}`, async (at) => (await transferPaused(at)) === on);
+
+    // Lift whatever a failed test left behind, so it does not fail the tests after it too.
+    const liftAll = async () => {
+        if (await safeModeEntered()) {
+            await sudoInBlock(api, root, api.tx.safeMode.forceExit());
+            await safeModeIs(false);
+        }
+        if (await transferPaused()) {
+            await sudoInBlock(api, root, api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
+            await transferPausedIs(false);
+        }
+    };
 
     const isOperator = async () =>
         (await api.query.maintenanceOperators.members()).some((m) => m.toString() === operator.address);
@@ -83,14 +116,11 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         );
     }, 120_000);
 
+    beforeEach(liftAll, 300_000);
+
     afterAll(async () => {
         // If a test failed half way, lift the pause so later suites can still transact.
-        if (await safeModeEntered()) {
-            await sudoInBlock(api, root, api.tx.safeMode.forceExit());
-        }
-        if (await transferPaused()) {
-            await sudoInBlock(api, root, api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
-        }
+        await liftAll();
         if (await isOperator()) {
             await sudoInBlock(api, root, api.tx.maintenanceOperators.removeMember(operator.address));
         }
@@ -103,6 +133,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         'tx-pause blocks one call until it is unpaused',
         async () => {
             await sudo(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE));
+            await transferPausedIs(true);
 
             await expectRefused(transfer(), user);
             // Other calls in the pallet still go through.
@@ -113,9 +144,10 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             expect(await inBlock(allowDeath, user)).toBeNull();
 
             await sudo(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
+            await transferPausedIs(false);
             expect(await inBlock(transfer(), user)).toBeNull();
         },
-        240_000,
+        480_000,
     );
 
     testIf(
@@ -123,7 +155,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
         'safe mode blocks substrate and EVM transactions until root exits it',
         async () => {
             await sudo(api.tx.safeMode.forceEnter());
-            expect(await safeModeEntered()).toBe(true);
+            await safeModeIs(true);
 
             await expectRefused(transfer(), user);
             // EVM transactions are refused at submission rather than included for free.
@@ -132,12 +164,12 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             await sudo(api.tx.system.remark('maintenance'));
 
             await sudo(api.tx.safeMode.forceExit());
-            expect(await safeModeEntered()).toBe(false);
+            await safeModeIs(false);
 
             expect(await inBlock(transfer(), user)).toBeNull();
             expect((await (await sendEth()).wait())!.status).toBe(1);
         },
-        240_000,
+        480_000,
     );
 
     testIf(
@@ -151,22 +183,25 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             expect(await isOperator()).toBe(true);
 
             expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toBeNull();
+            await safeModeIs(true);
             await expectRefused(transfer(), user);
             // Other accounts still cannot lift it.
             expect(await inBlock(api.tx.safeMode.forceExit(), user)).toEqual('BadOrigin');
             // Only root ends safe mode early, so an operator cannot undo one root entered.
             expect(await inBlock(api.tx.safeMode.forceExit(), operator)).toEqual('BadOrigin');
             await sudo(api.tx.safeMode.forceExit());
-            expect(await safeModeEntered()).toBe(false);
+            await safeModeIs(false);
 
             expect(await inBlock(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
+            await transferPausedIs(true);
             await expectRefused(transfer(), user);
             expect(await inBlock(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
+            await transferPausedIs(false);
             expect(await inBlock(transfer(), user)).toBeNull();
 
             await sudo(api.tx.maintenanceOperators.removeMember(operator.address));
             expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toEqual('BadOrigin');
         },
-        240_000,
+        480_000,
     );
 });
