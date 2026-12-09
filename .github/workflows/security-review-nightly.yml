@@ -114,6 +114,18 @@ jobs:
             --model ${{ vars.SECURITY_NIGHTLY_MODEL || vars.SECURITY_REVIEW_MODEL || 'claude-opus-5-5' }}
             --allowedTools "Read,Grep,Glob,Write"
 
+      # The script comes from the workflow's own revision, not from the
+      # reviewed checkout, which may predate it (an older PR head, or a
+      # branch it has not reached yet). Checked out here, after the review,
+      # because the main checkout cleans the workspace.
+      - name: Get the Slack script
+        if: ${{ !cancelled() && steps.range.outputs.skip != 'true' }}
+        uses: actions/checkout@v4
+        with:
+          path: .workflow-scripts
+          sparse-checkout: .github/security-review-slack.sh
+          sparse-checkout-cone-mode: false
+
       - name: Send findings to Slack
         if: ${{ !cancelled() && steps.range.outputs.skip != 'true' }}
         env:
@@ -121,5 +133,6 @@ jobs:
           BRANCH: ${{ matrix.branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: >-
-          .github/security-review-slack.sh "Nightly security review of $BRANCH"
+          .workflow-scripts/.github/security-review-slack.sh
+          "Nightly security review of $BRANCH"
           "${{ runner.temp }}/findings.md"

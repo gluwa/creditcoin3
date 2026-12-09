@@ -46,7 +46,8 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs.pr || github.run_id }}
+  # A Slack test gets its own group, so it never cancels a running review.
+  group: ${{ github.workflow }}-${{ inputs.slack_test && format('slack-test-{0}', github.run_id) || github.event.pull_request.number || inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -187,6 +188,18 @@ jobs:
             --model ${{ vars.SECURITY_REVIEW_MODEL || 'claude-opus-5-5' }}
             --allowedTools "Read,Grep,Glob,Write"
 
+      # The script comes from the workflow's own revision, not from the
+      # reviewed checkout, which may predate it (an older PR head, or a
+      # branch it has not reached yet). Checked out here, after the review,
+      # because the main checkout cleans the workspace.
+      - name: Get the Slack script
+        if: ${{ !cancelled() && steps.pr.outputs.url != '' }}
+        uses: actions/checkout@v4
+        with:
+          path: .workflow-scripts
+          sparse-checkout: .github/security-review-slack.sh
+          sparse-checkout-cone-mode: false
+
       - name: Send findings to Slack
         # Not on cancellation: a newer push supersedes this run and gets
         # its own review.
@@ -196,5 +209,6 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PR_URL: ${{ steps.pr.outputs.url }}
         run: >-
-          .github/security-review-slack.sh "Security review: $PR_URL"
+          .workflow-scripts/.github/security-review-slack.sh
+          "Security review: $PR_URL"
           "${{ runner.temp }}/findings.md"
