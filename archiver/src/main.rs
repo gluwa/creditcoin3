@@ -879,11 +879,16 @@ async fn main() -> Result<()> {
 /// The error the archiver exits with when the root stream ended on a block that no retry can
 /// fetch ([`eth::Error::is_unrecoverable`]).
 fn unrecoverable_fetch(err: stream_eth::Error) -> anyhow::Error {
-    anyhow::Error::new(err).context(
+    let context = if err.is_unrecoverable() {
         "the source RPC cannot serve the next block and retrying will not change that; check \
          FETCH_MODE, that every RPC endpoint exposes the methods it needs, and for pre-Byzantium \
-         Ethereum mainnet blocks that an endpoint reports receipt status (Erigon/Reth-style)",
-    )
+         Ethereum mainnet blocks that an endpoint reports receipt status (Erigon/Reth-style)"
+    } else {
+        // The stream gave up after the same height kept failing; the endpoints may recover.
+        "every source RPC kept returning an unusable block at the same height for about 20 \
+         minutes; check that the endpoints are synced and serve that block, then restart"
+    };
+    anyhow::Error::new(err).context(context)
 }
 
 /// True when the archiver is close enough to the chain head that batching would delay the
