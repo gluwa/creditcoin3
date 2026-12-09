@@ -1480,6 +1480,136 @@ declare module '@polkadot/api-base/types/submittable' {
              **/
             [key: string]: SubmittableExtrinsicFunction<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * Add a member `who` to the set.
+             *
+             * May only be called from `T::AddOrigin`.
+             **/
+            addMember: AugmentedSubmittable<
+                (
+                    who:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Swap out the sending member for some other key `new`.
+             *
+             * May only be called from `Signed` origin of a current member.
+             *
+             * Prime membership is passed from the origin account to `new`, if extant.
+             **/
+            changeKey: AugmentedSubmittable<
+                (
+                    updated:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Remove the prime member if it exists.
+             *
+             * May only be called from `T::PrimeOrigin`.
+             **/
+            clearPrime: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Remove a member `who` from the set.
+             *
+             * May only be called from `T::RemoveOrigin`.
+             **/
+            removeMember: AugmentedSubmittable<
+                (
+                    who:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Change the membership to a new set, disregarding the existing membership. Be nice and
+             * pass `members` pre-sorted.
+             *
+             * May only be called from `T::ResetOrigin`.
+             **/
+            resetMembers: AugmentedSubmittable<
+                (members: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[]) => SubmittableExtrinsic<ApiType>,
+                [Vec<AccountId32>]
+            >;
+            /**
+             * Set the prime member. Must be a current member.
+             *
+             * May only be called from `T::PrimeOrigin`.
+             **/
+            setPrime: AugmentedSubmittable<
+                (
+                    who:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Swap out one member `remove` for another `add`.
+             *
+             * May only be called from `T::SwapOrigin`.
+             *
+             * Prime membership is *not* passed from `remove` to `add`, if extant.
+             **/
+            swapMember: AugmentedSubmittable<
+                (
+                    remove:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                    add:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress, MultiAddress]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * Clears the `Historic` set.
@@ -2843,6 +2973,124 @@ declare module '@polkadot/api-base/types/submittable' {
              **/
             [key: string]: SubmittableExtrinsicFunction<ApiType>;
         };
+        safeMode: {
+            /**
+             * Enter safe-mode permissionlessly for [`Config::EnterDuration`] blocks.
+             *
+             * Reserves [`Config::EnterDepositAmount`] from the caller's account.
+             * Emits an [`Event::Entered`] event on success.
+             * Errors with [`Error::Entered`] if the safe-mode is already entered.
+             * Errors with [`Error::NotConfigured`] if the deposit amount is `None`.
+             **/
+            enter: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Extend the safe-mode permissionlessly for [`Config::ExtendDuration`] blocks.
+             *
+             * This accumulates on top of the current remaining duration.
+             * Reserves [`Config::ExtendDepositAmount`] from the caller's account.
+             * Emits an [`Event::Extended`] event on success.
+             * Errors with [`Error::Exited`] if the safe-mode is entered.
+             * Errors with [`Error::NotConfigured`] if the deposit amount is `None`.
+             *
+             * This may be called by any signed origin with [`Config::ExtendDepositAmount`] free
+             * currency to reserve. This call can be disabled for all origins by configuring
+             * [`Config::ExtendDepositAmount`] to `None`.
+             **/
+            extend: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Enter safe-mode by force for a per-origin configured number of blocks.
+             *
+             * Emits an [`Event::Entered`] event on success.
+             * Errors with [`Error::Entered`] if the safe-mode is already entered.
+             *
+             * Can only be called by the [`Config::ForceEnterOrigin`] origin.
+             **/
+            forceEnter: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Exit safe-mode by force.
+             *
+             * Emits an [`Event::Exited`] with [`ExitReason::Force`] event on success.
+             * Errors with [`Error::Exited`] if the safe-mode is inactive.
+             *
+             * Note: `safe-mode` will be automatically deactivated by [`Pallet::on_initialize`] hook
+             * after the block height is greater than the [`EnteredUntil`] storage item.
+             * Emits an [`Event::Exited`] with [`ExitReason::Timeout`] event when deactivated in the
+             * hook.
+             **/
+            forceExit: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Extend the safe-mode by force for a per-origin configured number of blocks.
+             *
+             * Emits an [`Event::Extended`] event on success.
+             * Errors with [`Error::Exited`] if the safe-mode is inactive.
+             *
+             * Can only be called by the [`Config::ForceExtendOrigin`] origin.
+             **/
+            forceExtend: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Force to release a deposit for an account that entered safe-mode at a given
+             * historical block.
+             *
+             * This can be called while safe-mode is still entered.
+             *
+             * Emits a [`Event::DepositReleased`] event on success.
+             * Errors with [`Error::Entered`] if safe-mode is entered.
+             * Errors with [`Error::NoDeposit`] if the payee has no reserved currency at the
+             * specified block.
+             *
+             * Can only be called by the [`Config::ForceDepositOrigin`] origin.
+             **/
+            forceReleaseDeposit: AugmentedSubmittable<
+                (
+                    account: AccountId32 | string | Uint8Array,
+                    block: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [AccountId32, u32]
+            >;
+            /**
+             * Slash a deposit for an account that entered or extended safe-mode at a given
+             * historical block.
+             *
+             * This can only be called while safe-mode is entered.
+             *
+             * Emits a [`Event::DepositSlashed`] event on success.
+             * Errors with [`Error::Entered`] if safe-mode is entered.
+             *
+             * Can only be called by the [`Config::ForceDepositOrigin`] origin.
+             **/
+            forceSlashDeposit: AugmentedSubmittable<
+                (
+                    account: AccountId32 | string | Uint8Array,
+                    block: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [AccountId32, u32]
+            >;
+            /**
+             * Permissionlessly release a deposit for an account that entered safe-mode at a
+             * given historical block.
+             *
+             * The call can be completely disabled by setting [`Config::ReleaseDelay`] to `None`.
+             * This cannot be called while safe-mode is entered and not until
+             * [`Config::ReleaseDelay`] blocks have passed since safe-mode was entered.
+             *
+             * Emits a [`Event::DepositReleased`] event on success.
+             * Errors with [`Error::Entered`] if the safe-mode is entered.
+             * Errors with [`Error::CannotReleaseYet`] if [`Config::ReleaseDelay`] block have not
+             * passed since safe-mode was entered. Errors with [`Error::NoDeposit`] if the payee has no
+             * reserved currency at the block specified.
+             **/
+            releaseDeposit: AugmentedSubmittable<
+                (
+                    account: AccountId32 | string | Uint8Array,
+                    block: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [AccountId32, u32]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
         session: {
             /**
              * Removes any session key(s) of the function caller.
@@ -3891,6 +4139,36 @@ declare module '@polkadot/api-base/types/submittable' {
             set: AugmentedSubmittable<
                 (now: Compact<u64> | AnyNumber | Uint8Array) => SubmittableExtrinsic<ApiType>,
                 [Compact<u64>]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
+        txPause: {
+            /**
+             * Pause a call.
+             *
+             * Can only be called by [`Config::PauseOrigin`].
+             * Emits an [`Event::CallPaused`] event on success.
+             **/
+            pause: AugmentedSubmittable<
+                (
+                    fullName: ITuple<[Bytes, Bytes]> | [Bytes | string | Uint8Array, Bytes | string | Uint8Array],
+                ) => SubmittableExtrinsic<ApiType>,
+                [ITuple<[Bytes, Bytes]>]
+            >;
+            /**
+             * Un-pause a call.
+             *
+             * Can only be called by [`Config::UnpauseOrigin`].
+             * Emits an [`Event::CallUnpaused`] event on success.
+             **/
+            unpause: AugmentedSubmittable<
+                (
+                    ident: ITuple<[Bytes, Bytes]> | [Bytes | string | Uint8Array, Bytes | string | Uint8Array],
+                ) => SubmittableExtrinsic<ApiType>,
+                [ITuple<[Bytes, Bytes]>]
             >;
             /**
              * Generic tx

@@ -2,7 +2,11 @@
 
 use crate::evm_origin::is_restricted_account;
 use core::marker::PhantomData;
-use frame_support::{pallet_prelude::TransactionSource, traits::OriginTrait, DefaultNoBound};
+use frame_support::{
+    pallet_prelude::TransactionSource,
+    traits::{Contains, OriginTrait},
+    DefaultNoBound,
+};
 use frame_system::{CheckNonZeroSender, Config};
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode};
 use scale_info::TypeInfo;
@@ -14,8 +18,11 @@ use sp_runtime::{
     Weight,
 };
 
-/// `frame_system::CheckNonZeroSender` plus the runtime's account restrictions. Keeps its
-/// identifier and encoding.
+/// `frame_system::CheckNonZeroSender` plus the runtime's account restrictions and the call filter.
+/// Keeps its identifier and encoding.
+///
+/// A signed call the filter refuses (safe mode, `TxPause`) would otherwise be included and charged
+/// its fee only to fail with `CallFiltered`; it is refused before inclusion instead.
 #[derive(Encode, Decode, DecodeWithMemTracking, DefaultNoBound, Clone, Eq, PartialEq, TypeInfo)]
 #[scale_info(skip_type_params(T))]
 pub struct CheckSender<T>(PhantomData<T>);
@@ -69,8 +76,13 @@ impl<T: Config<AccountId = AccountId32> + Send + Sync> TransactionExtension<T::R
             inherited_implication,
             source,
         )?;
-        if origin.as_signer().is_some_and(is_restricted_account) {
-            return Err(InvalidTransaction::BadSigner.into());
+        if let Some(signer) = origin.as_signer() {
+            if is_restricted_account(signer) {
+                return Err(InvalidTransaction::BadSigner.into());
+            }
+            if !T::BaseCallFilter::contains(call) {
+                return Err(InvalidTransaction::Call.into());
+            }
         }
         Ok((validity, (), origin))
     }

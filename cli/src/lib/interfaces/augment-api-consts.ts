@@ -6,7 +6,7 @@
 import '@polkadot/api-base/types/consts';
 
 import type { ApiTypes, AugmentedConst } from '@polkadot/api-base/types';
-import type { Text, Vec, u128, u16, u32, u64, u8 } from '@polkadot/types-codec';
+import type { Option, Text, Vec, u128, u16, u32, u64, u8 } from '@polkadot/types-codec';
 import type { Codec } from '@polkadot/types-codec/types';
 import type {
     FrameSupportPalletId,
@@ -387,6 +387,45 @@ declare module '@polkadot/api-base/types/consts' {
              **/
             [key: string]: Codec;
         };
+        safeMode: {
+            /**
+             * The amount that will be reserved upon calling [`Pallet::enter`].
+             *
+             * `None` disallows permissionlessly enabling the safe-mode and is a sane default.
+             **/
+            enterDepositAmount: Option<u128> & AugmentedConst<ApiType>;
+            /**
+             * For how many blocks the safe-mode will be entered by [`Pallet::enter`].
+             **/
+            enterDuration: u32 & AugmentedConst<ApiType>;
+            /**
+             * The amount that will be reserved upon calling [`Pallet::extend`].
+             *
+             * `None` disallows permissionlessly extending the safe-mode and is a sane default.
+             **/
+            extendDepositAmount: Option<u128> & AugmentedConst<ApiType>;
+            /**
+             * For how many blocks the safe-mode can be extended by each [`Pallet::extend`] call.
+             *
+             * This does not impose a hard limit as the safe-mode can be extended multiple times.
+             **/
+            extendDuration: u32 & AugmentedConst<ApiType>;
+            /**
+             * The minimal duration a deposit will remain reserved after safe-mode is entered or
+             * extended, unless [`Pallet::force_release_deposit`] is successfully called sooner.
+             *
+             * Every deposit is tied to a specific activation or extension, thus each deposit can be
+             * released independently after the delay for it has passed.
+             *
+             * `None` disallows permissionlessly releasing the safe-mode deposits and is a sane
+             * default.
+             **/
+            releaseDelay: Option<u32> & AugmentedConst<ApiType>;
+            /**
+             * Generic const
+             **/
+            [key: string]: Codec;
+        };
         session: {
             /**
              * The amount to be held when setting keys.
@@ -575,6 +614,18 @@ declare module '@polkadot/api-base/types/consts' {
              * transactions.
              **/
             operationalFeeMultiplier: u8 & AugmentedConst<ApiType>;
+            /**
+             * Generic const
+             **/
+            [key: string]: Codec;
+        };
+        txPause: {
+            /**
+             * Maximum length for pallet name and call name SCALE encoded string names.
+             *
+             * TOO LONG NAMES WILL BE TREATED AS PAUSED.
+             **/
+            maxNameLen: u32 & AugmentedConst<ApiType>;
             /**
              * Generic const
              **/

@@ -60,12 +60,14 @@ pallet-nomination-pools = { workspace = true }
 pallet-nomination-pools-runtime-api = { workspace = true }
 pallet-offences = { workspace = true }
 pallet-proxy = { workspace = true }
+pallet-safe-mode = { workspace = true }
 pallet-session = { workspace = true }
 pallet-staking = { workspace = true }
 pallet-sudo = { workspace = true }
 pallet-timestamp = { workspace = true }
 pallet-transaction-payment = { workspace = true }
 pallet-transaction-payment-rpc-runtime-api = { workspace = true }
+pallet-tx-pause = { workspace = true }
 pallet-utility = { workspace = true }
 
 log = { workspace = true }
@@ -145,7 +147,9 @@ runtime-benchmarks = [
     "pallet-timestamp/runtime-benchmarks",
     "pallet-transaction-payment/runtime-benchmarks",
     "pallet-staking/runtime-benchmarks",
+    "pallet-safe-mode/runtime-benchmarks",
     "pallet-sudo/runtime-benchmarks",
+    "pallet-tx-pause/runtime-benchmarks",
     "pallet-supported-chains/runtime-benchmarks",
     "pallet-utility/runtime-benchmarks",
     "pallet-proxy/runtime-benchmarks",
@@ -202,7 +206,9 @@ std = [
     "pallet-multisig/std",
     "pallet-session/std",
     "pallet-staking/std",
+    "pallet-safe-mode/std",
     "pallet-sudo/std",
+    "pallet-tx-pause/std",
     "pallet-supported-chains/std",
     "pallet-timestamp/std",
     "pallet-transaction-payment/std",
@@ -268,7 +274,9 @@ try-runtime = [
     "pallet-supported-chains/try-runtime",
     "pallet-session/try-runtime",
     "pallet-staking/try-runtime",
+    "pallet-safe-mode/try-runtime",
     "pallet-sudo/try-runtime",
+    "pallet-tx-pause/try-runtime",
     "pallet-timestamp/try-runtime",
     "pallet-transaction-payment/try-runtime",
     "pallet-utility/try-runtime",

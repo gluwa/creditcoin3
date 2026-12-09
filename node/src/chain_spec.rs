@@ -488,6 +488,8 @@ fn devnet_genesis(
         dynamic_fee: Default::default(),
         base_fee: Default::default(),
         nomination_pools: Default::default(),
+        safe_mode: Default::default(),
+        tx_pause: Default::default(),
         attestation: AttestationConfig {
             invulnerables: vec![],
             attestation_chain_configurations,
@@ -543,6 +545,7 @@ fn devnet_genesis(
             _phantom: Default::default(),
         },
         operators: Default::default(),
+        maintenance_operators: Default::default(),
         // prover: Default::default(),
     }
 }
@@ -673,6 +676,8 @@ fn testnet_genesis(
         dynamic_fee: Default::default(),
         base_fee: Default::default(),
         nomination_pools: Default::default(),
+        safe_mode: Default::default(),
+        tx_pause: Default::default(),
         attestation: AttestationConfig {
             invulnerables: vec![],
             attestation_chain_configurations,
@@ -690,6 +695,7 @@ fn testnet_genesis(
             _phantom: Default::default(),
         },
         operators: Default::default(),
+        maintenance_operators: Default::default(),
     }
 }
 

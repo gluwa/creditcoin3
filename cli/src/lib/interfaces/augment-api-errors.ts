@@ -572,6 +572,24 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             [key: string]: AugmentedError<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * Already a member.
+             **/
+            AlreadyMember: AugmentedError<ApiType>;
+            /**
+             * Not a member.
+             **/
+            NotMember: AugmentedError<ApiType>;
+            /**
+             * Too many members.
+             **/
+            TooManyMembers: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * The operation cannot complete since some MBMs are ongoing.
@@ -874,6 +892,40 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             [key: string]: AugmentedError<ApiType>;
         };
+        safeMode: {
+            /**
+             * The account already has a deposit reserved and can therefore not enter or extend again.
+             **/
+            AlreadyDeposited: AugmentedError<ApiType>;
+            /**
+             * This deposit cannot be released yet.
+             **/
+            CannotReleaseYet: AugmentedError<ApiType>;
+            /**
+             * An error from the underlying `Currency`.
+             **/
+            CurrencyError: AugmentedError<ApiType>;
+            /**
+             * The safe-mode is (already or still) entered.
+             **/
+            Entered: AugmentedError<ApiType>;
+            /**
+             * The safe-mode is (already or still) exited.
+             **/
+            Exited: AugmentedError<ApiType>;
+            /**
+             * There is no balance reserved.
+             **/
+            NoDeposit: AugmentedError<ApiType>;
+            /**
+             * This functionality of the pallet is disabled by the configuration.
+             **/
+            NotConfigured: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
         session: {
             /**
              * Registered duplicate key.
@@ -1137,6 +1189,25 @@ declare module '@polkadot/api-base/types/errors' {
              * The submitted code is not authorized.
              **/
             Unauthorized: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
+        txPause: {
+            /**
+             * The call is paused.
+             **/
+            IsPaused: AugmentedError<ApiType>;
+            /**
+             * The call is unpaused.
+             **/
+            IsUnpaused: AugmentedError<ApiType>;
+            NotFound: AugmentedError<ApiType>;
+            /**
+             * The call is whitelisted and cannot be paused.
+             **/
+            Unpausable: AugmentedError<ApiType>;
             /**
              * Generic error
              **/
