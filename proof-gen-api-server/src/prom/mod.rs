@@ -736,6 +736,7 @@ pub mod labels {
         UnknownChain,
         BlockNotReady,
         BlockBeforeOrAtGenesis,
+        PreByzantiumUnsupported,
         BlockNotOnSourceChain,
         RpcUnavailable,
         MerkleError,

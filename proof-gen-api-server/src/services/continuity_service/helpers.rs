@@ -1695,13 +1695,15 @@ mod attested_boundary_tests {
     use anyhow::Result;
     use async_trait::async_trait;
     use attestor_primitives::block::Block;
+    use axum::http::StatusCode;
     use continuity::rpc::EthRpcProvider;
     use continuity::{mocks::make_mock_providers, ContinuityBuilder, ContinuityConfig};
     use std::sync::Arc;
 
     /// An ETH provider whose tip read is a test failure. If validation ever consults the source
     /// chain again, every test in this module fails at the read rather than at an assertion.
-    struct TipMustNotBeRead;
+    /// Carries the source chain id it reports.
+    struct TipMustNotBeRead(u64);
 
     #[async_trait]
     impl EthRpcProvider for TipMustNotBeRead {
@@ -1730,7 +1732,7 @@ mod attested_boundary_tests {
             panic!("validate_blocks must not read the source-chain tip")
         }
         async fn get_chain_id(&self) -> Result<u64> {
-            Ok(31337)
+            Ok(self.0)
         }
         async fn is_healthy(&self) -> Result<bool> {
             Ok(true)
@@ -1738,10 +1740,16 @@ mod attested_boundary_tests {
     }
 
     const CHAIN_KEY: u64 = 2;
+    const DEV_CHAIN_ID: u64 = 31337;
+    const ETHEREUM_MAINNET: u64 = 1;
     /// The mock cc3 provider attests every 10 blocks from 10 to 1000.
     const LATEST_ATTESTED: u64 = 1000;
 
     async fn service() -> ContinuityService {
+        service_for(DEV_CHAIN_ID).await
+    }
+
+    async fn service_for(source_chain_id: u64) -> ContinuityService {
         let (cc_provider, _) = make_mock_providers(CHAIN_KEY);
         let config = ContinuityConfig::builder()
             .cc3_rpc_url("ws://mock")
@@ -1753,7 +1761,7 @@ mod attested_boundary_tests {
         let builder = Arc::new(ContinuityBuilder::new_with_providers(
             config,
             cc_provider,
-            Arc::new(TipMustNotBeRead),
+            Arc::new(TipMustNotBeRead(source_chain_id)),
         ));
         ContinuityService::new(vec![builder], NoopMetrics::new(), 10, 1_000)
             .await
@@ -1844,6 +1852,59 @@ mod attested_boundary_tests {
             matches!(err, ServiceError::BlockBeforeOrAtGenesis { .. }),
             "got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn pre_byzantium_mainnet_blocks_are_refused_before_any_fetch() {
+        let svc = service_for(ETHEREUM_MAINNET).await;
+        let chain = svc.chain_state(CHAIN_KEY).unwrap();
+        assert_eq!(chain.source_chain_id, ETHEREUM_MAINNET);
+        // Attested, so only the fork check can refuse it.
+        let err = svc
+            .validate_blocks(chain, &[LATEST_ATTESTED - 3, 500])
+            .await
+            .expect_err("pre-Byzantium mainnet blocks are not served");
+        match &err {
+            ServiceError::PreByzantiumUnsupported {
+                requested_block,
+                byzantium_block,
+            } => {
+                assert_eq!(*requested_block, LATEST_ATTESTED - 3);
+                assert_eq!(*byzantium_block, super::super::ETHEREUM_BYZANTIUM_BLOCK);
+            }
+            other => panic!("expected PreByzantiumUnsupported, got {other:?}"),
+        }
+        assert!(!err.retriable(), "retrying cannot change the answer");
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(err.code(), "PreByzantiumUnsupported");
+        assert!(err.to_string().contains("Byzantium"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_same_heights_are_served_on_other_chains() {
+        let svc = service_for(DEV_CHAIN_ID).await;
+        let chain = svc.chain_state(CHAIN_KEY).unwrap();
+        svc.validate_blocks(chain, &[LATEST_ATTESTED - 3, 500])
+            .await
+            .expect("the fork only applies to Ethereum mainnet");
+    }
+
+    #[test]
+    fn the_fork_boundary_is_byzantium_on_mainnet_only() {
+        use super::super::{is_pre_byzantium, ETHEREUM_BYZANTIUM_BLOCK};
+        assert!(is_pre_byzantium(ETHEREUM_MAINNET, 0));
+        assert!(is_pre_byzantium(
+            ETHEREUM_MAINNET,
+            ETHEREUM_BYZANTIUM_BLOCK - 1
+        ));
+        assert!(!is_pre_byzantium(
+            ETHEREUM_MAINNET,
+            ETHEREUM_BYZANTIUM_BLOCK
+        ));
+        assert!(!is_pre_byzantium(DEV_CHAIN_ID, 0));
+        // Sepolia and the BSC chains reuse no mainnet id.
+        assert!(!is_pre_byzantium(11_155_111, 0));
+        assert!(!is_pre_byzantium(56, 0));
     }
 
     /// Answers `is_healthy` from a switch, so a test can flip a source chain up and down.

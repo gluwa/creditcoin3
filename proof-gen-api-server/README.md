@@ -153,4 +153,18 @@ is not yet attested):
 }
 ```
 
+**Pre-Byzantium Ethereum mainnet blocks are not supported.** On Ethereum mainnet (chain id 1),
+a request for a block below 4,370,000 (the Byzantium fork) is refused with HTTP status
+`400 Bad Request`. Before Byzantium a receipt held a post-state root instead of a status, and most
+RPC providers cannot report whether such a transaction failed, so the proof could not be built
+reliably. Other chains are unaffected.
+
+```jsonc
+{
+  "code": "PreByzantiumUnsupported",
+  "message": "Block 151000 is before the Byzantium fork (block 4370000). Proofs for Ethereum mainnet transactions before Byzantium are not supported.",
+  "retriable": false
+}
+```
+
 Note: This section is intentionally kept here (not in the repo root) until the API stabilizes.
