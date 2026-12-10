@@ -1340,8 +1340,10 @@ impl Client {
         // the stream resets and health reporting sees it instead of the fetch waiting forever.
         //
         // A sweep in which every provider failed in a way no retry can fix
-        // ([`Error::is_unrecoverable`]: missing RPC method, undecodable payload) fails at once
-        // instead of backing off for the full retry budget.
+        // ([`Error::is_unrecoverable`]: missing RPC method, undecodable payload; or
+        // [`Error::PreByzantiumStatusMissing`]: a node stores those receipts one way, so it
+        // answers the same every time) fails at once instead of backing off for the full retry
+        // budget.
         const MAX_ATTEMPTS: usize = 5;
         const DELAY_BASE: u64 = 10;
         const DELAY_MAX: u64 = 60;
@@ -1406,6 +1408,17 @@ impl Client {
                                     }
                                 }
                                 return Ok(ob);
+                            }
+                            Err(e @ Error::PreByzantiumStatusMissing(_)) => {
+                                // Still a per-peer problem (the next endpoint may report the
+                                // status), but asking this peer again cannot change its answer.
+                                tracing::warn!(
+                                    provider = %label,
+                                    block_number = number,
+                                    error = %e,
+                                    "provider cannot serve this pre-Byzantium block; trying next endpoint"
+                                );
+                                unrecoverable_errs.push((label, e));
                             }
                             Err(e) if e.inconsistent_block_payload_for_fallback() => {
                                 tracing::warn!(
@@ -2490,6 +2503,7 @@ mod error_classifier_tests {
         assert!(Error::BlockHeaderRootsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::TransactionsReceiptsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::NotFullTransactionsFetched(42).inconsistent_block_payload_for_fallback());
+        assert!(Error::PreByzantiumStatusMissing(42).inconsistent_block_payload_for_fallback());
     }
 
     #[test]

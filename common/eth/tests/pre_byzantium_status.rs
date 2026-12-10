@@ -141,51 +141,17 @@ impl Mock {
         let done = stop.clone();
         let thread = thread::spawn(move || {
             while !done.load(Ordering::SeqCst) {
-                let (mut stream, _) = match listener.accept() {
-                    Ok(v) => v,
+                match listener.accept() {
+                    // A connection the client drops early, or a request this mock cannot parse,
+                    // is skipped: never panic here, `Drop` joins this thread.
+                    Ok((stream, _)) => {
+                        let _ = serve(stream, receipt);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
-                        continue;
                     }
-                    Err(e) => panic!("{e}"),
-                };
-                stream.set_nonblocking(false).unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                let mut length = 0;
-                loop {
-                    line.clear();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            length = v.trim().parse::<usize>().unwrap();
-                        }
-                    }
+                    Err(_) => return,
                 }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                let result = match request["method"].as_str().unwrap() {
-                    "eth_chainId" => json!("0x1"),
-                    "eth_blockNumber" => json!("0x1000000"),
-                    "eth_getBlockByNumber" => serde_json::from_str(BLOCK).unwrap(),
-                    "eth_getBlockReceipts" => json!([receipt(NUMBER)]),
-                    _ => Value::Null,
-                };
-                let out = serde_json::to_vec(
-                    &json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
-                )
-                .unwrap();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    out.len()
-                )
-                .unwrap();
-                stream.write_all(&out).unwrap();
             }
         });
         Self {
@@ -194,6 +160,49 @@ impl Mock {
             thread: Some(thread),
         }
     }
+}
+
+/// Answers one HTTP JSON-RPC request on `stream`. `None` when the client hung up or sent
+/// something this mock does not understand.
+fn serve(mut stream: std::net::TcpStream, receipt: fn(u64) -> Value) -> Option<()> {
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    let mut length = 0;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None; // EOF before the end of the headers
+        }
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                length = v.trim().parse::<usize>().ok()?;
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    let request: Value = serde_json::from_slice(&body).ok()?;
+    let result = match request["method"].as_str()? {
+        "eth_chainId" => json!("0x1"),
+        "eth_blockNumber" => json!("0x1000000"),
+        "eth_getBlockByNumber" => serde_json::from_str(BLOCK).ok()?,
+        "eth_getBlockReceipts" => json!([receipt(NUMBER)]),
+        _ => Value::Null,
+    };
+    let out = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+        .ok()?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        out.len()
+    )
+    .ok()?;
+    stream.write_all(&out).ok()
 }
 
 impl Drop for Mock {
@@ -225,4 +234,32 @@ async fn fetch_moves_past_a_root_only_primary_to_a_status_fallback() {
         Err(_) => panic!("the fetch did not move on to the fallback"),
     };
     assert!(!ob.items()[0].rx().inner.status());
+}
+
+#[tokio::test]
+async fn fetch_fails_at_once_when_every_endpoint_is_root_only() {
+    // Every node stores these receipts one way, so another sweep cannot help. The first retry
+    // backs off 10 s, so finishing well inside that proves no retry happened.
+    let primary = Mock::start(receipt_with_root);
+    let fallback = Mock::start(receipt_with_root);
+    let client = Client::new_with_fallbacks(&primary.url, &[fallback.url.clone()], None)
+        .await
+        .unwrap();
+
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get_block(NUMBER, EncodingVersion::V1),
+    )
+    .await
+    {
+        Ok(Err(user::Interrupt::Cont(Error::PreByzantiumStatusMissing(n)))) => {
+            assert_eq!(n, NUMBER)
+        }
+        Ok(Err(user::Interrupt::Cont(e))) => {
+            panic!("expected PreByzantiumStatusMissing, got {e:?}")
+        }
+        Ok(Err(user::Interrupt::Stop)) => panic!("not a shutdown"),
+        Ok(Ok(_)) => panic!("no endpoint reports the status, so the fetch must fail"),
+        Err(_) => panic!("the fetch backed off and retried instead of failing at once"),
+    }
 }
