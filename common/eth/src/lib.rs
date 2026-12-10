@@ -105,8 +105,9 @@ pub enum Error {
     },
     #[error(
         "Pre-Byzantium block {0}: the RPC peer served receipts with a post-state root and no \
-         execution status, so failed transactions cannot be told apart (needs an Erigon/Reth-style \
-         node that reports the real status)"
+         execution status, so failed transactions cannot be told apart. The status has to come \
+         from a node that re-executed history (Erigon/Reth-style); a Geth-style node serves only \
+         the root, in both the JSON and the raw-RLP fetch modes"
     )]
     PreByzantiumStatusMissing(u64),
     #[error("Failed to get chain id, Error: {0}")]
@@ -1400,6 +1401,18 @@ impl Client {
                                         );
                                     }
                                     for (err_label, err) in unrecoverable_errs.drain(..) {
+                                        if matches!(err, Error::PreByzantiumStatusMissing(_)) {
+                                            // Expected on every pre-Byzantium block for a
+                                            // root-only peer: millions of blocks, so not a warn.
+                                            tracing::debug!(
+                                                provider = %err_label,
+                                                served_by = %label,
+                                                block_number = number,
+                                                error = %err,
+                                                "block+receipts fetch: root-only provider skipped for a pre-Byzantium block"
+                                            );
+                                            continue;
+                                        }
                                         log_covered_failure!(
                                             err_label,
                                             label,
@@ -1414,7 +1427,9 @@ impl Client {
                             Err(e @ Error::PreByzantiumStatusMissing(_)) => {
                                 // Still a per-peer problem (the next endpoint may report the
                                 // status), but asking this peer again cannot change its answer.
-                                tracing::warn!(
+                                // Debug, not warn: a root-only peer hits this on every
+                                // pre-Byzantium block; the sweep's outcome is logged anyway.
+                                tracing::debug!(
                                     provider = %label,
                                     block_number = number,
                                     error = %e,
@@ -1515,11 +1530,21 @@ impl Client {
                 .or_else(|| transport_errs.pop().map(|(_, e)| e))
                 .unwrap_or(Error::FailedToGetBlock(number));
 
+            // Endpoints that can never serve this block are not the propagated error (another
+            // endpoint failed only transiently, so a retry may still work), but they are often
+            // the real reason the fetch keeps failing: name them in the final log.
+            let unservable = unrecoverable_errs
+                .iter()
+                .map(|(label, e)| format!("{label}: {e}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+
             if attempt >= MAX_ATTEMPTS {
                 tracing::error!(
                     attempt,
                     MAX_ATTEMPTS,
                     error = %err,
+                    unservable_by = %unservable,
                     "⛔ all RPC endpoints failed to return a consistent block+receipts pair after retries"
                 );
                 return Err(Interrupt::Cont(err));
@@ -1529,6 +1554,7 @@ impl Client {
                 attempt,
                 MAX_ATTEMPTS,
                 error = %err,
+                unservable_by = %unservable,
                 "all RPC endpoints failed to return block+receipts; backing off before retry"
             );
 

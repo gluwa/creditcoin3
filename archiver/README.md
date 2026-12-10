@@ -169,6 +169,8 @@ that range, and takes it as served. For this range:
 - Use only Erigon/Reth-style archive nodes that report the real receipt status, and that you run
   or trust.
 - Don't put RPC aggregators, load-balanced provider pools or caching proxies in front of them.
+  Each endpoint URL must reach one kind of node: one root-only answer is treated as final for
+  that URL, so a URL that mixes Geth-style and Erigon/Reth-style backends can stop the archiver.
 
 Endpoints that serve only the post-state root (Geth-style) are rejected for this range, and the
 archiver stops if none of its endpoints can serve a block.
