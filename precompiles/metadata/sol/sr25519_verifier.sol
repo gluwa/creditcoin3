@@ -13,6 +13,6 @@ interface Sr25519Verifier {
     /// @param message The message that was signed.
     /// @param srSignature The 64-byte sr25519 signature.
     /// @param publicKey The 32-byte sr25519 public key.
-    /// @return bool true if the signature is valid, false otherwise. Always false for an all-zero public key.
+    /// @return bool true if the signature is valid, false otherwise.
     function verify(bytes calldata message, bytes calldata srSignature, bytes32 publicKey) external view returns (bool);
 }
