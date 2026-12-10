@@ -881,7 +881,8 @@ async fn main() -> Result<()> {
 fn unrecoverable_fetch(err: stream_eth::Error) -> anyhow::Error {
     anyhow::Error::new(err).context(
         "the source RPC cannot serve the next block and retrying will not change that; check \
-         FETCH_MODE and that every RPC endpoint exposes the methods it needs",
+         FETCH_MODE, that every RPC endpoint exposes the methods it needs, and for pre-Byzantium \
+         Ethereum mainnet blocks that an endpoint reports receipt status (Erigon/Reth-style)",
     )
 }
 

@@ -2,8 +2,8 @@ use alloy::{
     consensus::{
         proofs::{calculate_receipt_root, calculate_transaction_root},
         transaction::{Recovered, SignerRecoverable},
-        Block as ConsensusBlock, ReceiptEnvelope, Transaction as ConsensusTransaction, TxEnvelope,
-        Typed2718,
+        Block as ConsensusBlock, Eip658Value, ReceiptEnvelope, Transaction as ConsensusTransaction,
+        TxEnvelope, TxReceipt, Typed2718,
     },
     eips::eip2718::Decodable2718,
     hex::ToHexExt,
@@ -103,6 +103,13 @@ pub enum Error {
         block: BlockHash,
         receipts: BlockHash,
     },
+    #[error(
+        "Pre-Byzantium block {0}: the RPC peer served receipts with a post-state root and no \
+         execution status, so failed transactions cannot be told apart. The status has to come \
+         from a node that re-executed history (Erigon/Reth-style); a Geth-style node serves only \
+         the root, in both the JSON and the raw-RLP fetch modes"
+    )]
+    PreByzantiumStatusMissing(u64),
     #[error("Failed to get chain id, Error: {0}")]
     FailedToGetChainId(String),
     #[error("Ethereum RPC error {}", redact_urls_in_text(&.0.to_string()))]
@@ -223,6 +230,7 @@ impl Error {
                 | Error::TransactionsReceiptsMismatch(_)
                 | Error::NotFullTransactionsFetched(_)
                 | Error::ReceiptsBlockMismatch { .. }
+                | Error::PreByzantiumStatusMissing(_)
         )
     }
 
@@ -254,15 +262,17 @@ impl Error {
     /// does not implement the method (JSON-RPC `-32601`, e.g. raw-RLP mode against a node
     /// without the `debug` namespace), or it served bytes this client cannot decode. A node
     /// stores a block's bytes once, so a decode or sender-recovery failure repeats on every
-    /// attempt. A block fetch still tries the other endpoints, but stops once every endpoint
-    /// failed this way, and callers should fail rather than reconnect and fetch it again.
+    /// attempt. The same holds for [`Error::PreByzantiumStatusMissing`]: a node stores those
+    /// receipts one way. A block fetch still tries the other endpoints, but stops once every
+    /// endpoint failed this way, and callers should fail rather than reconnect and fetch it again.
     pub fn is_unrecoverable(&self) -> bool {
         use alloy::transports::RpcError;
         match self {
             Error::RawBlockDecode(..)
             | Error::RawReceiptDecode(..)
             | Error::SenderRecovery(..)
-            | Error::FetchModeUnsupported { .. } => true,
+            | Error::FetchModeUnsupported { .. }
+            | Error::PreByzantiumStatusMissing(_) => true,
             Error::EthError(RpcError::ErrorResp(payload)) => {
                 payload.code == JSON_RPC_METHOD_NOT_FOUND
             }
@@ -276,7 +286,8 @@ impl Error {
             Error::BlockHeaderRootsMismatch(n)
             | Error::TransactionsReceiptsMismatch(n)
             | Error::NotFullTransactionsFetched(n)
-            | Error::ReceiptsBlockMismatch { number: n, .. } => Some(*n),
+            | Error::ReceiptsBlockMismatch { number: n, .. }
+            | Error::PreByzantiumStatusMissing(n) => Some(*n),
             _ => None,
         }
     }
@@ -395,10 +406,12 @@ pub struct OrderedBlock {
 /// Ethereum mainnet chain id.
 const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
 
-/// First block of the Byzantium hard fork on Ethereum mainnet. Before this height receipts carried
-/// a post-state root instead of a status byte; several RPC providers re-serialize these historical
-/// receipts in the modern (status) form, so a recomputed receipt root cannot match the canonical
-/// header root even when the data is otherwise sound.
+/// First block of the Byzantium hard fork on Ethereum mainnet. Before this height the consensus
+/// receipt carried a post-state root instead of a status byte (EIP-658), so whether a transaction
+/// failed is known only by executing it. Erigon/Reth-style nodes re-executed history and serve the
+/// real `status` (a failed transaction is `0x0`) without the root; Geth-style nodes serve only the
+/// root. The V1 leaf encodes the status, and alloy coerces a bare root to success, so a root-only
+/// payload would silently encode every failed transaction as successful.
 const ETHEREUM_BYZANTIUM_BLOCK: u64 = 4_370_000;
 
 impl OrderedBlock {
@@ -483,15 +496,23 @@ impl OrderedBlock {
             return Err(Error::BlockHeaderRootsMismatch(expected_number));
         }
 
-        // Pre-Byzantium Ethereum mainnet receipts encode a post-state root rather than a status byte.
-        // Some RPC providers return these historical receipts re-serialized in the modern status form,
-        // so a recomputed receipt root will not match the canonical header root even though the body
-        // is consistent. Skip only the receipt-root check for that range; the transaction-root check
-        // above still guards against reorg-induced cross-fetch mismatches.
-        let skip_receipt_root =
+        // Pre-Byzantium Ethereum mainnet: the status the V1 leaf needs is not part of the consensus
+        // receipt (see [`ETHEREUM_BYZANTIUM_BLOCK`]). Providers that serve the real status drop the
+        // post-state root, so the recomputed receipt root cannot match the header; skip only that
+        // check for this range, the transaction-root check above still guards against
+        // reorg-induced cross-fetch mismatches. A peer that serves only the post-state root is
+        // rejected instead, so the fetch moves on to an endpoint that reports the real status
+        // rather than encoding every failed transaction as successful.
+        let pre_byzantium =
             chain_id == ETHEREUM_MAINNET_CHAIN_ID && expected_number < ETHEREUM_BYZANTIUM_BLOCK;
 
-        if skip_receipt_root {
+        if pre_byzantium {
+            if receipts
+                .iter()
+                .any(|r| matches!(r.inner.status_or_post_state(), Eip658Value::PostState(_)))
+            {
+                return Err(Error::PreByzantiumStatusMissing(expected_number));
+            }
             trace!(
                 block_number = expected_number,
                 "Skipping receipt root check for pre-Byzantium Ethereum mainnet block"
@@ -1322,8 +1343,10 @@ impl Client {
         // the stream resets and health reporting sees it instead of the fetch waiting forever.
         //
         // A sweep in which every provider failed in a way no retry can fix
-        // ([`Error::is_unrecoverable`]: missing RPC method, undecodable payload) fails at once
-        // instead of backing off for the full retry budget.
+        // ([`Error::is_unrecoverable`]: missing RPC method, undecodable payload; or
+        // [`Error::PreByzantiumStatusMissing`]: a node stores those receipts one way, so it
+        // answers the same every time) fails at once instead of backing off for the full retry
+        // budget.
         const MAX_ATTEMPTS: usize = 5;
         const DELAY_BASE: u64 = 10;
         const DELAY_MAX: u64 = 60;
@@ -1378,6 +1401,18 @@ impl Client {
                                         );
                                     }
                                     for (err_label, err) in unrecoverable_errs.drain(..) {
+                                        if matches!(err, Error::PreByzantiumStatusMissing(_)) {
+                                            // Expected on every pre-Byzantium block for a
+                                            // root-only peer: millions of blocks, so not a warn.
+                                            tracing::debug!(
+                                                provider = %err_label,
+                                                served_by = %label,
+                                                block_number = number,
+                                                error = %err,
+                                                "block+receipts fetch: root-only provider skipped for a pre-Byzantium block"
+                                            );
+                                            continue;
+                                        }
                                         log_covered_failure!(
                                             err_label,
                                             label,
@@ -1388,6 +1423,19 @@ impl Client {
                                     }
                                 }
                                 return Ok(ob);
+                            }
+                            Err(e @ Error::PreByzantiumStatusMissing(_)) => {
+                                // Still a per-peer problem (the next endpoint may report the
+                                // status), but asking this peer again cannot change its answer.
+                                // Debug, not warn: a root-only peer hits this on every
+                                // pre-Byzantium block; the sweep's outcome is logged anyway.
+                                tracing::debug!(
+                                    provider = %label,
+                                    block_number = number,
+                                    error = %e,
+                                    "provider cannot serve this pre-Byzantium block; trying next endpoint"
+                                );
+                                unrecoverable_errs.push((label, e));
                             }
                             Err(e) if e.inconsistent_block_payload_for_fallback() => {
                                 tracing::warn!(
@@ -1482,11 +1530,21 @@ impl Client {
                 .or_else(|| transport_errs.pop().map(|(_, e)| e))
                 .unwrap_or(Error::FailedToGetBlock(number));
 
+            // Endpoints that can never serve this block are not the propagated error (another
+            // endpoint failed only transiently, so a retry may still work), but they are often
+            // the real reason the fetch keeps failing: name them in the final log.
+            let unservable = unrecoverable_errs
+                .iter()
+                .map(|(label, e)| format!("{label}: {e}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+
             if attempt >= MAX_ATTEMPTS {
                 tracing::error!(
                     attempt,
                     MAX_ATTEMPTS,
                     error = %err,
+                    unservable_by = %unservable,
                     "⛔ all RPC endpoints failed to return a consistent block+receipts pair after retries"
                 );
                 return Err(Interrupt::Cont(err));
@@ -1496,6 +1554,7 @@ impl Client {
                 attempt,
                 MAX_ATTEMPTS,
                 error = %err,
+                unservable_by = %unservable,
                 "all RPC endpoints failed to return block+receipts; backing off before retry"
             );
 
@@ -2472,6 +2531,7 @@ mod error_classifier_tests {
         assert!(Error::BlockHeaderRootsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::TransactionsReceiptsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::NotFullTransactionsFetched(42).inconsistent_block_payload_for_fallback());
+        assert!(Error::PreByzantiumStatusMissing(42).inconsistent_block_payload_for_fallback());
     }
 
     #[test]
@@ -2639,6 +2699,7 @@ mod error_classification_tests {
         assert!(Error::RawBlockDecode(7, "unexpected end".into()).is_unrecoverable());
         assert!(Error::RawReceiptDecode(7, 0, "unexpected end".into()).is_unrecoverable());
         assert!(Error::SenderRecovery(7, 0, "bad signature".into()).is_unrecoverable());
+        assert!(Error::PreByzantiumStatusMissing(7).is_unrecoverable());
     }
 
     #[test]
