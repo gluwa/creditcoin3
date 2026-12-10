@@ -41,3 +41,4 @@ https://github\.com/foundry-rs/foundry/releases/download/(.*)
 https://(.*)\.core\.chainstack\.com(.*)
 # QuickNode RPC endpoints carry the API key in the path, which workflows fill in from a secret
 https://(.*)\.quiknode\.pro/(.*)
+https://github.com/gluwa/asc-contracts(.*)
