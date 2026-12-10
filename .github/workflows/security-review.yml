@@ -133,6 +133,11 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          # gluwa-bot's weights and typedefs auto-commits run as
+          # github-actions[bot]. Without this the action refuses them, and
+          # since a new push cancels the running review, the PR would end up
+          # with no review at all. Same-repo branches only (see the job's if).
+          allowed_bots: "github-actions[bot]"
           # Keep Claude output out of the public log, summary and PR.
           show_full_output: false
           display_report: false
