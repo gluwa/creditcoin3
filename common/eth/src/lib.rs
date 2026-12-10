@@ -261,15 +261,17 @@ impl Error {
     /// does not implement the method (JSON-RPC `-32601`, e.g. raw-RLP mode against a node
     /// without the `debug` namespace), or it served bytes this client cannot decode. A node
     /// stores a block's bytes once, so a decode or sender-recovery failure repeats on every
-    /// attempt. A block fetch still tries the other endpoints, but stops once every endpoint
-    /// failed this way, and callers should fail rather than reconnect and fetch it again.
+    /// attempt. The same holds for [`Error::PreByzantiumStatusMissing`]: a node stores those
+    /// receipts one way. A block fetch still tries the other endpoints, but stops once every
+    /// endpoint failed this way, and callers should fail rather than reconnect and fetch it again.
     pub fn is_unrecoverable(&self) -> bool {
         use alloy::transports::RpcError;
         match self {
             Error::RawBlockDecode(..)
             | Error::RawReceiptDecode(..)
             | Error::SenderRecovery(..)
-            | Error::FetchModeUnsupported { .. } => true,
+            | Error::FetchModeUnsupported { .. }
+            | Error::PreByzantiumStatusMissing(_) => true,
             Error::EthError(RpcError::ErrorResp(payload)) => {
                 payload.code == JSON_RPC_METHOD_NOT_FOUND
             }
@@ -2671,6 +2673,7 @@ mod error_classification_tests {
         assert!(Error::RawBlockDecode(7, "unexpected end".into()).is_unrecoverable());
         assert!(Error::RawReceiptDecode(7, 0, "unexpected end".into()).is_unrecoverable());
         assert!(Error::SenderRecovery(7, 0, "bad signature".into()).is_unrecoverable());
+        assert!(Error::PreByzantiumStatusMissing(7).is_unrecoverable());
     }
 
     #[test]
