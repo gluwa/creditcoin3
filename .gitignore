@@ -53,12 +53,6 @@ attestor/scripts/checkpoints.json
 
 **/throwaway
 
-# hardhat
-**/cache/
-**/typechain-types/
-**/ignition/deployments/
-docs/smart-contract-development/with-hardhat/artifacts/*
-
 # Bridge usage example
 bridge-usage-example/out/*
 bridge-usage-example/lib/*
