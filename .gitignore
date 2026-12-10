@@ -53,6 +53,10 @@ attestor/scripts/checkpoints.json
 
 **/throwaway
 
+# Foundry compiler cache when forge runs from the repository root (CI's forge create step).
+# Anchored, so source directories named cache/ elsewhere are still tracked.
+/cache/
+
 # Bridge usage example
 bridge-usage-example/out/*
 bridge-usage-example/lib/*
