@@ -243,6 +243,8 @@ impl Server {
             .attestation_interval(attestation_interval)
             .checkpoint_interval(checkpoint_interval)
             .last_checkpoint_block(last_checkpoint_block)
+            // Verified against the supported chain above; the service gates requests on it.
+            .source_chain_id(chain_id)
             .build();
 
         let reconnecting: continuity::rpc::SharedEthProvider = Arc::new(

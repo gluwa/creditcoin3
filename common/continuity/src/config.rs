@@ -63,6 +63,12 @@ pub struct ContinuityConfig {
     ///
     /// When `None`, checkpoint checks are always performed (slower but always correct).
     pub last_checkpoint_block: Option<u64>,
+
+    /// The source chain's EVM chain id, as verified when the source client connected.
+    ///
+    /// When set, consumers use it instead of asking the RPC again. That later call reaches only
+    /// the primary endpoint and could answer differently from the id checked at connect time.
+    pub source_chain_id: Option<u64>,
 }
 
 impl ContinuityConfig {
@@ -181,9 +187,17 @@ pub struct ConfigBuilder {
     attestation_interval: Option<u64>,
     checkpoint_interval: Option<u64>,
     last_checkpoint_block: Option<u64>,
+    source_chain_id: Option<u64>,
 }
 
 impl ConfigBuilder {
+    /// Set the source chain id verified when the source client connected
+    /// (see [`ContinuityConfig::source_chain_id`]).
+    pub fn source_chain_id(mut self, chain_id: u64) -> Self {
+        self.source_chain_id = Some(chain_id);
+        self
+    }
+
     /// Set the CC3 RPC endpoint.
     ///
     /// # Arguments
@@ -295,6 +309,7 @@ impl ConfigBuilder {
                 .checkpoint_interval
                 .expect("checkpoint_interval is required"),
             last_checkpoint_block: self.last_checkpoint_block,
+            source_chain_id: self.source_chain_id,
         }
     }
 

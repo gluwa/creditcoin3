@@ -123,6 +123,14 @@ pub enum ServiceError {
         requested_block: u64,
         genesis_block: u64,
     },
+    /// Ethereum mainnet blocks before the Byzantium fork are not served. Their receipts carry a
+    /// post-state root instead of a status, and most RPC providers cannot report whether such a
+    /// transaction failed, so a proof could not be built reliably.
+    #[error("Block {requested_block} is before the Byzantium fork (block {byzantium_block}). Proofs for Ethereum mainnet transactions before Byzantium are not supported.")]
+    PreByzantiumUnsupported {
+        requested_block: u64,
+        byzantium_block: u64,
+    },
     /// Returned when the continuity builder's predicted upper attestation bound lies past the
     /// source chain tip. Only the builder produces this; the service itself gates requests on
     /// the attested set and answers [`Self::BlockNotReady`] for anything above it.
@@ -219,6 +227,7 @@ impl ServiceError {
             ServiceError::TxHashNotFound { .. } => "TxHashNotFound",
             ServiceError::BlockNotReady { .. } => "BlockNotReady",
             ServiceError::BlockBeforeOrAtGenesis { .. } => "BlockBeforeOrAtGenesis",
+            ServiceError::PreByzantiumUnsupported { .. } => "PreByzantiumUnsupported",
             ServiceError::BlockNotOnSourceChain { .. } => "BlockNotOnSourceChain",
             ServiceError::EmptyProofQueries => "EmptyProofQueries",
             ServiceError::TooManyProofQueries => "TooManyProofQueries",
@@ -240,6 +249,7 @@ impl ServiceError {
             | Self::TxIndexOutOfBounds { .. }
             | Self::InvalidParameter { .. }
             | Self::BlockBeforeOrAtGenesis { .. }
+            | Self::PreByzantiumUnsupported { .. }
             | Self::EmptyProofQueries
             | Self::TooManyProofQueries
             | Self::TooManyTxQueriesInProofQuery
@@ -384,6 +394,7 @@ impl GetErrorType for ServiceError {
             ServiceError::TxHashNotFound { .. } => ErrorType::TxHashNotFound,
             ServiceError::BlockNotReady { .. } => ErrorType::BlockNotReady,
             ServiceError::BlockBeforeOrAtGenesis { .. } => ErrorType::BlockBeforeOrAtGenesis,
+            ServiceError::PreByzantiumUnsupported { .. } => ErrorType::PreByzantiumUnsupported,
             ServiceError::BlockNotOnSourceChain { .. } => ErrorType::BlockNotOnSourceChain,
             ServiceError::EmptyProofQueries => ErrorType::EmptyProofQueries,
             ServiceError::TooManyProofQueries => ErrorType::TooManyProofQueries,

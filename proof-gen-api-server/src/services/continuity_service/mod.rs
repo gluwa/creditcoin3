@@ -50,6 +50,21 @@ pub struct ChainState {
     /// passed. `None` until the first pass. Lets `/health` ride out short source-RPC blips: a
     /// failing probe only counts once it has been failing for [`SOURCE_PROBE_GRACE`].
     pub last_source_probe_ok: std::sync::Mutex<Option<Instant>>,
+    /// The source chain's EVM chain id, read once at startup.
+    pub source_chain_id: u64,
+}
+
+/// Ethereum mainnet's chain id.
+const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
+/// First block of the Byzantium fork on Ethereum mainnet. Receipts before it carry a post-state
+/// root instead of a status byte, and most RPC providers return only that root, so whether a
+/// transaction failed is unknown to them and a proof built from their data could not be trusted.
+pub const ETHEREUM_BYZANTIUM_BLOCK: u64 = 4_370_000;
+
+/// Whether `block` on the chain with `chain_id` is an Ethereum mainnet block before Byzantium,
+/// which this service does not serve.
+fn is_pre_byzantium(chain_id: u64, block: u64) -> bool {
+    chain_id == ETHEREUM_MAINNET_CHAIN_ID && block < ETHEREUM_BYZANTIUM_BLOCK
 }
 
 /// How long a chain's source probe may keep failing, after its last pass, before `/health`
@@ -601,6 +616,20 @@ impl ContinuityService {
             let checkpoint_interval = builder.config.checkpoint_interval;
             let attestation_interval = builder.config.attestation_interval;
             let cache_config = cache_configs.get(&chain_key).cloned().unwrap_or_default();
+            // Prefer the id the source client verified when it connected (it walks every
+            // endpoint and is checked against the supported chain). Asking again reaches only the
+            // primary, so it is the fallback for callers that did not provide one.
+            let source_chain_id = match builder.config.source_chain_id {
+                Some(id) => id,
+                None => retry_startup("source chain id", || {
+                    let eth = builder.eth_provider.clone();
+                    async move { eth.get_chain_id().await }
+                })
+                .await
+                .with_context(|| {
+                    format!("Failed to read the source chain id on startup (chain_key={chain_key})")
+                })?,
+            };
 
             chains.insert(
                 chain_key,
@@ -619,6 +648,7 @@ impl ContinuityService {
                     )),
                     in_flight_fills: std::sync::Mutex::new(HashMap::new()),
                     cache_config,
+                    source_chain_id,
                 }),
             );
         }
@@ -1167,6 +1197,22 @@ impl ContinuityService {
             return Err(ServiceError::BlockBeforeOrAtGenesis {
                 requested_block: header_number,
                 genesis_block,
+            });
+        }
+
+        // Pre-Byzantium Ethereum mainnet blocks are not served; refuse them before any fetch.
+        if let Some(&header_number) = header_numbers
+            .iter()
+            .find(|h| is_pre_byzantium(chain.source_chain_id, **h))
+        {
+            tracing::debug!(
+                requested_block = header_number,
+                chain_key,
+                "⚠️  Requested block is before Byzantium on Ethereum mainnet; not served"
+            );
+            return Err(ServiceError::PreByzantiumUnsupported {
+                requested_block: header_number,
+                byzantium_block: ETHEREUM_BYZANTIUM_BLOCK,
             });
         }
 
