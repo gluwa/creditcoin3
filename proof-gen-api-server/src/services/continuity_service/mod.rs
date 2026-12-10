@@ -616,14 +616,20 @@ impl ContinuityService {
             let checkpoint_interval = builder.config.checkpoint_interval;
             let attestation_interval = builder.config.attestation_interval;
             let cache_config = cache_configs.get(&chain_key).cloned().unwrap_or_default();
-            let source_chain_id = retry_startup("source chain id", || {
-                let eth = builder.eth_provider.clone();
-                async move { eth.get_chain_id().await }
-            })
-            .await
-            .with_context(|| {
-                format!("Failed to read the source chain id on startup (chain_key={chain_key})")
-            })?;
+            // Prefer the id the source client verified when it connected (it walks every
+            // endpoint and is checked against the supported chain). Asking again reaches only the
+            // primary, so it is the fallback for callers that did not provide one.
+            let source_chain_id = match builder.config.source_chain_id {
+                Some(id) => id,
+                None => retry_startup("source chain id", || {
+                    let eth = builder.eth_provider.clone();
+                    async move { eth.get_chain_id().await }
+                })
+                .await
+                .with_context(|| {
+                    format!("Failed to read the source chain id on startup (chain_key={chain_key})")
+                })?,
+            };
 
             chains.insert(
                 chain_key,

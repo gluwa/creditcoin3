@@ -1880,6 +1880,39 @@ mod attested_boundary_tests {
         assert!(err.to_string().contains("Byzantium"), "{err}");
     }
 
+    /// The chain id pinned in the config wins over the provider, which is not asked at all.
+    #[tokio::test]
+    async fn the_configured_source_chain_id_is_used_without_asking_the_provider() {
+        let (cc_provider, _) = make_mock_providers(CHAIN_KEY);
+        let config = ContinuityConfig::builder()
+            .cc3_rpc_url("ws://mock")
+            .eth_rpc_url("http://mock")
+            .chain_key(CHAIN_KEY)
+            .attestation_interval(10)
+            .checkpoint_interval(10)
+            .source_chain_id(ETHEREUM_MAINNET)
+            .build();
+        // This provider would report a dev chain; the configured id must be used instead.
+        let builder = Arc::new(ContinuityBuilder::new_with_providers(
+            config,
+            cc_provider,
+            Arc::new(TipMustNotBeRead(DEV_CHAIN_ID)),
+        ));
+        let svc = ContinuityService::new(vec![builder], NoopMetrics::new(), 10, 1_000)
+            .await
+            .expect("service init should succeed with mocks");
+        let chain = svc.chain_state(CHAIN_KEY).unwrap();
+        assert_eq!(chain.source_chain_id, ETHEREUM_MAINNET);
+        let err = svc
+            .validate_blocks(chain, &[500])
+            .await
+            .expect_err("gated on the configured mainnet id");
+        assert!(
+            matches!(err, ServiceError::PreByzantiumUnsupported { .. }),
+            "got {err:?}"
+        );
+    }
+
     #[tokio::test]
     async fn the_same_heights_are_served_on_other_chains() {
         let svc = service_for(DEV_CHAIN_ID).await;
