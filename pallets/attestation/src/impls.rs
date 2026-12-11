@@ -44,6 +44,46 @@ impl<T: Config> Pallet<T> {
         });
     }
 
+    /// Hold a kicked controller out of `register_attestor` and `attest` for
+    /// [`Config::BondingDuration`] eras (2 on the current runtime, about 24 to 48 hours on prod).
+    pub(crate) fn start_kick_cooldown(chain_key: ChainKey, attestor_id: &T::AccountId) {
+        // A removed chain's cleanup may already be past the `KickedAttestors` phase.
+        if !T::SupportedChains::is_chain_supported(chain_key) {
+            return;
+        }
+        let until = Self::current_era().saturating_add(T::BondingDuration::get());
+        KickedAttestors::<T>::insert(chain_key, attestor_id, until);
+    }
+
+    /// Rejects a controller still inside its kick cooldown. Reads only: the elapsed row is
+    /// dropped by the caller once its own checks have passed.
+    pub(crate) fn ensure_not_kicked(
+        chain_key: ChainKey,
+        attestor_id: &T::AccountId,
+    ) -> DispatchResult {
+        if let Some(until) = KickedAttestors::<T>::get(chain_key, attestor_id) {
+            ensure!(Self::current_era() >= until, Error::<T>::AttestorKicked);
+        }
+        Ok(())
+    }
+
+    /// Under `AuthorizedOnly`, take a controller whose authorization was removed out of the
+    /// committee: a waiting attestor now, an active one at the next election.
+    pub(crate) fn chill_if_unauthorized(chain_key: ChainKey, attestor_id: &T::AccountId) {
+        if ChainElectionPolicy::<T>::get(chain_key) != AttestorElectionPolicy::AuthorizedOnly {
+            return;
+        }
+        match Attestors::<T>::get(chain_key, attestor_id).map(|attestor| attestor.status) {
+            Some(AttestorStatus::Waiting) => {
+                Self::do_chill_attestor_immediate(chain_key, attestor_id.clone())
+            }
+            Some(AttestorStatus::Active) => {
+                Self::schedule_voluntary_chill(chain_key, attestor_id.clone())
+            }
+            _ => {}
+        }
+    }
+
     /// Drop this controller's own retired BLS key row so a new registration can use the slot.
     ///
     /// Rejects when a live retired entry for the controller is owned by a *different* stash:
@@ -164,6 +204,8 @@ impl<T: Config> Pallet<T> {
             Error::<T>::AlreadyAttestor
         );
 
+        Self::ensure_not_kicked(chain_key, &attestor_id)?;
+
         Self::clear_retired_bls_entry_for_controller(chain_key, &attestor_id, &stash)?;
 
         ensure!(
@@ -173,6 +215,8 @@ impl<T: Config> Pallet<T> {
 
         // Can't select same account as the attestor
         ensure!(attestor_id != stash, Error::<T>::InvalidAttestorAccount);
+
+        KickedAttestors::<T>::remove(chain_key, &attestor_id);
 
         // Insert attestor with status Idle
         Attestors::<T>::insert(
@@ -477,6 +521,8 @@ impl<T: Config> Pallet<T> {
         let mut attestor =
             Attestors::<T>::get(chain_key, &attestor_id).ok_or(Error::<T>::AddressNotAttestor)?;
 
+        Self::ensure_not_kicked(chain_key, &attestor_id)?;
+
         ensure!(
             !PeerRegistrationRequired::<T>::get(chain_key)
                 || AttestorPeerKeys::<T>::contains_key(chain_key, &attestor_id),
@@ -544,6 +590,7 @@ impl<T: Config> Pallet<T> {
         }
 
         BlsKeyOwner::<T>::insert(chain_key, bls_public_key, &attestor_id);
+        KickedAttestors::<T>::remove(chain_key, &attestor_id);
 
         // Set status to Waiting until next epoch rotation
         attestor.status = AttestorStatus::Waiting;
@@ -987,6 +1034,8 @@ impl<T: Config> Pallet<T> {
     /// still draining. A draining `Attestations` cursor sweeps the prefix in hash order and
     /// `CheckpointPruningStates` deletes every checkpoint in the pivots it hasn't reached, so a
     /// row or checkpoint created now could be deleted along with the stale ones.
+    ///
+    /// The attestor's validation task mirrors this in `cleanup_marker`; keep the two in step.
     pub fn commit_blocked_by_cleanup(chain_key: ChainKey) -> bool {
         AttestationClearingCursors::<T>::get(chain_key).is_some()
             || CheckpointPruningStates::<T>::get(chain_key).is_some()
@@ -1384,13 +1433,13 @@ impl<T: Config> Pallet<T> {
     ///
     /// Returns `Ok(true)` when checkpoints were created; the queued attestations and
     /// `attestation_digest` then join the removal queue and the chain's checkpointing queue is
-    /// cleared.
+    /// cleared. A head that is off the width grid is checkpointed as well.
     #[transactional]
     pub(crate) fn create_checkpoints_from_queue(
         chain_key: ChainKey,
         attestation: &SignedAttestation<T::Hash, T::AccountId>,
         attestation_digest: Digest,
-        mut checkpointing_queue: VecDeque<Digest>,
+        checkpointing_queue: VecDeque<Digest>,
     ) -> Result<bool, DispatchError> {
         let last_checkpoint =
             LastCheckpoint::<T>::get(chain_key).ok_or(Error::<T>::LastCheckpointEmpty)?;
@@ -1486,17 +1535,27 @@ impl<T: Config> Pallet<T> {
 
         // Add attestation to removal queue once if we created any checkpoints from it
         if last_checkpoint_block != last_checkpoint.block_number {
-            // Add all queued attestation digests to removal queue — they've been
-            // consumed by the checkpoint creation above.
-            for queued_digest in checkpointing_queue.drain(..) {
-                attestation_removal_queue.push_back(queued_digest);
+            // The queued attestations and this one are consumed by the checkpoints above.
+            let mut condensed = checkpointing_queue;
+            condensed.push_back(attestation_digest);
+
+            if last_checkpoint_block < head_block {
+                // No later proof reaches back before the head, so also checkpoint the head:
+                // the next boundary then lies above it whatever the width becomes.
+                Self::checkpoint_at_attestation(
+                    chain_key,
+                    head_block,
+                    attestation_digest,
+                    condensed,
+                )?;
+            } else {
+                attestation_removal_queue.extend(condensed);
+                // remove_attestations writes the queue to storage, no need to insert beforehand
+                Self::remove_attestations(chain_key, attestation_removal_queue)?;
+                // Clear any stale entries in CheckpointingQueues — the catch-up path has
+                // advanced LastCheckpoint past them, so they'd be invalid if processed later.
+                CheckpointingQueues::<T>::remove(chain_key);
             }
-            attestation_removal_queue.push_back(attestation_digest);
-            // remove_attestations writes the queue to storage, no need to insert beforehand
-            Self::remove_attestations(chain_key, attestation_removal_queue)?;
-            // Clear any stale entries in CheckpointingQueues — the catch-up path has
-            // advanced LastCheckpoint past them, so they'd be invalid if processed later.
-            CheckpointingQueues::<T>::remove(chain_key);
             return Ok(true);
         }
 

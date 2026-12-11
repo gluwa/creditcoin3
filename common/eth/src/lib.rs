@@ -1,11 +1,12 @@
 use alloy::{
     consensus::{
+        constants::EMPTY_ROOT_HASH,
         proofs::{calculate_receipt_root, calculate_transaction_root},
         transaction::{Recovered, SignerRecoverable},
         Block as ConsensusBlock, Eip658Value, ReceiptEnvelope, Transaction as ConsensusTransaction,
         TxEnvelope, TxReceipt, Typed2718,
     },
-    eips::eip2718::Decodable2718,
+    eips::eip2718::{Decodable2718, Encodable2718},
     hex::ToHexExt,
     network::{Ethereum, EthereumWallet},
     primitives::{keccak256, BlockHash, Bytes, TxHash},
@@ -21,17 +22,21 @@ use alloy::{
     rlp::{Decodable, Header as RlpHeader},
     rpc::{
         client::WsConnect,
+        json_rpc::{RequestPacket, ResponsePacket},
         types::{
             eth::{Block, BlockId, BlockNumberOrTag, BlockTransactions, Header as RpcHeader},
             ConversionError, Log as RpcLog, Transaction, TransactionReceipt,
         },
     },
     signers::{k256::ecdsa::SigningKey, local::PrivateKeySigner},
-    transports::{http::reqwest::Url, ws::WebSocketConfig, TransportErrorKind},
+    transports::{
+        http::reqwest::Url, ws::WebSocketConfig, TransportError, TransportErrorKind, TransportFut,
+        TransportResult,
+    },
 };
 
 use alloy::rpc::client::RpcClient as AlloyRpcClient;
-use alloy::transports::http::{reqwest, Http};
+use alloy::transports::http::reqwest;
 use alloy::transports::utils::guess_local_url;
 use anyhow::{Context, Result};
 use attestcoin_abi_encoding::common::EncodingVersion;
@@ -95,6 +100,36 @@ pub enum Error {
     #[error("Not full transactions fetched for block {0}")]
     NotFullTransactionsFetched(u64),
     #[error(
+        "Sender of transaction {index} in block {number} is {claimed:?} per the RPC but \
+         {recovered:?} per its signature"
+    )]
+    SenderMismatch {
+        number: u64,
+        index: usize,
+        claimed: Address,
+        recovered: Address,
+    },
+    #[error(
+        "Receipt {index} in block {number} has cumulative gas {cumulative} below the previous \
+         receipt's {previous}"
+    )]
+    DecreasingCumulativeGas {
+        number: u64,
+        index: usize,
+        previous: u64,
+        cumulative: u64,
+    },
+    #[error(
+        "Transaction {index} in block {number} has hash {reported:?} per the RPC but its \
+         encoding hashes to {derived:?}"
+    )]
+    TransactionHashMismatch {
+        number: u64,
+        index: usize,
+        reported: TxHash,
+        derived: TxHash,
+    },
+    #[error(
         "Receipts for block {number} carry block hash {receipts:?} but the fetched block is {block:?} \
          (the two RPC calls were answered from different sides of a reorg)"
     )]
@@ -110,11 +145,18 @@ pub enum Error {
          the root, in both the JSON and the raw-RLP fetch modes"
     )]
     PreByzantiumStatusMissing(u64),
+    #[error("Block {number} carries {count} {what}, above the limit of {limit}")]
+    BlockPayloadTooLarge {
+        number: u64,
+        what: &'static str,
+        count: usize,
+        limit: usize,
+    },
     #[error("Failed to get chain id, Error: {0}")]
     FailedToGetChainId(String),
-    #[error("Ethereum RPC error {}", redact_urls_in_text(&.0.to_string()))]
+    #[error("Ethereum RPC error {}", redact_bounded(&.0.to_string()))]
     EthError(#[from] alloy::transports::RpcError<TransportErrorKind>),
-    #[error("Client error {}", redact_urls_in_text(&.0.to_string()))]
+    #[error("Client error {}", redact_bounded(&.0.to_string()))]
     ClientError(#[from] anyhow::Error),
     #[error("Transaction conversion {0}")]
     TransactionConversion(ConversionError),
@@ -180,8 +222,12 @@ pub enum BlockFetchMode {
     Json,
     /// `debug_getRawBlock(n)` + `debug_getRawReceipts(hash)`: the node hands back the RLP it stores
     /// and this client decodes it. Roughly 3 to 5× smaller payloads and no JSON marshalling on the
-    /// node, at the cost of recovering transaction senders locally. Needs the `debug` namespace,
-    /// which public providers generally do not expose; meant for a node we operate ourselves.
+    /// node, at the cost of an extra round trip per block and decoding the RLP locally. Needs the
+    /// `debug` namespace, which public providers generally do not expose; meant for a node we
+    /// operate ourselves.
+    ///
+    /// Both modes recover every transaction sender locally (one ECDSA recovery per transaction):
+    /// raw mode while decoding, JSON mode to check the `from` the node reported.
     RawRlp,
 }
 
@@ -231,7 +277,35 @@ impl Error {
                 | Error::NotFullTransactionsFetched(_)
                 | Error::ReceiptsBlockMismatch { .. }
                 | Error::PreByzantiumStatusMissing(_)
+                | Error::SenderMismatch { .. }
+                | Error::DecreasingCumulativeGas { .. }
+                | Error::TransactionHashMismatch { .. }
+                | Error::BlockPayloadTooLarge { .. }
         )
+    }
+
+    /// True when an HTTP reply was dropped for exceeding [`HTTP_MAX_RESPONSE_SIZE`]. The endpoint
+    /// answered, so another one may serve it. Not a block-payload inconsistency: the cap applies
+    /// to every HTTP call, not only block fetches.
+    pub fn is_oversized_response(&self) -> bool {
+        use alloy::transports::RpcError;
+        matches!(
+            self,
+            Error::EthError(RpcError::Transport(TransportErrorKind::Custom(err)))
+                if err.is::<ResponseTooLarge>()
+        )
+    }
+
+    /// True when the endpoints answered but this one block cannot be used (unusable payload, not
+    /// served yet, or undecodable), as opposed to a failing connection that a reconnect may fix.
+    pub fn is_block_level(&self) -> bool {
+        self.inconsistent_block_payload_for_fallback()
+            || self.is_oversized_response()
+            || self.is_unrecoverable()
+            || matches!(
+                self,
+                Error::FailedToGetBlock(_) | Error::FailedToGetReceipts(_)
+            )
     }
 
     /// True when the provider refused the request because we are over its rate limit or credit
@@ -287,7 +361,11 @@ impl Error {
             | Error::TransactionsReceiptsMismatch(n)
             | Error::NotFullTransactionsFetched(n)
             | Error::ReceiptsBlockMismatch { number: n, .. }
-            | Error::PreByzantiumStatusMissing(n) => Some(*n),
+            | Error::PreByzantiumStatusMissing(n)
+            | Error::SenderMismatch { number: n, .. }
+            | Error::DecreasingCumulativeGas { number: n, .. }
+            | Error::TransactionHashMismatch { number: n, .. }
+            | Error::BlockPayloadTooLarge { number: n, .. } => Some(*n),
             _ => None,
         }
     }
@@ -414,11 +492,39 @@ const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
 /// payload would silently encode every failed transaction as successful.
 const ETHEREUM_BYZANTIUM_BLOCK: u64 = 4_370_000;
 
+/// Most transactions, and so receipts, accepted in one block. Real blocks hold a few thousand at
+/// most; this only bounds the work one reply can cost (sender recovery, root computation).
+pub const MAX_BLOCK_TRANSACTIONS: usize = 50_000;
+/// Most logs accepted across the receipts of one block; bounds the same work.
+pub const MAX_BLOCK_LOGS: usize = 500_000;
+
+fn check_limit(number: u64, what: &'static str, count: usize, limit: usize) -> Result<(), Error> {
+    if count > limit {
+        return Err(Error::BlockPayloadTooLarge {
+            number,
+            what,
+            count,
+            limit,
+        });
+    }
+    Ok(())
+}
+
+/// Number of logs across `receipts`, counted without cloning or decoding anything.
+fn log_count<'a, R: TxReceipt + 'a>(receipts: impl Iterator<Item = &'a R>) -> usize {
+    receipts.fold(0usize, |total, receipt| {
+        total.saturating_add(receipt.logs().len())
+    })
+}
+
 impl OrderedBlock {
     /// Builds an [`OrderedBlock`] from RPC-fetched [`Block`] and receipts. Verifies that
     /// recomputed transaction and receipt Merkle roots match the header (so a reorg between
     /// `eth_getBlockByNumber` and `eth_getBlockReceipts` cannot produce a mismatched attestation).
     /// Sorts transactions and receipts by `transaction_index` once.
+    ///
+    /// A block carrying more than [`MAX_BLOCK_TRANSACTIONS`] transactions or receipts, or
+    /// [`MAX_BLOCK_LOGS`] logs, is refused before any of that work starts.
     pub fn try_from_fetched_block(
         chain_id: u64,
         block: Block,
@@ -429,6 +535,25 @@ impl OrderedBlock {
         if block.header.number != expected_number {
             return Err(Error::FailedToGetBlock(expected_number));
         }
+
+        check_limit(
+            expected_number,
+            "transactions",
+            block.transactions.len(),
+            MAX_BLOCK_TRANSACTIONS,
+        )?;
+        check_limit(
+            expected_number,
+            "receipts",
+            receipts.len(),
+            MAX_BLOCK_TRANSACTIONS,
+        )?;
+        check_limit(
+            expected_number,
+            "logs",
+            log_count(receipts.iter().map(|receipt| &receipt.inner)),
+            MAX_BLOCK_LOGS,
+        )?;
 
         let hash = block.header.hash;
 
@@ -457,15 +582,15 @@ impl OrderedBlock {
             });
         }
 
-        // Empty blocks: many execution clients (incl. Substrate/Frontier dev chains) expose header
-        // tx/receipt roots that do not match standard trie recomputation for an empty body, while the
-        // fetched body and receipts are still consistent (both empty). There is no cross-fetch payload
-        // to mis-associate, so we skip the header root check in this case.
+        // An empty body needs a header that says it is empty, else a non-empty block's header
+        // with its transactions dropped would pass as empty.
         if block.transactions.is_empty() && receipts.is_empty() {
-            trace!(
-                block_number = expected_number,
-                "Skipping header root check for empty block"
-            );
+            if block.header.transactions_root != EMPTY_ROOT_HASH
+                || block.header.receipts_root != EMPTY_ROOT_HASH
+            {
+                return Err(Error::BlockHeaderRootsMismatch(expected_number));
+            }
+            trace!(block_number = expected_number, "Accepting empty block");
             return Ok(Self {
                 chain_id,
                 number: expected_number,
@@ -528,6 +653,9 @@ impl OrderedBlock {
                 return Err(Error::BlockHeaderRootsMismatch(expected_number));
             }
         }
+
+        verify_transaction_hashes(expected_number, &txs)?;
+        canonicalize_gas_used(expected_number, &mut receipts)?;
 
         let items = txs
             .into_iter()
@@ -610,6 +738,160 @@ fn header_hash_from_raw_block(raw: &[u8]) -> Result<BlockHash, alloy::rlp::Error
     Ok(keccak256(bytes))
 }
 
+/// Number of transactions in a raw block's body, counted by walking the RLP item headers. Nothing
+/// is decoded or allocated, so a block with millions of transactions costs a scan instead of
+/// memory. Counting stops at `cap`, which is all a limit check needs.
+fn raw_block_transaction_count(raw: &[u8], cap: usize) -> Result<usize, alloy::rlp::Error> {
+    use alloy::rlp::Error as RlpError;
+
+    // block = [header, [transaction, ...], ommers, ...]
+    let mut buf = raw;
+    if !RlpHeader::decode(&mut buf)?.list {
+        return Err(RlpError::UnexpectedString);
+    }
+    let header = RlpHeader::decode(&mut buf)?;
+    if !header.list {
+        return Err(RlpError::UnexpectedString);
+    }
+    buf = buf
+        .get(header.payload_length..)
+        .ok_or(RlpError::InputTooShort)?;
+    let transactions = RlpHeader::decode(&mut buf)?;
+    if !transactions.list {
+        return Err(RlpError::UnexpectedString);
+    }
+    let mut body = buf
+        .get(..transactions.payload_length)
+        .ok_or(RlpError::InputTooShort)?;
+
+    let mut count = 0usize;
+    while !body.is_empty() && count < cap {
+        let item = RlpHeader::decode(&mut body)?;
+        body = body
+            .get(item.payload_length..)
+            .ok_or(RlpError::InputTooShort)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Check that each transaction's reported hash is the keccak of its encoding. The transactions
+/// root re-encodes the envelope and never reads the stored hash, yet the hash feeds what is
+/// attested and looked up; the raw-RLP path derives it. One keccak per transaction.
+fn verify_transaction_hashes(number: u64, txs: &[Transaction]) -> Result<(), Error> {
+    for (index, tx) in txs.iter().enumerate() {
+        let envelope = tx.inner.inner();
+        let derived = keccak256(envelope.encoded_2718());
+        if derived != *envelope.tx_hash() {
+            return Err(Error::TransactionHashMismatch {
+                number,
+                index,
+                reported: *envelope.tx_hash(),
+                derived,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Overwrite each receipt's `gas_used` with the difference of consecutive cumulative gas values.
+/// The receipts root commits to the cumulative counter only, so the RPC's `gas_used` is
+/// unauthenticated, while the leaf commits to it; the raw-RLP path derives it the same way, so
+/// both fetch modes yield identical leaves. Pre-Byzantium Ethereum mainnet skips the receipts-root
+/// check, so the counter is not proven there; the derived value stays consistent with it.
+/// `receipts` must be sorted by transaction index.
+fn canonicalize_gas_used(number: u64, receipts: &mut [TransactionReceipt]) -> Result<(), Error> {
+    let mut previous = 0u64;
+    for (index, rx) in receipts.iter_mut().enumerate() {
+        let cumulative = rx.inner.cumulative_gas_used();
+        let derived =
+            cumulative
+                .checked_sub(previous)
+                .ok_or_else(|| Error::DecreasingCumulativeGas {
+                    number,
+                    index,
+                    previous,
+                    cumulative,
+                })?;
+        if rx.gas_used != derived {
+            tracing::debug!(
+                block_number = number,
+                index,
+                reported = rx.gas_used,
+                derived,
+                "RPC gas_used differs from the cumulative gas delta, using the delta"
+            );
+            rx.gas_used = derived;
+        }
+        previous = cumulative;
+    }
+    Ok(())
+}
+
+/// Check that the `from` the RPC reported for each transaction is the address its signature
+/// recovers to.
+///
+/// The transactions-root check re-encodes only the signed envelope, so it cannot vouch for the
+/// sender, yet the leaf encoding commits to it. Without this, a provider could change `from` and
+/// still pass every header check. The raw-RLP path has no `from` to trust and recovers it itself
+/// in [`rpc_block_from_raw`].
+///
+/// Runs on a block whose header roots already verified, so the signature bytes are known to be the
+/// canonical ones and a recovery failure repeats on every provider. CPU-bound (one ECDSA recovery
+/// per transaction).
+fn verify_json_senders(block: &OrderedBlock) -> Result<(), Error> {
+    let number = block.number();
+    for (index, item) in block.items().iter().enumerate() {
+        let tx = item.tx();
+        // Unchecked recovery for the same reason as in `rpc_block_from_raw`: blocks are
+        // already canonical, and the EIP-2 low-s rule would reject old pre-Homestead signatures.
+        let recovered = tx
+            .inner
+            .inner()
+            .recover_signer_unchecked()
+            .map_err(|e| Error::SenderRecovery(number, index, e.to_string()))?;
+        let claimed = tx.inner.signer();
+        if recovered != claimed {
+            return Err(Error::SenderMismatch {
+                number,
+                index,
+                claimed,
+                recovered,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Build the [`OrderedBlock`] for a fetched pair: the header-root checks first, then, for a JSON
+/// payload, the sender check. Raw-RLP payloads carry no `from`, so there is nothing to check.
+fn build_ordered_block(
+    chain_id: u64,
+    fetch_mode: BlockFetchMode,
+    block: Block,
+    receipts: Vec<TransactionReceipt>,
+    number: u64,
+    encoding: EncodingVersion,
+) -> Result<OrderedBlock, Error> {
+    let ordered =
+        OrderedBlock::try_from_fetched_block(chain_id, block, receipts, number, encoding)?;
+    if fetch_mode == BlockFetchMode::Json {
+        verify_json_senders(&ordered)?;
+    }
+    Ok(ordered)
+}
+
+/// Run CPU-bound `work` on the blocking pool, reporting a failed join as [`Error::ClientError`].
+async fn run_blocking<T, F>(label: &str, work: F) -> Result<T, Error>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, Error> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| Error::ClientError(anyhow::anyhow!("{label} task failed: {e}")))?
+}
+
 /// Rebuild the rpc-shaped [`Block`] and [`TransactionReceipt`]s from the RLP a node returns for
 /// `debug_getRawBlock` and `debug_getRawReceipts`.
 ///
@@ -627,6 +909,18 @@ pub fn rpc_block_from_raw(
 ) -> Result<(Block, Vec<TransactionReceipt>), Error> {
     let hash = header_hash_from_raw_block(raw_block)
         .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
+    // Bound the work before doing any of it. Both counts are cheap to read, and decoding the
+    // block allocates per transaction.
+    check_limit(
+        number,
+        "receipts",
+        raw_receipts.len(),
+        MAX_BLOCK_TRANSACTIONS,
+    )?;
+    let transactions = raw_block_transaction_count(raw_block, MAX_BLOCK_TRANSACTIONS + 1)
+        .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
+    check_limit(number, "transactions", transactions, MAX_BLOCK_TRANSACTIONS)?;
+
     let block: ConsensusBlock<TxEnvelope> = ConsensusBlock::decode(&mut &raw_block[..])
         .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
     if block.header.number != number {
@@ -636,6 +930,18 @@ pub fn rpc_block_from_raw(
         return Err(Error::TransactionsReceiptsMismatch(number));
     }
 
+    // Decode every receipt before the first sender recovery, the expensive step, so the log
+    // count can refuse the block first.
+    let decoded: Vec<ReceiptEnvelope> = raw_receipts
+        .iter()
+        .enumerate()
+        .map(|(index, raw)| {
+            ReceiptEnvelope::decode_2718(&mut &raw[..])
+                .map_err(|e| Error::RawReceiptDecode(number, index, e.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    check_limit(number, "logs", log_count(decoded.iter()), MAX_BLOCK_LOGS)?;
+
     let base_fee = block.header.base_fee_per_gas;
     let timestamp = block.header.timestamp;
     let mut txs = Vec::with_capacity(block.body.transactions.len());
@@ -643,12 +949,7 @@ pub fn rpc_block_from_raw(
     let mut previous_cumulative_gas: u64 = 0;
     let mut log_index: u64 = 0;
 
-    for (index, (envelope, raw_receipt)) in block
-        .body
-        .transactions
-        .into_iter()
-        .zip(raw_receipts.iter())
-        .enumerate()
+    for (index, (envelope, receipt)) in block.body.transactions.into_iter().zip(decoded).enumerate()
     {
         let tx_index = index as u64;
         // Blocks are already canonical, so skip alloy 1.x's EIP-2 low-s check (it rejects
@@ -661,10 +962,16 @@ pub fn rpc_block_from_raw(
         let to = envelope.to();
         let contract_address = to.is_none().then(|| from.create(envelope.nonce()));
 
-        let receipt: ReceiptEnvelope = ReceiptEnvelope::decode_2718(&mut &raw_receipt[..])
-            .map_err(|e| Error::RawReceiptDecode(number, index, e.to_string()))?;
         let cumulative_gas_used = receipt.cumulative_gas_used();
-        let gas_used = cumulative_gas_used.saturating_sub(previous_cumulative_gas);
+        // Same rule as `canonicalize_gas_used`, so both fetch modes accept the same blocks.
+        let gas_used = cumulative_gas_used
+            .checked_sub(previous_cumulative_gas)
+            .ok_or(Error::DecreasingCumulativeGas {
+                number,
+                index,
+                previous: previous_cumulative_gas,
+                cumulative: cumulative_gas_used,
+            })?;
         previous_cumulative_gas = cumulative_gas_used;
 
         let inner = receipt.map_logs(|log| {
@@ -882,26 +1189,138 @@ fn ws_connect(url: impl Into<String>) -> WsConnect {
         )
 }
 
+/// Largest HTTP response body accepted from an RPC endpoint, the same ceiling as a websocket
+/// message.
+pub const HTTP_MAX_RESPONSE_SIZE: usize = WS_MAX_MESSAGE_SIZE;
+
+/// An HTTP reply passed the response-size cap and was abandoned there.
+#[derive(Debug, Error)]
+#[error("RPC response exceeds the {limit} byte limit")]
+struct ResponseTooLarge {
+    limit: usize,
+}
+
+/// alloy's reqwest transport, except the body is read in chunks and abandoned past
+/// `max_response_size` instead of being buffered whole.
+#[derive(Clone)]
+struct CappedHttp {
+    client: reqwest::Client,
+    url: Url,
+    max_response_size: usize,
+}
+
+impl CappedHttp {
+    async fn request(self, req: RequestPacket) -> TransportResult<ResponsePacket> {
+        let mut response = self
+            .client
+            .post(self.url)
+            .json(&req)
+            .headers(req.headers())
+            .send()
+            .await
+            .map_err(TransportErrorKind::custom)?;
+        let status = response.status();
+        // Read the body whatever the status: an error object in it says more than the code.
+        let body = read_capped(&mut response, self.max_response_size).await?;
+
+        if !status.is_success() {
+            return Err(TransportErrorKind::http_error(
+                status.as_u16(),
+                body_text(&body),
+            ));
+        }
+        serde_json::from_slice(&body)
+            .map_err(|err| TransportError::deser_err(err, body_text(&body)))
+    }
+}
+
+/// Longest error text rendered into a message or log line; the rest is cut. Text a provider
+/// controls (an error body, a JSON-RPC error message) can be as long as the response cap.
+const MAX_ERROR_TEXT: usize = 4096;
+
+/// The start of a response body, as text, for an error: at most [`MAX_ERROR_TEXT`] bytes.
+fn body_text(body: &[u8]) -> String {
+    let cut = &body[..body.len().min(MAX_ERROR_TEXT)];
+    let mut text = match std::str::from_utf8(cut) {
+        Ok(text) => text.to_owned(),
+        // A character cut in half at the end is dropped; invalid bytes elsewhere are replaced.
+        Err(e) if e.error_len().is_none() => {
+            String::from_utf8_lossy(&cut[..e.valid_up_to()]).into_owned()
+        }
+        Err(_) => String::from_utf8_lossy(cut).into_owned(),
+    };
+    if cut.len() < body.len() {
+        text.push('…');
+    }
+    text
+}
+
+impl tower::Service<RequestPacket> for CappedHttp {
+    type Response = ResponsePacket;
+    type Error = TransportError;
+    type Future = TransportFut<'static>;
+
+    fn poll_ready(
+        &mut self,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: RequestPacket) -> Self::Future {
+        Box::pin(self.clone().request(req))
+    }
+}
+
+/// Read a response body of at most `limit` bytes, failing with [`ResponseTooLarge`] as soon as it
+/// is known to be longer (declared length, or bytes received so far).
+async fn read_capped(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, TransportError> {
+    let too_large = || TransportErrorKind::custom(ResponseTooLarge { limit });
+    if response
+        .content_length()
+        .is_some_and(|declared| declared > limit as u64)
+    {
+        return Err(too_large());
+    }
+    // Not sized from the declared length: a server can promise the limit and send nothing.
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(TransportErrorKind::custom)? {
+        if chunk.len() > limit - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// An RPC client over HTTP(S) with connect and request timeouts and a response-size cap.
+fn capped_http_client(url: Url) -> Result<AlloyRpcClient, Error> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| Error::ClientError(anyhow::anyhow!("building HTTP client: {e}")))?;
+    let is_local = guess_local_url(url.as_str());
+    let transport = CappedHttp {
+        client,
+        url,
+        max_response_size: HTTP_MAX_RESPONSE_SIZE,
+    };
+    Ok(AlloyRpcClient::new(transport, is_local))
+}
+
 impl Client {
     async fn init_rpc(url: &str) -> Result<(Url, AlloyProvider, u64), Error> {
         let url = Url::parse(url)?;
         let url_scheme = url.scheme();
 
         let rpc_provider = match url_scheme {
-            "http" | "https" => {
-                let http_client = reqwest::Client::builder()
-                    .connect_timeout(HTTP_CONNECT_TIMEOUT)
-                    .timeout(HTTP_REQUEST_TIMEOUT)
-                    .build()
-                    .map_err(|e| {
-                        Error::ClientError(anyhow::anyhow!("building HTTP client: {e}"))
-                    })?;
-                let transport = Http::with_client(http_client, url.clone());
-                let is_local = guess_local_url(url.as_str());
-                ProviderBuilder::new()
-                    .network::<Ethereum>()
-                    .connect_client(AlloyRpcClient::new(transport, is_local))
-            }
+            "http" | "https" => ProviderBuilder::new()
+                .network::<Ethereum>()
+                .connect_client(capped_http_client(url.clone())?),
 
             "ws" | "wss" => {
                 let ws = ws_connect(url.clone());
@@ -1296,7 +1715,7 @@ impl Client {
         let builder = ProviderBuilder::new().wallet(EthereumWallet::from(self.get_signer()?));
 
         let provider = match self.get_url()? {
-            ConnectionTransport::Http(url) => builder.connect_http(url),
+            ConnectionTransport::Http(url) => builder.connect_client(capped_http_client(url)?),
             ConnectionTransport::Ws(ws_client) => builder.connect_ws(ws_client).await?,
         };
 
@@ -1368,13 +1787,14 @@ impl Client {
             for (label, provider) in self.providers_with_labels() {
                 match self.fetch_pair_from_provider(provider, number).await {
                     Ok((block, receipts)) => {
-                        match OrderedBlock::try_from_fetched_block(
-                            self.chain_id,
-                            block,
-                            receipts,
-                            number,
-                            encoding,
-                        ) {
+                        let (chain_id, fetch_mode) = (self.chain_id, self.fetch_mode);
+                        match run_blocking("block verification", move || {
+                            build_ordered_block(
+                                chain_id, fetch_mode, block, receipts, number, encoding,
+                            )
+                        })
+                        .await
+                        {
                             Ok(ob) => {
                                 // Don't silently drop earlier-provider failures: if the primary
                                 // (or an earlier fallback) errored and a later peer served the
@@ -1453,6 +1873,21 @@ impl Client {
                                 return Err(Interrupt::Cont(e));
                             }
                         }
+                    }
+                    // The endpoint answered, but with a payload this client refuses to use (an
+                    // oversized reply, a block over the count limits, or counts that disagree):
+                    // fail over exactly as for a payload that fails verification.
+                    Err(e)
+                        if e.inconsistent_block_payload_for_fallback()
+                            || e.is_oversized_response() =>
+                    {
+                        tracing::warn!(
+                            provider = %label,
+                            block_number = number,
+                            error = %e,
+                            "provider returned a block payload this client refuses to use; trying next endpoint"
+                        );
+                        payload_inconsistent_errs.push((label, e));
                     }
                     Err(e) if e.is_unrecoverable() => {
                         tracing::warn!(
@@ -1648,9 +2083,10 @@ impl Client {
             .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
         self.pacer.acquire().await;
         let raw_receipts = provider.debug_get_raw_receipts(BlockId::hash(hash)).await?;
-        tokio::task::spawn_blocking(move || rpc_block_from_raw(number, &raw_block, &raw_receipts))
-            .await
-            .map_err(|e| Error::ClientError(anyhow::anyhow!("raw block decode task failed: {e}")))?
+        run_blocking("raw block decode", move || {
+            rpc_block_from_raw(number, &raw_block, &raw_receipts)
+        })
+        .await
     }
 
     pub async fn get_block(
@@ -2285,22 +2721,52 @@ pub fn redact_url_query(url: &str) -> String {
 /// Transport errors (reqwest's `error sending request for url (...)`) carry the full request URL,
 /// API key included, so any error rendered into a log line goes through this.
 pub fn redact_urls_in_text(text: &str) -> String {
-    const SCHEMES: [&str; 4] = ["https://", "http://", "wss://", "ws://"];
+    // At most one of these ends right before a given `://`.
+    const SCHEMES: [&str; 4] = ["https", "http", "wss", "ws"];
 
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = SCHEMES.iter().filter_map(|s| rest.find(s)).min() {
-        let (head, tail) = rest.split_at(start);
+    // Where to look for the next `://` in `rest`: one forward pass, however many URLs there are.
+    let mut from = 0;
+    while let Some(offset) = rest[from..].find("://") {
+        let colon = from + offset;
+        let Some(scheme) = SCHEMES.iter().find(|s| rest[..colon].ends_with(**s)) else {
+            from = colon + "://".len();
+            continue;
+        };
+        let (head, tail) = rest.split_at(colon - scheme.len());
         out.push_str(head);
-        let end = tail
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '\\' | '<' | '>' | ',' | '`')
-            })
-            .unwrap_or(tail.len());
+        let end = tail.find(ends_url).unwrap_or(tail.len());
         out.push_str(&redact_url_query(&tail[..end]));
         rest = &tail[end..];
+        from = 0;
     }
     out.push_str(rest);
+    out
+}
+
+fn ends_url(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '\\' | '<' | '>' | ',' | '`')
+}
+
+/// [`redact_urls_in_text`] on at most [`MAX_ERROR_TEXT`] bytes of `text`, so neither the work nor
+/// the log line grows with a provider's reply.
+fn redact_bounded(text: &str) -> String {
+    if text.len() <= MAX_ERROR_TEXT {
+        return redact_urls_in_text(text);
+    }
+    let mut end = MAX_ERROR_TEXT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // Cut after a delimiter: half of a URL would slip past the redaction heuristics.
+    let end = text[..end]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| ends_url(*c))
+        .map_or(end, |(i, c)| i + c.len_utf8());
+    let mut out = redact_urls_in_text(&text[..end]);
+    out.push('…');
     out
 }
 
@@ -2347,7 +2813,8 @@ pub fn simple_merkle_tree(block: &OrderedBlock) -> merkle::KeccakMerkleTree {
 #[cfg(test)]
 mod provider_lookup_tests {
     use super::{
-        merge_provider_lookup, redact_url_query, redact_urls_in_text, Error, LookupOutcome,
+        merge_provider_lookup, redact_bounded, redact_url_query, redact_urls_in_text, Error,
+        LookupOutcome, MAX_ERROR_TEXT,
     };
 
     fn err(msg: &str) -> Error {
@@ -2374,6 +2841,33 @@ mod provider_lookup_tests {
             redacted,
             r#"a wss://node.example.io/v2/…, b http://x.io/p?… and \"https://y.io/…\" end"#
         );
+    }
+
+    #[test]
+    fn redacting_many_urls_takes_linear_time() {
+        // ~1.1 MiB, 131k URLs. The search used to restart for every scheme on every URL.
+        let text = "http://a ".repeat(1 << 17);
+        let start = std::time::Instant::now();
+        assert_eq!(redact_urls_in_text(&text), text);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn error_text_is_cut_before_redaction_and_never_through_a_url() {
+        // The 4096-byte cut falls inside the key of this URL; no fragment of it may survive.
+        let text = format!(
+            "{} https://rpc.example.io/v2/KEYKEYKEYKEYKEYKEYKEY0123456789 tail",
+            "a ".repeat(2028)
+        );
+        let out = redact_bounded(&text);
+        assert!(!out.contains("KEY"), "{out}");
+        assert!(out.ends_with('…') && out.len() <= MAX_ERROR_TEXT + '…'.len_utf8());
+
+        // A long provider message costs a bounded, short line.
+        let long = Error::ClientError(anyhow::anyhow!("x".repeat(1 << 20))).to_string();
+        assert!(long.len() < 2 * MAX_ERROR_TEXT);
+        // And short text is unchanged.
+        assert_eq!(redact_bounded("plain"), "plain");
     }
 
     #[test]
@@ -2532,6 +3026,13 @@ mod error_classifier_tests {
         assert!(Error::TransactionsReceiptsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::NotFullTransactionsFetched(42).inconsistent_block_payload_for_fallback());
         assert!(Error::PreByzantiumStatusMissing(42).inconsistent_block_payload_for_fallback());
+        assert!(Error::BlockPayloadTooLarge {
+            number: 42,
+            what: "logs",
+            count: 2,
+            limit: 1,
+        }
+        .inconsistent_block_payload_for_fallback());
     }
 
     #[test]
@@ -2561,6 +3062,16 @@ mod error_classifier_tests {
         );
         assert_eq!(
             Error::NotFullTransactionsFetched(7).inconsistent_block_number_hint(),
+            Some(7)
+        );
+        assert_eq!(
+            Error::BlockPayloadTooLarge {
+                number: 7,
+                what: "logs",
+                count: 2,
+                limit: 1,
+            }
+            .inconsistent_block_number_hint(),
             Some(7)
         );
         // Symmetry with `inconsistent_block_payload_for_fallback`: "not found"
@@ -2747,10 +3258,11 @@ mod raw_rlp_tests {
     use super::*;
     use alloy::{
         consensus::{
-            BlockBody, Header as ConsensusHeader, Receipt, SignableTransaction, TxEip1559, TxLegacy,
+            BlockBody, Header as ConsensusHeader, Receipt, SignableTransaction, Signed, TxEip1559,
+            TxLegacy,
         },
         eips::eip2718::Encodable2718,
-        primitives::{address, Log as PrimitiveLog, LogData, TxKind, B256, U256},
+        primitives::{address, Log as PrimitiveLog, LogData, Signature, TxKind, B256, U256},
         signers::{local::PrivateKeySigner, SignerSync},
     };
 
@@ -3049,6 +3561,165 @@ mod raw_rlp_tests {
         );
     }
 
+    /// The fixture as a node would serve it over JSON, plus a way to build it in a given mode.
+    fn json_fixture() -> (u64, Block, Vec<TransactionReceipt>) {
+        let (_, block, receipts) = fixture();
+        let number = block.header.number;
+        let (raw_block, raw_receipts) = raw(&block, &receipts);
+        let (rpc_block, rpc_receipts) =
+            rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
+        (number, rpc_block, rpc_receipts)
+    }
+
+    fn build(
+        mode: BlockFetchMode,
+        block: Block,
+        receipts: &[TransactionReceipt],
+        number: u64,
+    ) -> Result<OrderedBlock, Error> {
+        build_ordered_block(
+            CHAIN_ID,
+            mode,
+            block,
+            receipts.to_vec(),
+            number,
+            EncodingVersion::V1,
+        )
+    }
+
+    fn with_transaction(block: &Block, index: usize, tx: Transaction) -> Block {
+        let mut txs: Vec<Transaction> = block.transactions.clone().into_transactions().collect();
+        txs[index] = tx;
+        Block {
+            transactions: BlockTransactions::Full(txs),
+            ..block.clone()
+        }
+    }
+
+    #[test]
+    fn json_sender_check_accepts_genuine_senders_and_rejects_forged_ones() {
+        let (number, rpc_block, receipts) = json_fixture();
+        build(BlockFetchMode::Json, rpc_block.clone(), &receipts, number).unwrap();
+
+        let forged = Address::repeat_byte(0xaa);
+        let mut tx = rpc_block
+            .transactions
+            .clone()
+            .into_transactions()
+            .nth(1)
+            .unwrap();
+        let genuine = tx.inner.signer();
+        tx.inner = Recovered::new_unchecked(tx.inner.inner().clone(), forged);
+        let tampered = with_transaction(&rpc_block, 1, tx);
+
+        // The header roots do not cover `from`, so only the sender check can reject this.
+        let err = build(BlockFetchMode::Json, tampered.clone(), &receipts, number).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::SenderMismatch { number: n, index: 1, claimed, recovered }
+                if n == number && claimed == forged && recovered == genuine
+        ));
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(number));
+
+        // Raw-RLP payloads carry no `from` to trust, so the check is not run for them.
+        build(BlockFetchMode::RawRlp, tampered, &receipts, number).unwrap();
+    }
+
+    #[test]
+    fn json_gas_used_is_derived_from_the_cumulative_counters() {
+        let (number, rpc_block, receipts) = json_fixture();
+        let genuine = build(BlockFetchMode::Json, rpc_block.clone(), &receipts, number).unwrap();
+
+        // The receipts root commits to the cumulative counter only, so a changed per-receipt
+        // `gas_used` passes every root check. It is overwritten, so the leaves, and with them the
+        // root, are the same as for an honest provider (and as in raw-RLP mode).
+        let mut forged_receipts = receipts.clone();
+        forged_receipts[1].gas_used += 1;
+        forged_receipts[0].gas_used = 0;
+        let canonical = build(BlockFetchMode::Json, rpc_block, &forged_receipts, number).unwrap();
+        assert_eq!(
+            simple_merkle_tree(&canonical).root(),
+            simple_merkle_tree(&genuine).root()
+        );
+
+        // Cumulative gas can only grow; a decrease is not a valid block.
+        let mut decreasing = receipts;
+        let (ReceiptEnvelope::Legacy(r)
+        | ReceiptEnvelope::Eip2930(r)
+        | ReceiptEnvelope::Eip1559(r)
+        | ReceiptEnvelope::Eip4844(r)
+        | ReceiptEnvelope::Eip7702(r)) = &mut decreasing[1].inner;
+        r.receipt.cumulative_gas_used = 1;
+        let err = canonicalize_gas_used(number, &mut decreasing).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::DecreasingCumulativeGas { number: n, index: 1, previous: 21_000, cumulative: 1 }
+                if n == number
+        ));
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(number));
+    }
+
+    #[test]
+    fn reported_tx_hash_must_match_the_block() {
+        let (number, rpc_block, receipts) = json_fixture();
+        build(BlockFetchMode::Json, rpc_block.clone(), &receipts, number).unwrap();
+
+        // The transactions root never reads the hash stored with the transaction. Forge it in the
+        // JSON, which is how a provider would, so the real deserialization path is exercised.
+        let genuine = *rpc_block
+            .transactions
+            .clone()
+            .into_transactions()
+            .next()
+            .unwrap()
+            .inner
+            .inner()
+            .tx_hash();
+        let forged = B256::repeat_byte(0xbb);
+        let mut json = serde_json::to_value(&rpc_block).unwrap();
+        json["transactions"][0]["hash"] = serde_json::json!(forged);
+        let tampered: Block = serde_json::from_value(json).unwrap();
+        let err = build(BlockFetchMode::Json, tampered, &receipts, number).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::TransactionHashMismatch { number: n, index: 0, reported, derived }
+                if n == number && reported == forged && derived == genuine
+        ));
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(number));
+    }
+
+    #[test]
+    fn a_corrupted_json_signature_fails_the_root_check_and_falls_back() {
+        let (number, rpc_block, receipts) = json_fixture();
+        let mut tx = rpc_block
+            .transactions
+            .clone()
+            .into_transactions()
+            .next()
+            .unwrap();
+        let claimed = tx.inner.signer();
+        let TxEnvelope::Legacy(signed) = tx.inner.inner().clone() else {
+            panic!("the first fixture transaction is legacy");
+        };
+        let (legacy, _, hash) = signed.into_parts();
+        let broken = Signature::new(U256::ZERO, U256::ZERO, false);
+        tx.inner = Recovered::new_unchecked(
+            TxEnvelope::Legacy(Signed::new_unchecked(legacy, broken, hash)),
+            claimed,
+        );
+        let tampered = with_transaction(&rpc_block, 0, tx);
+
+        // Sender recovery would fail for good on this signature, but it only runs once the roots
+        // verified, so a tampered payload is a per-peer inconsistency, not an unrecoverable block.
+        let err = build(BlockFetchMode::Json, tampered, &receipts, number).unwrap_err();
+        assert!(matches!(err, Error::BlockHeaderRootsMismatch(n) if n == number));
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert!(!err.is_unrecoverable());
+    }
+
     #[test]
     fn raw_path_rejects_inconsistent_input() {
         let (_, block, receipts) = fixture();
@@ -3076,6 +3747,76 @@ mod raw_rlp_tests {
     }
 
     #[test]
+    fn raw_path_rejects_decreasing_cumulative_gas_like_json_mode() {
+        let (_, block, mut receipts) = fixture();
+        let number = block.header.number;
+        let previous = receipts[0].cumulative_gas_used();
+        let (ReceiptEnvelope::Legacy(r)
+        | ReceiptEnvelope::Eip2930(r)
+        | ReceiptEnvelope::Eip1559(r)
+        | ReceiptEnvelope::Eip4844(r)
+        | ReceiptEnvelope::Eip7702(r)) = &mut receipts[1];
+        r.receipt.cumulative_gas_used = previous - 1;
+        let (raw_block, raw_receipts) = raw(&block, &receipts);
+
+        let err = rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::DecreasingCumulativeGas { number: n, index: 1, previous: p, cumulative: c }
+                    if n == number && p == previous && c == previous - 1
+            ),
+            "{err:?}"
+        );
+        assert!(err.inconsistent_block_payload_for_fallback());
+    }
+
+    #[test]
+    fn raw_path_rejects_an_empty_body_under_a_non_empty_header() {
+        // The header of the fixture block commits to two transactions; drop them and their receipts.
+        let (_, mut block, _) = fixture();
+        let number = block.header.number;
+        block.body.transactions.clear();
+        let (raw_block, raw_receipts) = raw(&block, &[]);
+        let (rpc_block, rpc_receipts) =
+            rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
+        assert!(rpc_receipts.is_empty());
+
+        let err = OrderedBlock::try_from_fetched_block(
+            CHAIN_ID,
+            rpc_block.clone(),
+            vec![],
+            number,
+            EncodingVersion::V1,
+        )
+        .expect_err("a truncated raw block must not pass as empty");
+        assert!(matches!(err, Error::BlockHeaderRootsMismatch(n) if n == number));
+    }
+
+    #[test]
+    fn raw_path_accepts_a_genuinely_empty_block() {
+        let (_, mut block, _) = fixture();
+        let number = block.header.number;
+        block.body.transactions.clear();
+        block.header.transactions_root = EMPTY_ROOT_HASH;
+        block.header.receipts_root = EMPTY_ROOT_HASH;
+        let (raw_block, raw_receipts) = raw(&block, &[]);
+        let (rpc_block, rpc_receipts) =
+            rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
+        assert!(rpc_receipts.is_empty());
+
+        let ordered = OrderedBlock::try_from_fetched_block(
+            CHAIN_ID,
+            rpc_block,
+            vec![],
+            number,
+            EncodingVersion::V1,
+        )
+        .unwrap();
+        assert!(ordered.items().is_empty());
+    }
+
+    #[test]
     fn fetch_mode_parses_and_defaults_to_json() {
         assert_eq!(BlockFetchMode::default(), BlockFetchMode::Json);
         assert_eq!(
@@ -3090,5 +3831,397 @@ mod raw_rlp_tests {
             Err(Error::UnknownFetchMode(_))
         ));
         assert_eq!(BlockFetchMode::RawRlp.to_string(), "raw-rlp");
+    }
+
+    // ---- limits on what an endpoint can make this client read and compute ----
+
+    fn rlp_list(items: &[Vec<u8>]) -> Vec<u8> {
+        let payload = items.concat();
+        let mut out = Vec::new();
+        alloy::rlp::Header {
+            list: true,
+            payload_length: payload.len(),
+        }
+        .encode(&mut out);
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// `[header, [n one-byte items], []]`: shaped like a block body, but not decodable as one.
+    fn undecodable_block_with(transactions: usize) -> Vec<u8> {
+        rlp_list(&[
+            rlp_list(&[vec![0x01]]),
+            rlp_list(&vec![vec![0x01]; transactions]),
+            rlp_list(&[]),
+        ])
+    }
+
+    #[test]
+    fn raw_transaction_count_reads_item_headers_only() {
+        assert_eq!(
+            raw_block_transaction_count(&undecodable_block_with(0), 10).unwrap(),
+            0
+        );
+        assert_eq!(
+            raw_block_transaction_count(&undecodable_block_with(7), 10).unwrap(),
+            7
+        );
+        // Counting stops at the cap.
+        assert_eq!(
+            raw_block_transaction_count(&undecodable_block_with(7), 3).unwrap(),
+            3
+        );
+
+        // A typed transaction is a string item of any length, and still counts once.
+        let typed = alloy::rlp::encode(Bytes::from(vec![0xaa; 300]));
+        let block = rlp_list(&[
+            rlp_list(&[vec![0x01]]),
+            rlp_list(&[typed.clone(), vec![0x01], typed]),
+            rlp_list(&[]),
+        ]);
+        assert_eq!(raw_block_transaction_count(&block, 10).unwrap(), 3);
+
+        // Shapes that are not a block body, and bodies cut short, are errors, not counts.
+        assert!(raw_block_transaction_count(&[0x01], 10).is_err());
+        assert!(raw_block_transaction_count(&rlp_list(&[vec![0x01]]), 10).is_err());
+        let block = undecodable_block_with(7);
+        assert!(raw_block_transaction_count(&block[..block.len() - 4], 10).is_err());
+    }
+
+    #[test]
+    fn raw_block_over_the_transaction_limit_is_refused_before_it_is_decoded() {
+        let block = undecodable_block_with(MAX_BLOCK_TRANSACTIONS + 1);
+
+        // Reaching the decoder would report `RawBlockDecode`: this is not a block.
+        let err = rpc_block_from_raw(9, &block, &[]).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    number: 9,
+                    what: "transactions",
+                    limit: MAX_BLOCK_TRANSACTIONS,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert!(err.is_block_level() && !err.is_unrecoverable());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(9));
+    }
+
+    #[test]
+    fn raw_receipts_over_the_limit_are_refused_before_the_block_is_looked_at() {
+        let (_, block, receipts) = fixture();
+        let (raw_block, _) = raw(&block, &receipts);
+        let too_many = vec![Bytes::new(); MAX_BLOCK_TRANSACTIONS + 1];
+        let err = rpc_block_from_raw(block.header.number, &raw_block, &too_many).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    what: "receipts",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    }
+
+    /// A legacy receipt carrying `logs` empty logs; the bloom is left zero, as only the count
+    /// matters here and a real one costs a hash per log.
+    fn receipt_with_logs(logs: usize) -> ReceiptEnvelope {
+        let empty = PrimitiveLog {
+            address: address!("5FbDB2315678afecb367f032d93F642f64180aa3"),
+            data: LogData::new_unchecked(vec![], Bytes::new()),
+        };
+        ReceiptEnvelope::Legacy(alloy::consensus::ReceiptWithBloom {
+            receipt: Receipt {
+                status: true.into(),
+                cumulative_gas_used: 21_000,
+                logs: vec![empty; logs],
+            },
+            logs_bloom: alloy::primitives::Bloom::ZERO,
+        })
+    }
+
+    #[test]
+    fn raw_logs_over_the_limit_are_refused_before_any_sender_is_recovered() {
+        let signer = PrivateKeySigner::random();
+        let TxEnvelope::Legacy(signed) = signed_legacy(&signer, 1) else {
+            unreachable!()
+        };
+        let (tx, _, _) = signed.into_parts();
+        // A signature no sender can be recovered from: reaching recovery is `SenderRecovery`.
+        let unrecoverable =
+            TxEnvelope::Legacy(tx.into_signed(Signature::new(U256::ZERO, U256::ZERO, false)));
+        let block = ConsensusBlock {
+            header: ConsensusHeader {
+                number: 77,
+                ..Default::default()
+            },
+            body: BlockBody {
+                transactions: vec![unrecoverable],
+                ommers: vec![],
+                withdrawals: None,
+            },
+        };
+
+        // Control: with a sane receipt the block does reach sender recovery.
+        let (raw_block, raw_receipts) = raw(&block, &[receipt_with_logs(1)]);
+        assert!(matches!(
+            rpc_block_from_raw(77, &raw_block, &raw_receipts),
+            Err(Error::SenderRecovery(77, 0, _))
+        ));
+
+        let (raw_block, raw_receipts) = raw(&block, &[receipt_with_logs(MAX_BLOCK_LOGS + 1)]);
+        let err = rpc_block_from_raw(77, &raw_block, &raw_receipts).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    number: 77,
+                    what: "logs",
+                    limit: MAX_BLOCK_LOGS,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn json_block_over_the_count_limits_is_refused_before_any_work() {
+        let (number, block, receipts) = json_fixture();
+        let tx = block
+            .transactions
+            .clone()
+            .into_transactions()
+            .next()
+            .unwrap();
+
+        // Counts that agree with each other, so nothing but the limit can reject this.
+        let many = Block {
+            transactions: BlockTransactions::Full(vec![tx; MAX_BLOCK_TRANSACTIONS + 1]),
+            ..block.clone()
+        };
+        let err = build(
+            BlockFetchMode::Json,
+            many,
+            &vec![receipts[0].clone(); MAX_BLOCK_TRANSACTIONS + 1],
+            number,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    what: "transactions",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+
+        let err = build(
+            BlockFetchMode::Json,
+            block.clone(),
+            &vec![receipts[0].clone(); MAX_BLOCK_TRANSACTIONS + 1],
+            number,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    what: "receipts",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+
+        let mut heavy = receipts.clone();
+        let ReceiptEnvelope::Eip1559(with_bloom) = &mut heavy[1].inner else {
+            unreachable!("the fixture's second receipt is EIP-1559")
+        };
+        let log = with_bloom.receipt.logs[0].clone();
+        with_bloom.receipt.logs = vec![log; MAX_BLOCK_LOGS + 1];
+        let err = build(BlockFetchMode::Json, block.clone(), &heavy, number).unwrap_err();
+        assert!(
+            matches!(err, Error::BlockPayloadTooLarge { what: "logs", .. }),
+            "{err}"
+        );
+
+        // And the genuine block is still accepted.
+        build(BlockFetchMode::Json, block, &receipts, number).unwrap();
+    }
+
+    #[test]
+    fn log_count_adds_up_logs_across_receipts() {
+        let receipts = [
+            receipt_with_logs(0),
+            receipt_with_logs(3),
+            receipt_with_logs(4),
+        ];
+        assert_eq!(log_count(receipts.iter()), 7);
+        assert_eq!(log_count(std::iter::empty::<&ReceiptEnvelope>()), 0);
+    }
+
+    // ---- the HTTP response cap ----
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Read one HTTP request off `socket`, body included, so closing afterwards cannot reset the
+    /// connection before the client has read the reply.
+    async fn read_request(socket: &mut tokio::net::TcpStream) {
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = socket.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                return;
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if data.len() >= end + 4 + length {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// An HTTP endpoint that answers its first request with `reply` verbatim.
+    async fn serve_once(reply: Vec<u8>) -> Url {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            let _ = socket.write_all(&reply).await;
+            let _ = socket.shutdown().await;
+        });
+        url
+    }
+
+    const TEST_RESPONSE_LIMIT: usize = 1024;
+
+    async fn request_against(reply: Vec<u8>) -> Result<ResponsePacket, Error> {
+        let transport = CappedHttp {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            url: serve_once(reply).await,
+            max_response_size: TEST_RESPONSE_LIMIT,
+        };
+        let request = alloy::rpc::json_rpc::Request::new(
+            "eth_blockNumber",
+            alloy::rpc::json_rpc::Id::Number(1),
+            (),
+        )
+        .serialize()
+        .unwrap();
+        transport
+            .request(RequestPacket::from(request))
+            .await
+            .map_err(Error::from)
+    }
+
+    fn http_reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut reply =
+            format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n").into_bytes();
+        reply.extend_from_slice(body);
+        reply
+    }
+
+    #[tokio::test]
+    async fn http_reply_within_the_cap_is_read_whole() {
+        let body = br#"{"jsonrpc":"2.0","id":1,"result":"0x10"}"#;
+        let headers = format!("Content-Length: {}\r\n", body.len());
+        request_against(http_reply("200 OK", &headers, body))
+            .await
+            .expect("a small reply is served");
+    }
+
+    #[tokio::test]
+    async fn http_reply_declaring_more_than_the_cap_is_refused_unread() {
+        // Only ten bytes follow the header, so a refusal can only have come from the declared
+        // length.
+        let reply = http_reply(
+            "200 OK",
+            &format!("Content-Length: {}\r\n", TEST_RESPONSE_LIMIT + 1),
+            b"0123456789",
+        );
+        let err = request_against(reply).await.unwrap_err();
+        assert!(err.is_oversized_response(), "{err}");
+        // Not a verdict on a block: the cap covers every HTTP call.
+        assert!(!err.inconsistent_block_payload_for_fallback());
+        assert!(err.is_block_level() && !err.is_rate_limited());
+        assert!(!anyhow_chain_is_inconsistent_block_payload(
+            &anyhow::Error::new(err)
+        ));
+    }
+
+    #[tokio::test]
+    async fn http_reply_streamed_past_the_cap_is_abandoned() {
+        // No Content-Length: the size only shows as the chunks arrive.
+        let mut body = Vec::new();
+        for _ in 0..4 {
+            body.extend_from_slice(b"200\r\n");
+            body.extend_from_slice(&[b' '; 0x200]);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"0\r\n\r\n");
+        let err = request_against(http_reply(
+            "200 OK",
+            "Transfer-Encoding: chunked\r\n",
+            &body,
+        ))
+        .await
+        .unwrap_err();
+        assert!(err.is_oversized_response(), "{err}");
+    }
+
+    #[tokio::test]
+    async fn http_error_status_keeps_the_classification_alloy_gave_it() {
+        let err = request_against(http_reply(
+            "429 Too Many Requests",
+            "Content-Length: 4\r\n",
+            b"slow",
+        ))
+        .await
+        .unwrap_err();
+        assert!(err.is_rate_limited(), "{err}");
+        assert!(!err.is_oversized_response());
+    }
+
+    #[test]
+    fn error_bodies_are_cut_to_a_few_kib_without_splitting_a_character() {
+        // 3-byte characters: the cut at 4096 bytes lands in the middle of one.
+        let body = "€".repeat(MAX_ERROR_TEXT);
+        let text = body_text(body.as_bytes());
+        assert!(text.ends_with('…') && text.len() <= MAX_ERROR_TEXT + '…'.len_utf8());
+        assert!(!text.contains('\u{fffd}'));
+        assert_eq!(body_text(b"short"), "short");
+    }
+
+    #[test]
+    fn only_a_block_the_endpoints_answered_for_counts_as_block_level() {
+        assert!(Error::FailedToGetBlock(1).is_block_level());
+        assert!(Error::FailedToGetReceipts(1).is_block_level());
+        assert!(Error::BlockHeaderRootsMismatch(1).is_block_level());
+        assert!(Error::RawBlockDecode(1, String::new()).is_block_level());
+        assert!(!Error::ClientError(anyhow::anyhow!("timed out")).is_block_level());
+        assert!(!Error::NoWalletConfigured.is_block_level());
+        assert!(!Error::ChainIdChanged {
+            expected: 1,
+            got: 2
+        }
+        .is_block_level());
     }
 }

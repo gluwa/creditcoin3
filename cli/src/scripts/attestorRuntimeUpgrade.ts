@@ -113,11 +113,9 @@ async function setCode(api: ApiPromise, wasmPath: string, sudoUri: string): Prom
                     return;
                 }
             }
-            if (!events.some(({ event }) => api.events.system.CodeUpdated.is(event))) {
-                unsub?.();
-                reject(new Error('setCode was included without a CodeUpdated event'));
-                return;
-            }
+            // No CodeUpdated check here: the API can switch to the new runtime's metadata before
+            // it decodes this block's events (written by the old runtime), leaving `events`
+            // empty. The caller checks that spec_version went up instead.
             unsub?.();
             resolve(status.asInBlock.toHex());
         })
