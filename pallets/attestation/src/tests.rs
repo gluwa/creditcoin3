@@ -5981,6 +5981,10 @@ fn on_supported_chain_removed_cleans_up_storage_and_chills_attestors() {
         ChainAttestationInterval::<Test>::insert(SUPPORTED_CHAIN_KEY, dummy_val as u64);
         PendingAttestationInterval::<Test>::insert(SUPPORTED_CHAIN_KEY, dummy_val as u64);
         AttestationCheckpointInterval::<Test>::insert(SUPPORTED_CHAIN_KEY, dummy_val);
+        ChainElectionPolicy::<Test>::insert(
+            SUPPORTED_CHAIN_KEY,
+            crate::AttestorElectionPolicy::AuthorizedOnly,
+        );
 
         // Remove supported chain
         assert_ok!(SupportedChains::remove_chain(
@@ -6051,6 +6055,9 @@ fn on_supported_chain_removed_cleans_up_storage_and_chills_attestors() {
             <Test as Config>::DefaultAttestationsPerCheckpoint::get()
         );
         assert_eq!(LastCheckpoint::<Test>::get(SUPPORTED_CHAIN_KEY), None);
+        assert!(!ChainElectionPolicy::<Test>::contains_key(
+            SUPPORTED_CHAIN_KEY
+        ));
 
         System::assert_has_event(
             crate::Event::ClearedStorageForRemovedChain(SUPPORTED_CHAIN_KEY).into(),
