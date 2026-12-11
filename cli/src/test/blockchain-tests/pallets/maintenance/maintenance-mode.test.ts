@@ -207,7 +207,7 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
 
     testIf(
         IS_LOCAL_NODE,
-        'a maintenance operator enters safe mode and runs tx-pause without sudo',
+        'a maintenance operator halts the network without sudo but only root lifts it',
         async () => {
             // Not on the list yet.
             expect(await inBlock(api.tx.safeMode.forceEnter(), operator)).toEqual('BadOrigin');
@@ -228,7 +228,9 @@ describeIf((global as any).CREDITCOIN_HAS_SUDO, 'maintenance mode', (): void => 
             expect(await inBlock(api.tx.txPause.pause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
             await transferPausedIs(true);
             await expectRefused(transfer(), user);
-            expect(await inBlock(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE), operator)).toBeNull();
+            // Only root lifts a pause, too.
+            expect(await inBlock(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE), operator)).toEqual('BadOrigin');
+            await sudo(api.tx.txPause.unpause(TRANSFER_KEEP_ALIVE));
             await transferPausedIs(false);
             expect(await inBlock(transfer(), user)).toBeNull();
 

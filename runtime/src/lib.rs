@@ -521,8 +521,9 @@ impl pallet_membership::Config<MaintenanceOperatorsInstance> for Runtime {
     type WeightInfo = pallet_membership::weights::SubstrateWeight<Self>;
 }
 
-/// Root or a `MaintenanceOperators` member: may enter and extend safe mode and pause and unpause
-/// calls. Only root exits safe mode early, so an operator cannot undo a safe mode root entered.
+/// Root or a `MaintenanceOperators` member: may enter and extend safe mode and pause calls. Only
+/// root lifts a halt (safe mode exit, tx-pause unpause), so an operator can stop the network but
+/// never reopen it.
 type EnsureRootOrMaintenanceOperator = frame_support::traits::EitherOfDiverse<
     frame_system::EnsureRoot<AccountId>,
     frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
@@ -561,7 +562,7 @@ impl pallet_tx_pause::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type RuntimeCall = RuntimeCall;
     type PauseOrigin = EnsureRootOrMaintenanceOperator;
-    type UnpauseOrigin = EnsureRootOrMaintenanceOperator;
+    type UnpauseOrigin = frame_system::EnsureRoot<AccountId>;
     type WhitelistedCalls = TxPauseWhitelist;
     type MaxNameLen = ConstU32<256>;
     type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
@@ -3713,8 +3714,12 @@ mod maintenance_tests {
                 TxPause::pause(op.clone(), name("Sudo", "sudo")),
                 pallet_tx_pause::Error::<Runtime>::Unpausable
             );
+            assert_noop!(
+                TxPause::unpause(op.clone(), name("Balances", "transfer_keep_alive")),
+                DispatchError::BadOrigin
+            );
             assert_ok!(TxPause::unpause(
-                op.clone(),
+                RuntimeOrigin::root(),
                 name("Balances", "transfer_keep_alive")
             ));
             assert!(Filter::contains(&transfer()));
