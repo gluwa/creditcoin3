@@ -497,8 +497,9 @@ impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelist 
 }
 
 parameter_types! {
-    /// How long safe mode stays on after `force_enter`, and how much `force_extend` adds. It
-    /// lifts itself when the time runs out, so a lost sudo key cannot leave the chain halted.
+    /// How long safe mode stays on after `force_enter`, and how much root's `force_extend` adds.
+    /// It lifts itself when the time runs out, so a halt an operator starts ends without root
+    /// unless the operator enters it again.
     pub const SafeModeDuration: BlockNumber = DAYS;
     pub const MaxMaintenanceOperators: u32 = 3;
 }
@@ -521,16 +522,16 @@ impl pallet_membership::Config<MaintenanceOperatorsInstance> for Runtime {
     type WeightInfo = pallet_membership::weights::SubstrateWeight<Self>;
 }
 
-/// Root or a `MaintenanceOperators` member: may enter and extend safe mode and pause calls. Only
-/// root lifts a halt (safe mode exit, tx-pause unpause), so an operator can stop the network but
-/// never reopen it.
+/// Root or a `MaintenanceOperators` member: may enter safe mode and pause calls. Only root extends
+/// safe mode or lifts a halt (safe mode exit, tx-pause unpause), so an operator can stop the
+/// network but never reopen it or keep it stopped past `SafeModeDuration` in one go.
 type EnsureRootOrMaintenanceOperator = frame_support::traits::EitherOfDiverse<
     frame_system::EnsureRoot<AccountId>,
     frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
 >;
 
-/// [`EnsureRootOrMaintenanceOperator`] for safe mode's `force_enter`/`force_extend`, which take
-/// the duration as the origin's success value.
+/// [`EnsureRootOrMaintenanceOperator`] for safe mode's `force_enter`, which takes the duration as
+/// the origin's success value.
 type EnsureRootOrMaintenanceOperatorForSafeMode = frame_support::traits::EitherOf<
     frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>,
     frame_support::traits::MapSuccess<
@@ -551,7 +552,7 @@ impl pallet_safe_mode::Config for Runtime {
     type ExtendDepositAmount = ();
     type ReleaseDelay = ();
     type ForceEnterOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
-    type ForceExtendOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
+    type ForceExtendOrigin = frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>;
     type ForceExitOrigin = frame_system::EnsureRoot<AccountId>;
     type ForceDepositOrigin = frame_system::EnsureRoot<AccountId>;
     type Notify = ();
@@ -3694,7 +3695,9 @@ mod maintenance_tests {
                 pallet_safe_mode::EnteredUntil::<Runtime>::get(),
                 Some(1 + SafeModeDuration::get())
             );
-            assert_ok!(SafeMode::force_extend(op.clone()));
+            // Only root extends, so an operator cannot stretch a halt indefinitely.
+            assert_noop!(SafeMode::force_extend(op.clone()), DispatchError::BadOrigin);
+            assert_ok!(SafeMode::force_extend(RuntimeOrigin::root()));
             assert_eq!(
                 pallet_safe_mode::EnteredUntil::<Runtime>::get(),
                 Some(1 + 2 * SafeModeDuration::get())
