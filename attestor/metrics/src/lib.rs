@@ -374,15 +374,18 @@ impl Metrics {
             .map(|info| info.height)
             .unwrap_or(config.genesis);
 
-        // Export the failure series at 0 so increase() sees the first failure.
-        drop(
-            metrics
-                .0
-                .metrics_error
-                .get_or_create(&labels::LabelFailedState {
-                    failed_state: labels::FailedState::BalanceFetch,
-                }),
-        );
+        // Export these failure series at 0 so increase() sees the first failure.
+        for failed_state in [
+            labels::FailedState::BalanceFetch,
+            labels::FailedState::UnknownAttestorVotes,
+        ] {
+            drop(
+                metrics
+                    .0
+                    .metrics_error
+                    .get_or_create(&labels::LabelFailedState { failed_state }),
+            );
+        }
 
         metrics.set_attestation_finalized(attestation_latest_cc3);
         metrics.set_attestation_local(attestation_latest_cc3);
@@ -648,6 +651,17 @@ impl Metrics {
             .inc();
     }
 
+    /// Count a gossiped vote dropped because no BLS key is known for the attestor it names.
+    /// Counted rather than logged per vote: anyone on the topic can send them.
+    pub fn increase_unknown_attestor_vote_count(&self) {
+        self.0
+            .metrics_error
+            .get_or_create(&labels::LabelFailedState {
+                failed_state: labels::FailedState::UnknownAttestorVotes,
+            })
+            .inc();
+    }
+
     /// Count a failed or timed-out attestor balance read.
     pub fn increase_balance_fetch_failure_count(&self) {
         self.0
@@ -775,6 +789,8 @@ mod labels {
         GossipsubUnsupportedPeer,
         /// A failed or timed-out read of the attestor account balance.
         BalanceFetch,
+        /// A gossiped vote dropped because no BLS key is known for the attestor it names.
+        UnknownAttestorVotes,
     }
 
     #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -840,5 +856,19 @@ mod tests {
         metrics.increase_balance_fetch_failure_count();
         let encoded = metrics.encode();
         assert!(encoded.contains(&format!("{failures} 1\n")), "{encoded}");
+    }
+
+    #[test]
+    fn unknown_attestor_votes_start_at_zero_and_count() {
+        let metrics = metrics();
+        let dropped = "failed_states_total{failed_state=\"UnknownAttestorVotes\"}";
+
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{dropped} 0\n")), "{encoded}");
+
+        metrics.increase_unknown_attestor_vote_count();
+        metrics.increase_unknown_attestor_vote_count();
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{dropped} 2\n")), "{encoded}");
     }
 }
