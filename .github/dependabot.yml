@@ -78,6 +78,7 @@ updates:
       - "/precompiles/chain-info"
       - "/precompiles/block-prover"
       - "/precompiles/ed25519-verifier"
+      - "/precompiles/pq-signatures"
       - "/precompiles/sr25519-verifier"
       - "/precompiles/substrate-transfer"
       - "/proof-gen-api-server"
