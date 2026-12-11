@@ -369,6 +369,10 @@ async fn handle_submission_result(
             read_cleanup_marker(shared, &last_heads)
         })
         .await;
+        // The wait also ends on shutdown; a stopping attestor must not submit or re-inject.
+        if shared.token.is_cancelled() {
+            return;
+        }
     }
 
     // Stashed quorums were validated against the threshold / active set *at stash time*; either
