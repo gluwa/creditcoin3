@@ -14,6 +14,7 @@ members = [
     "primitives/user",
     "precompiles/chain-info",
     "precompiles/ed25519-verifier",
+    "precompiles/pq-signatures",
     "precompiles/sr25519-verifier",
     "precompiles/substrate-transfer",
     "precompiles/block-prover",
@@ -96,6 +97,12 @@ hex = { version = "0.4.3", default-features = false }
 hex-literal = { version = "0.4.1", default-features = false }
 impl-trait-for-tuples = { version = "0.2.2" }
 jsonrpsee = { version = "0.24.7", default-features = false }
+# Pinned exactly: post-quantum signature verification in the runtime. Portable backend only.
+# 0.0.11+ pull libcrux-platform 0.0.4, which needs a newer toolchain than 1.88 on x86_64.
+libcrux-ml-dsa = { version = "=0.0.10", default-features = false, features = [
+    "mldsa65",
+    "mldsa87",
+] }
 libsecp256k1 = { version = "0.7", default-features = false }
 log = { version = "0.4.21", default-features = false }
 num_enum = { version = "0.5.3", default-features = false }
@@ -300,6 +307,7 @@ pallet-evm-precompile-block-prover = { path = "precompiles/block-prover", defaul
 pallet-evm-precompile-chain-info = { path = "precompiles/chain-info", default-features = false }
 # Signature verifier
 pallet-evm-precompile-ed25519-verifier = { path = "precompiles/ed25519-verifier", default-features = false }
+pallet-evm-precompile-pq-signatures = { path = "precompiles/pq-signatures", default-features = false }
 pallet-evm-precompile-sr25519-verifier = { path = "precompiles/sr25519-verifier", default-features = false }
 # Substrate transfer
 pallet-evm-precompile-substrate-transfer = { path = "precompiles/substrate-transfer", default-features = false }

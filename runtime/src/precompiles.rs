@@ -8,6 +8,9 @@ use pallet_evm_precompile_bn128::{Bn128Add, Bn128Mul, Bn128Pairing};
 use pallet_evm_precompile_chain_info::ChainInfoPrecompile;
 use pallet_evm_precompile_ed25519_verifier::Ed25519VerifierPrecompile;
 use pallet_evm_precompile_modexp::Modexp;
+use pallet_evm_precompile_pq_signatures::{
+    FalconCore, FalconHashToPointShake256, VerifyMlDsa65, VerifyMlDsa87,
+};
 use pallet_evm_precompile_sha3fips::Sha3FIPS256;
 use pallet_evm_precompile_simple::{ECRecover, ECRecoverPublicKey, Identity, Ripemd160, Sha256};
 use pallet_evm_precompile_sr25519_verifier::Sr25519VerifierPrecompile;
@@ -39,7 +42,7 @@ type NonEthereumPrecompileChecks = (CallableByContract, CallableByPrecompile);
 // caller's side. If you narrow either tuple, decide deliberately whether delegated EOAs belong on
 // the permitted side of that filter.
 
-/// Upper bound on the Creditcoin-precompile numeric address band (covers 4049–5050 today with room above).
+/// Upper bound on the Creditcoin-precompile numeric address band (covers 4049–5053 today with room above).
 ///
 /// Addresses from `AddressU64<1>` through this exclusive band are routed through the tuple below;
 /// callers outside `[1, MAX_PRECOMPILE_NUM]` skip the fragment (same pattern as Moonbeam's 1–4095 range).
@@ -55,6 +58,9 @@ type GluwaPrecompilesInner<R> = (
     PrecompileAt<AddressU64<6>, Bn128Add, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<7>, Bn128Mul, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<8>, Bn128Pairing, EthereumPrecompilesChecks>,
+    // EIP-8051 (draft): ML-DSA verification at its provisional addresses.
+    PrecompileAt<AddressU64<0x25>, VerifyMlDsa65<R>, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<0x26>, VerifyMlDsa87<R>, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<1024>, Sha3FIPS256<R, ()>, NonEthereumPrecompileChecks>,
     PrecompileAt<AddressU64<1025>, ECRecoverPublicKey, NonEthereumPrecompileChecks>,
     PrecompileAt<AddressU64<4049>, SubstrateTransferPrecompile<R, ()>, NonEthereumPrecompileChecks>,
@@ -63,6 +69,9 @@ type GluwaPrecompilesInner<R> = (
     PrecompileAt<AddressU64<4052>, AttestorStashPrecompile<R>, NonEthereumPrecompileChecks>,
     PrecompileAt<AddressU64<5049>, Sr25519VerifierPrecompile<R>, NonEthereumPrecompileChecks>,
     PrecompileAt<AddressU64<5050>, Ed25519VerifierPrecompile<R>, NonEthereumPrecompileChecks>,
+    // EIP-8052 (draft): Falcon-512 verification. EIP-8052 has no addresses yet.
+    PrecompileAt<AddressU64<5052>, FalconHashToPointShake256<R>, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<5053>, FalconCore<R>, EthereumPrecompilesChecks>,
 );
 
 /// Installed [`PrecompileSet`](pallet_evm::PrecompileSet) type for Creditcoin runtime.
