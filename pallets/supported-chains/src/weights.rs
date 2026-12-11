@@ -60,17 +60,19 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::TargetSampleSize` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Attestation::AttestationChainGenesisBlockNumber` (r:0 w:1)
 	/// Proof: `Attestation::AttestationChainGenesisBlockNumber` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Attestation::ChainElectionPolicy` (r:0 w:1)
+	/// Proof: `Attestation::ChainElectionPolicy` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `SupportedChains::SupportedChains` (r:0 w:1)
 	/// Proof: `SupportedChains::SupportedChains` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn register_chain() -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `437`
 		//  Estimated: `3902`
-		// Minimum execution time: 75_200_000 picoseconds.
-		Weight::from_parts(111_801_000, 0)
+		// Minimum execution time: 80_990_000 picoseconds.
+		Weight::from_parts(91_700_000, 0)
 			.saturating_add(Weight::from_parts(0, 3902))
 			.saturating_add(T::DbWeight::get().reads(7))
-			.saturating_add(T::DbWeight::get().writes(12))
+			.saturating_add(T::DbWeight::get().writes(13))
 	}
 	/// Storage: `SupportedChains::SupportedChains` (r:1 w:1)
 	/// Proof: `SupportedChains::SupportedChains` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -86,8 +88,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `462`
 		//  Estimated: `3927`
-		// Minimum execution time: 44_540_000 picoseconds.
-		Weight::from_parts(61_020_000, 0)
+		// Minimum execution time: 39_120_000 picoseconds.
+		Weight::from_parts(42_660_000, 0)
 			.saturating_add(Weight::from_parts(0, 3927))
 			.saturating_add(T::DbWeight::get().reads(5))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -108,8 +110,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `711`
 		//  Estimated: `4176`
-		// Minimum execution time: 56_160_000 picoseconds.
-		Weight::from_parts(75_120_000, 0)
+		// Minimum execution time: 55_860_000 picoseconds.
+		Weight::from_parts(58_400_000, 0)
 			.saturating_add(Weight::from_parts(0, 4176))
 			.saturating_add(T::DbWeight::get().reads(6))
 			.saturating_add(T::DbWeight::get().writes(5))
@@ -166,6 +168,8 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `Attestation::PendingTargetSampleSize` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Attestation::PendingAttestationInterval` (r:0 w:1)
 	/// Proof: `Attestation::PendingAttestationInterval` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Attestation::ChainElectionPolicy` (r:0 w:1)
+	/// Proof: `Attestation::ChainElectionPolicy` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Attestation::LastCheckpoint` (r:0 w:1)
 	/// Proof: `Attestation::LastCheckpoint` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Attestation::AttestationRetentionDuration` (r:0 w:1)
@@ -176,12 +180,12 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Proof: `SupportedChains::ChainIdAndNameToUniqKey` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn remove_chain() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1166`
-		//  Estimated: `4631`
-		// Minimum execution time: 164_681_000 picoseconds.
-		Weight::from_parts(229_881_000, 0)
-			.saturating_add(Weight::from_parts(0, 4631))
+		//  Measured:  `1132`
+		//  Estimated: `4597`
+		// Minimum execution time: 162_100_000 picoseconds.
+		Weight::from_parts(191_460_000, 0)
+			.saturating_add(Weight::from_parts(0, 4597))
 			.saturating_add(T::DbWeight::get().reads(9))
-			.saturating_add(T::DbWeight::get().writes(25))
+			.saturating_add(T::DbWeight::get().writes(26))
 	}
 }

@@ -38,6 +38,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'RegisterChain', (): void 
                         null,
                         encoding,
                         null,
+                        'OpenToAny',
                     ),
                 )
                 .signAndSend(root, { nonce }, async ({ dispatchError, events, status }) => {

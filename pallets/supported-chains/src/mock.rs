@@ -71,6 +71,7 @@ impl supported_chains::Config for Test {
     type RuntimeEvent = RuntimeEvent;
     type WeightInfo = supported_chains::weights::WeightInfo<Test>;
     type EventListeners = ();
+    type ElectionPolicy = u8;
     type ChainRegistrationHandler = DummyRegistrationHandler;
     type DefaultMaturityStrategy = DefaultMaturityStrategy;
     type OperatorsOrigin = EnsureRootOrOperators;
@@ -99,7 +100,9 @@ impl pallet_membership::Config<OperatorsInstance> for Test {
 
 pub struct DummyRegistrationHandler;
 
-impl supported_chains_primitives::provider::OnRegisterChainProvider for DummyRegistrationHandler {
+impl<P> supported_chains_primitives::provider::OnRegisterChainProvider<P>
+    for DummyRegistrationHandler
+{
     fn on_register_chain(
         _chain_key: ChainKey,
         _chain_id: ChainId,
@@ -111,6 +114,7 @@ impl supported_chains_primitives::provider::OnRegisterChainProvider for DummyReg
         _max_invulnerables: Option<u32>,
         _attestation_chain_genesis_block_number: Option<u64>,
         _encoding: ChainEncodingVersion,
+        _election_policy: P,
     ) -> Result<(), &'static str> {
         Ok(())
     }

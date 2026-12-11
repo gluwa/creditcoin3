@@ -117,6 +117,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'commitAttestation on a su
                 GENESIS,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
         expect(dispatchErrorName(api, registration.innerError)).toBeNull();

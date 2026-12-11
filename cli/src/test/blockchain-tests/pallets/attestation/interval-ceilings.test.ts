@@ -35,6 +35,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'Attestation interval ceil
                 null,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
 

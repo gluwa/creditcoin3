@@ -64,7 +64,19 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'swapMember', (): void => 
         const nonce = await api.rpc.system.accountNextIndex(operator2.address);
         return new Promise((resolve, reject): void => {
             const unsubscribe = api.tx.supportedChains
-                .registerChain(chainId, `Test Chain ${chainId}`, null, null, null, null, null, null, 'V1', null)
+                .registerChain(
+                    chainId,
+                    `Test Chain ${chainId}`,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    'V1',
+                    null,
+                    'OpenToAny',
+                )
                 .signAndSend(operator2, { nonce }, async ({ dispatchError, events, status }) => {
                     // note: also checks for dispatch error(s)
                     await extractFee(resolve, reject, unsubscribe, api, dispatchError, events, status);
