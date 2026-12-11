@@ -23,6 +23,7 @@ struct Config {
     eth_rps: Option<std::num::NonZeroU32>,
     eth_max_concurrency: Option<std::num::NonZeroUsize>,
     eth_head_poll_secs: Option<std::num::NonZeroU64>,
+    eth_block_limits: eth::BlockLimits,
     cc3_url: attestor::secret::RpcSecret,
     start_height: Option<attestor_primitives::Height>,
     attestation_interval: Option<std::num::NonZero<attestor_primitives::Height>>,
@@ -88,6 +89,9 @@ struct ConfigFileEth {
     rps: Option<std::num::NonZeroU32>,
     max_concurrency: Option<std::num::NonZeroUsize>,
     head_poll_secs: Option<std::num::NonZeroU64>,
+    max_block_transactions: Option<std::num::NonZeroUsize>,
+    max_block_logs: Option<std::num::NonZeroUsize>,
+    max_response_bytes: Option<std::num::NonZeroUsize>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -314,6 +318,45 @@ impl Config {
                     .value_parser(clap::value_parser!(std::num::NonZeroU64)),
             )
             .arg(
+                clap::arg!(--"eth-max-block-transactions" <COUNT>)
+                    .help("Most transactions accepted in one source block")
+                    .long_help(
+                        "Most transactions, and so receipts, accepted in one source block. A \
+                        block over it is refused by every endpoint alike, so attestation stops at \
+                        a real block that large. Also bounds the work one reply can cost. Raise it \
+                        only for a chain that produces such blocks, on every service that fetches \
+                        them. Defaults to 50000",
+                    )
+                    .env("ATTESTOR_ETH_MAX_BLOCK_TRANSACTIONS")
+                    .required(false)
+                    .value_parser(clap::value_parser!(std::num::NonZeroUsize)),
+            )
+            .arg(
+                clap::arg!(--"eth-max-block-logs" <COUNT>)
+                    .help("Most logs accepted across one source block's receipts")
+                    .long_help(
+                        "Most logs accepted across the receipts of one source block; see \
+                        --eth-max-block-transactions. On a high-gas chain cheap logs can fill a \
+                        block past the default. Defaults to 500000",
+                    )
+                    .env("ATTESTOR_ETH_MAX_BLOCK_LOGS")
+                    .required(false)
+                    .value_parser(clap::value_parser!(std::num::NonZeroUsize)),
+            )
+            .arg(
+                clap::arg!(--"eth-max-response-bytes" <BYTES>)
+                    .help("Largest Eth RPC reply accepted, in bytes")
+                    .long_help(
+                        "Largest Eth RPC reply accepted, in bytes: an HTTP body or a websocket \
+                        message. A block whose receipts need a larger reply cannot be fetched; \
+                        see --eth-max-block-transactions. Also bounds the memory one reply can \
+                        take. Defaults to 134217728 (128 MiB)",
+                    )
+                    .env("ATTESTOR_ETH_MAX_RESPONSE_BYTES")
+                    .required(false)
+                    .value_parser(clap::value_parser!(std::num::NonZeroUsize)),
+            )
+            .arg(
                 clap::arg!(--"cc3-url" <URL>)
                     .help("CC3 RPC url")
                     .long_help(
@@ -497,6 +540,32 @@ impl Config {
             .copied()
             .or(config_file.eth.head_poll_secs);
 
+        let limit = |arg: &str, file: Option<std::num::NonZeroUsize>, default: usize| {
+            matches
+                .get_one::<std::num::NonZeroUsize>(arg)
+                .copied()
+                .or(file)
+                .map_or(default, std::num::NonZeroUsize::get)
+        };
+        let defaults = eth::BlockLimits::default();
+        let eth_block_limits = eth::BlockLimits {
+            max_transactions: limit(
+                "eth-max-block-transactions",
+                config_file.eth.max_block_transactions,
+                defaults.max_transactions,
+            ),
+            max_logs: limit(
+                "eth-max-block-logs",
+                config_file.eth.max_block_logs,
+                defaults.max_logs,
+            ),
+            max_response_bytes: limit(
+                "eth-max-response-bytes",
+                config_file.eth.max_response_bytes,
+                defaults.max_response_bytes,
+            ),
+        };
+
         let cc3_url = match matches.get_one::<url::Url>("cc3-url") {
             Some(url) => url.clone(),
             None => config_file
@@ -538,6 +607,7 @@ impl Config {
             eth_rps,
             eth_max_concurrency,
             eth_head_poll_secs,
+            eth_block_limits,
             cc3_url,
             start_height,
             attestation_interval,
@@ -668,6 +738,17 @@ async fn main() -> anyhow::Result<()> {
         .try_init();
 
     // --------------------------------------* Configuration *-------------------------------------
+
+    // Before any Eth client is built: connections take the reply cap when they are dialled.
+    eth::set_block_limits(args.eth_block_limits).map_err(|set| {
+        anyhow::anyhow!("source block limits were already fixed at {set:?} before startup")
+    })?;
+    if args.eth_block_limits != eth::BlockLimits::default() {
+        tracing::warn!(
+            limits = ?args.eth_block_limits,
+            "📦 source block limits changed from the defaults"
+        );
+    }
 
     let eth_url = match args.mode {
         RunMode::Attest { eth_url } => eth_url,

@@ -162,6 +162,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Per-chain cache sizing is expressed in the YAML config only, like
                 // `eth_rpc_fallback_urls`. Legacy single-chain mode takes the defaults.
                 cache: proof_gen_api_server::config::ChainCacheConfig::default(),
+                // Block limits too: YAML only; legacy single-chain mode takes the defaults.
+                block_limits: eth::BlockLimits::default(),
             }],
             max_batch_size: args.max_batch_size,
             max_batch_span: args.max_batch_span,
@@ -171,6 +173,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // MAX_IN_FLIGHT_REQUESTS / MAX_IN_FLIGHT_PER_CHAIN / REQUEST_TIMEOUT_SECS override YAML.
     let mut config = config;
     config.admission.apply_env_overrides()?;
+
+    // Before any Eth client is built: connections take the reply cap when they are dialled.
+    let limits = config.block_limits();
+    eth::set_block_limits(limits)
+        .map_err(|set| format!("source block limits were already fixed at {set:?}"))?;
+    if limits != eth::BlockLimits::default() {
+        tracing::warn!(?limits, "source block limits changed from the defaults");
+    }
 
     let server = Server::new(config).await?;
     server.run().await?;
