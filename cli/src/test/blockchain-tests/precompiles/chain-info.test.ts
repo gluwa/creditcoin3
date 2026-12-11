@@ -71,8 +71,8 @@ describe('Precompile: ChainInfo', (): void => {
             expect(typeof chainInfo[3]).toBe('bigint'); // Chain Encoding
         }
 
-        // We expect 6 supported chains as per the current genesis configuration
-        expect(supportedChains.length).toEqual(6);
+        // We expect 5 supported chains as per the current genesis configuration
+        expect(supportedChains.length).toEqual(5);
     });
 
     test('get_chain_by_key should return correct chain info', async () => {
