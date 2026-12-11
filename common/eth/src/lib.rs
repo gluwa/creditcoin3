@@ -1218,7 +1218,7 @@ impl CappedHttp {
             .headers(req.headers())
             .send()
             .await
-            .map_err(TransportErrorKind::custom)?;
+            .map_err(transport_err_without_url)?;
         let status = response.status();
         // Read the body whatever the status: an error object in it says more than the code.
         let body = read_capped(&mut response, self.max_response_size).await?;
@@ -1232,6 +1232,12 @@ impl CappedHttp {
         serde_json::from_slice(&body)
             .map_err(|err| TransportError::deser_err(err, body_text(&body)))
     }
+}
+
+/// A reqwest error as a transport error, without the request URL: an RPC URL can carry an API
+/// key in its path or query, and reqwest prints the URL in both `Display` and `Debug`.
+fn transport_err_without_url(err: reqwest::Error) -> TransportError {
+    TransportErrorKind::custom(err.without_url())
 }
 
 /// Longest error text rendered into a message or log line; the rest is cut. Text a provider
@@ -1287,7 +1293,7 @@ async fn read_capped(
     }
     // Not sized from the declared length: a server can promise the limit and send nothing.
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(TransportErrorKind::custom)? {
+    while let Some(chunk) = response.chunk().await.map_err(transport_err_without_url)? {
         if chunk.len() > limit - body.len() {
             return Err(too_large());
         }
@@ -4137,6 +4143,41 @@ mod raw_rlp_tests {
             format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n").into_bytes();
         reply.extend_from_slice(body);
         reply
+    }
+
+    #[tokio::test]
+    async fn http_transport_errors_do_not_carry_the_url() {
+        // Nothing listens on the port once the listener is dropped, so the request fails to
+        // connect and the error comes from reqwest.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let transport = CappedHttp {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            url: Url::parse(&format!(
+                "http://127.0.0.1:{port}/v2/secret-api-key?key=other-secret"
+            ))
+            .unwrap(),
+            max_response_size: TEST_RESPONSE_LIMIT,
+        };
+        let request = alloy::rpc::json_rpc::Request::new(
+            "eth_blockNumber",
+            alloy::rpc::json_rpc::Id::Number(1),
+            (),
+        )
+        .serialize()
+        .unwrap();
+        let err = transport
+            .request(RequestPacket::from(request))
+            .await
+            .unwrap_err();
+        for text in [format!("{err}"), format!("{err:?}"), format!("{err:#?}")] {
+            assert!(!text.contains("secret"), "URL leaked into {text}");
+        }
+        let err = Error::from(err);
+        for text in [format!("{err}"), format!("{err:?}"), format!("{err:#}")] {
+            assert!(!text.contains("secret"), "URL leaked into {text}");
+        }
     }
 
     #[tokio::test]
