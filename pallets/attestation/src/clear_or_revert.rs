@@ -472,6 +472,7 @@ impl<T: Config> ChainRemovalListener for Pallet<T> {
         MaxCatchup::<T>::remove(chain_key);
         PendingMaxCatchup::<T>::remove(chain_key);
         AttestationRetentionDuration::<T>::remove(chain_key);
+        ChainElectionPolicy::<T>::remove(chain_key);
 
         if remove_checkpoints {
             // Starting the process of clearing checkpoints. There may be a very large number of checkpoints
@@ -528,6 +529,6 @@ impl<T: Config> ChainRemovalListenerWeight for Pallet<T> {
 
         Pallet::<T>::removal_cleanup_step_weight()
             .saturating_add(T::DbWeight::get().reads_writes(clears, clears))
-            .saturating_add(T::DbWeight::get().reads_writes(8, 31))
+            .saturating_add(T::DbWeight::get().reads_writes(8, 32))
     }
 }
