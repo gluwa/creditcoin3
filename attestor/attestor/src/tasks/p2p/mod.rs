@@ -1266,7 +1266,9 @@ async fn handle_vote_msg(
                 // haven't processed, a missing on-chain BLS key registration) as a bogus
                 // identity. Rejecting would P4-penalize whoever relayed it (see the pool-error
                 // arm above). Not buffered either: without a pubkey the vote can never verify.
-                tracing::warn!(
+                // Debug plus a counter, not a WARN per vote: anyone on the topic can send these.
+                shared.metrics.increase_unknown_attestor_vote_count();
+                tracing::debug!(
                     attestor = %vote.attestor,
                     height = vote.height,
                     "👤 unknown attestor at no-local height — dropping"
@@ -1320,7 +1322,9 @@ async fn handle_vote_msg(
         VerifyResult::UnknownAttestor => {
             // Ignore, NOT Reject — same reasoning as the no-local unknown-attestor arm: this
             // verdict reflects our local bls_store view, not provable message invalidity.
-            tracing::warn!(attestor = %vote.attestor, "👤 unknown attestor — dropping");
+            // Debug plus a counter, as in the no-local arm.
+            shared.metrics.increase_unknown_attestor_vote_count();
+            tracing::debug!(attestor = %vote.attestor, "👤 unknown attestor — dropping");
             Acceptance::Ignore
         }
     };

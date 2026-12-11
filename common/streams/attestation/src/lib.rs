@@ -145,10 +145,10 @@ impl StreamAttestation {
 
     /// Lets the [`StreamAttestation`] know that a new attestation has finalized on-chain.
     ///
-    /// This is a no-op if the stream was already notified of a higher attestation finalizing, or
-    /// if the finalized attestation is not at a multiple of the configured attestation interval.
-    /// Note that in the latter case this indicates that the stream should be re-generated with
-    /// the new interval.
+    /// This is a no-op only if the stream was already notified of a higher attestation finalizing.
+    /// Any height at or above the previous one is accepted, including heights that are not a
+    /// multiple of the attestation interval: the chain is authoritative, and catch-up checkpoints
+    /// can land off the interval grid. The stream resumes after the finalized height.
     pub fn note_attestation_finalization(&mut self, info: stream_util::AttestationInfo) {
         if self.attestation_prev.height <= info.height {
             // Regenerate attestations after the finalized height
