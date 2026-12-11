@@ -6815,6 +6815,7 @@ fn register_chain_unaffected_by_unrelated_chain_attestation_cursor() {
             None,
             ChainEncodingVersion::V1,
             None,
+            crate::AttestorElectionPolicy::OpenToAny,
         ));
         let new_chain_key =
             <<Test as Config>::SupportedChains as SupportedChainsProvider>::supported_chains()
@@ -6836,6 +6837,45 @@ fn register_chain_unaffected_by_unrelated_chain_attestation_cursor() {
             attestation
         ));
     })
+}
+
+#[test]
+fn register_chain_stores_the_given_election_policy() {
+    for (i, policy) in [
+        crate::AttestorElectionPolicy::OpenToAny,
+        crate::AttestorElectionPolicy::AuthorizedOnly,
+        crate::AttestorElectionPolicy::DeniedToAll,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ExtBuilder.build_and_execute(|| {
+            assert_ok!(SupportedChains::register_chain(
+                RuntimeOrigin::root(),
+                SOURCE_CHAIN_ID + 1 + i as u64,
+                "Other".to_string(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                ChainEncodingVersion::V1,
+                None,
+                policy,
+            ));
+            let new_chain_key =
+                <<Test as Config>::SupportedChains as SupportedChainsProvider>::supported_chains()
+                    .into_iter()
+                    .find(|k| *k != SUPPORTED_CHAIN_KEY)
+                    .expect("second chain registered");
+
+            assert_eq!(ChainElectionPolicy::<Test>::get(new_chain_key), policy);
+            System::assert_has_event(
+                crate::Event::ChangedElectionPolicy(new_chain_key, policy).into(),
+            );
+        })
+    }
 }
 
 #[test]
@@ -10539,6 +10579,7 @@ fn force_election_only_elects_for_the_given_chain() {
             None,
             ChainEncodingVersion::V1,
             None,
+            crate::AttestorElectionPolicy::OpenToAny,
         ));
         let other_chain_key =
             <<Test as Config>::SupportedChains as SupportedChainsProvider>::supported_chains()
@@ -12412,6 +12453,7 @@ mod on_register_chain_rejects_zero {
             None,
             ChainEncodingVersion::V1,
             None,
+            crate::AttestorElectionPolicy::OpenToAny,
         )
     }
 
@@ -13758,6 +13800,7 @@ mod epoch_hook_at_maximum_state {
                 None,
                 ChainEncodingVersion::V1,
                 None,
+                crate::AttestorElectionPolicy::OpenToAny,
             );
         }
         let mut chains = <Test as Config>::SupportedChains::supported_chains();
@@ -13807,6 +13850,7 @@ mod epoch_hook_at_maximum_state {
                     None,
                     ChainEncodingVersion::V1,
                     None,
+                    crate::AttestorElectionPolicy::OpenToAny,
                 ),
                 pallet_supported_chains::Error::<Test>::TooManyChains
             );

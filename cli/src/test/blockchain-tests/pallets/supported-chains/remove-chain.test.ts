@@ -29,6 +29,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'RemoveChain', (): void =>
                     null,
                     encoding,
                     null,
+                    'OpenToAny',
                 ),
             )
             .signAndSend(root, { nonce });

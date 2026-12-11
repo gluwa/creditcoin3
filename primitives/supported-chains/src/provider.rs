@@ -12,7 +12,10 @@ pub trait SupportedChainsProvider {
     fn supported_chains_count() -> u32;
 }
 
-pub trait OnRegisterChainProvider {
+/// `ElectionPolicy` is the attestor election policy type of the pallet that implements this
+/// trait. The supported-chains pallet passes it through from `register_chain` without
+/// interpreting it, so it does not depend on the attestation pallet.
+pub trait OnRegisterChainProvider<ElectionPolicy> {
     /// Called when a new chain is registered. Returns `Err(&'static str)` if the
     /// implementation rejects the configuration (e.g. zero-valued attestation parameters
     /// that would brick `commit_attestation` weight calculation). The caller is expected
@@ -30,5 +33,6 @@ pub trait OnRegisterChainProvider {
         max_invulnerables: Option<u32>,
         attestation_chain_genesis_block_number: Option<u64>,
         encoding: ChainEncodingVersion,
+        election_policy: ElectionPolicy,
     ) -> Result<(), &'static str>;
 }

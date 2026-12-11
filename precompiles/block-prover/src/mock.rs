@@ -300,6 +300,7 @@ impl pallet_supported_chains::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
     type WeightInfo = pallet_supported_chains::weights::WeightInfo<Runtime>;
     type EventListeners = Attestation;
+    type ElectionPolicy = pallet_attestation::AttestorElectionPolicy;
     type ChainRegistrationHandler = Attestation;
     type DefaultMaturityStrategy = DefaultMaturityStrategy;
     type OperatorsOrigin = frame_system::EnsureRoot<AccountId>;
