@@ -27,6 +27,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'RegisterChain roster limi
                 null,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
 

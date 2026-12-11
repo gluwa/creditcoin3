@@ -159,6 +159,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'Unregister attestor with 
                 null,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
         expect(dispatchErrorName(api, registration.innerError)).toBeNull();
