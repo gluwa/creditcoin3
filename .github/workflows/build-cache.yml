@@ -13,7 +13,6 @@ name: build-cache
     paths:
       - "**"
       - "!cli/**"
-      - "!cc3-indexer/**"
       - "!docs/**"
       - "!scripts/**"
       - "!.github/**"

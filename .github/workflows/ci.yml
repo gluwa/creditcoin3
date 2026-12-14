@@ -171,7 +171,7 @@ jobs:
               - "precompiles/**"
               - "primitives/**"
               - "runtime/**"
-              - "cc3-indexer/**"
+              - ".github/indexer-ref"
               - "query-cli/**"
               - "cli/yarn.lock"
               - "cli/src/test/cc3-indexer-tests/**"
@@ -1716,6 +1716,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The indexer lives in gluwa/attestcoin-indexer; .github/indexer-ref pins the commit these
+      # tests run against. Checked out at ./cc3-indexer so the compose project and container
+      # names (cc3-indexer-subquery-node-1) stay as they were.
+      - name: Read the pinned indexer ref
+        id: indexer-ref
+        run: echo "ref=$(tr -d '[:space:]' < .github/indexer-ref)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the indexer
+        uses: actions/checkout@v7
+        with:
+          repository: gluwa/attestcoin-indexer
+          ref: ${{ steps.indexer-ref.outputs.ref }}
+          path: cc3-indexer
+
       - name: Download binaries
         uses: actions/download-artifact@v8
         with:
@@ -1769,7 +1783,6 @@ jobs:
           node-version: 24
           cache: 'yarn'
           cache-dependency-path: |
-            cc3-indexer/yarn.lock
             cli/yarn.lock
 
       - name: Simulate a native token transfer on Anvil 1
@@ -1964,6 +1977,20 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+
+      # The indexer lives in gluwa/attestcoin-indexer; .github/indexer-ref pins the commit these
+      # tests run against. Checked out at ./cc3-indexer so the compose project and container
+      # names (cc3-indexer-subquery-node-1) stay as they were.
+      - name: Read the pinned indexer ref
+        id: indexer-ref
+        run: echo "ref=$(tr -d '[:space:]' < .github/indexer-ref)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the indexer
+        uses: actions/checkout@v7
+        with:
+          repository: gluwa/attestcoin-indexer
+          ref: ${{ steps.indexer-ref.outputs.ref }}
+          path: cc3-indexer
 
       - name: Download the handlers the tests executed
         uses: actions/download-artifact@v8

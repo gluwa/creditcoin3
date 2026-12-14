@@ -13,7 +13,7 @@ name: Reusable workflow to build docker image
       runs-on:
         required: true
         type: string
-      # Lets a caller build only the auxiliary images (indexer, stress-test) and skip
+      # Lets a caller build only the auxiliary image (stress-test) and skip
       # the node image, whose Rust compile is ~27 of this job's ~29 minutes. Defaults
       # to true, so release.yml and any other caller that omits it are unaffected.
       build-node-image:
@@ -110,11 +110,6 @@ jobs:
             docker run --rm --entrypoint "/bin/$binary" "$IMAGE" --help > /dev/null
           done
 
-      - name: Build ${{ github.repository }}:indexer-for-${{ inputs.version-string }} docker image
-        run: |
-          tar --create --dereference --exclude-from=.dockerignore --exclude-from=cc3-indexer/.dockerignore . | docker build -f cc3-indexer/Dockerfile -t ${{ github.repository }}:indexer-for-${{ inputs.version-string }} --sbom=true --provenance=mode=max -
-          docker images
-
       - name: Build ${{ github.repository }}:proof-gen-stress-test-for-${{ inputs.version-string }} docker image
         run: |
           docker build -f scripts/stress-test/Dockerfile -t ${{ github.repository }}:proof-gen-stress-test-for-${{ inputs.version-string }} --sbom=true --provenance=mode=max .
@@ -206,22 +201,6 @@ jobs:
             }
 
       # Summary-only (write-comment: false): no published moving tag exists for this image
-      # (only versioned indexer-for-<x.y.z>-<net> tags), so there is no stable baseline to compare
-      # against — and its base layers are shared with the node image, whose compare above
-      # already surfaces PR-introduced CVEs as the PR comment. Full inventory stays visible in
-      # the job summary and in the weekly Scout report.
-      - name: Docker Scout - CVE scan (${{ github.repository }}:indexer-for-${{ inputs.version-string }})
-        continue-on-error: true
-        uses: docker/scout-action@v1.30.0
-        with:
-          command: cves
-          image: local://${{ github.repository }}:indexer-for-${{ inputs.version-string }}
-          dockerhub-user: ${{ secrets.DOCKERHUB_SCOUT_USERNAME }}
-          dockerhub-password: ${{ secrets.DOCKERHUB_SCOUT_TOKEN }}
-          exit-code: false
-          write-comment: false
-
-      # Summary-only (write-comment: false): no published moving tag exists for this image
       # (only versioned proof-gen-stress-test-for-<x.y.z>-<net> tags), so there is no stable baseline to compare
       # against — and its base layers are shared with the node image, whose compare above
       # already surfaces PR-introduced CVEs as the PR comment. Full inventory stays visible in
@@ -267,9 +246,6 @@ jobs:
         run: |
           echo "${{ secrets.DOCKER_PUSH_PASSWORD }}" | docker login -u="${{ secrets.DOCKER_PUSH_USERNAME }}" --password-stdin
           docker push ${{ github.repository }}:${{ inputs.version-string }}
-
-          # NOTE: not tagging indexer as `:latest` b/c it is not the primary image in this repository!
-          docker push ${{ github.repository }}:indexer-for-${{ inputs.version-string }}
 
           # NOTE: not tagging proof-gen-stress-test as `:latest` b/c it is not the primary image in this repository!
           docker push ${{ github.repository }}:proof-gen-stress-test-for-${{ inputs.version-string }}
