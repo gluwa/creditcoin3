@@ -392,3 +392,16 @@ async fn test_get_continuity_proof_real_response_fixture() {
         "0x963634ff1c68b602bbf38b18da3c98302f315470a7fd2bd41a34d78abb3a7b38"
     );
 }
+
+#[tokio::test]
+async fn http_errors_do_not_carry_the_endpoint_url() {
+    // Port 1 refuses the connection, so the request fails in reqwest with a transport error.
+    let client =
+        IndexerClient::new("http://127.0.0.1:1/secret-api-key?token=hunter2".to_string()).unwrap();
+    let err = client.get_attestation(1, 100).await.unwrap_err();
+
+    for rendered in [format!("{err}"), format!("{err:?}")] {
+        assert!(!rendered.contains("secret-api-key"), "{rendered}");
+        assert!(!rendered.contains("hunter2"), "{rendered}");
+    }
+}
