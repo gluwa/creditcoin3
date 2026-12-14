@@ -216,13 +216,6 @@ pub fn usc_development_config(_enable_manual_seal: Option<bool>) -> ChainSpec {
                 target_sample_size: 3,
                 checkpoints: vec![],
             },
-            AttestationChainConfiguration {
-                chain_key: 6,
-                attestation_interval: 10,
-                attestations_per_checkpoint: 10,
-                target_sample_size: 3,
-                checkpoints: vec![],
-            },
         ],
     );
 
@@ -533,13 +526,6 @@ fn devnet_genesis(
                     "Anvil3".as_bytes().to_vec(),
                     ChainEncodingVersion::V1,
                     MATURITY_FIXED_DELAY_10.to_string(),
-                ),
-                // 6. Polygon amoy testnet
-                (
-                    80002,
-                    "Polygon amoy testnet".as_bytes().to_vec(),
-                    ChainEncodingVersion::V1,
-                    MATURITY_EVM_SAFE.to_string(),
                 ),
             ],
             _phantom: Default::default(),

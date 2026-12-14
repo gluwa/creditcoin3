@@ -3,8 +3,10 @@
 /// Errors that can occur when interacting with the indexer
 #[derive(Debug, thiserror::Error)]
 pub enum IndexerError {
+    /// Built only through `From`, which strips the request URL: an endpoint can carry a
+    /// credential in its path or query, and reqwest prints the URL in `Display` and `Debug`.
     #[error("HTTP request failed: {0}")]
-    HttpRequest(#[from] reqwest::Error),
+    HttpRequest(reqwest::Error),
 
     #[error("GraphQL request failed with status {status}: {body}")]
     GraphQLRequestFailed { status: u16, body: String },
@@ -38,4 +40,10 @@ pub enum IndexerError {
 
     #[error("Invalid indexer data: {message}")]
     InvalidIndexerData { message: String },
+}
+
+impl From<reqwest::Error> for IndexerError {
+    fn from(err: reqwest::Error) -> Self {
+        Self::HttpRequest(err.without_url())
+    }
 }
