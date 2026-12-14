@@ -145,7 +145,10 @@ pub enum Error {
          the root, in both the JSON and the raw-RLP fetch modes"
     )]
     PreByzantiumStatusMissing(u64),
-    #[error("Block {number} carries {count} {what}, above the limit of {limit}")]
+    #[error(
+        "Block {number} carries {count} {what}, above the limit of {limit}; if the source chain \
+         really produces blocks this large, raise this service's block limits"
+    )]
     BlockPayloadTooLarge {
         number: u64,
         what: &'static str,
@@ -284,7 +287,7 @@ impl Error {
         )
     }
 
-    /// True when an HTTP reply was dropped for exceeding [`HTTP_MAX_RESPONSE_SIZE`]. The endpoint
+    /// True when an HTTP reply was dropped for exceeding [`BlockLimits::max_response_bytes`]. The endpoint
     /// answered, so another one may serve it. Not a block-payload inconsistency: the cap applies
     /// to every HTTP call, not only block fetches.
     pub fn is_oversized_response(&self) -> bool {
@@ -492,11 +495,52 @@ const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
 /// payload would silently encode every failed transaction as successful.
 const ETHEREUM_BYZANTIUM_BLOCK: u64 = 4_370_000;
 
-/// Most transactions, and so receipts, accepted in one block. Real blocks hold a few thousand at
+/// Default for [`BlockLimits::max_transactions`]. Real blocks on Ethereum hold a few thousand at
 /// most; this only bounds the work one reply can cost (sender recovery, root computation).
 pub const MAX_BLOCK_TRANSACTIONS: usize = 50_000;
-/// Most logs accepted across the receipts of one block; bounds the same work.
+/// Default for [`BlockLimits::max_logs`]; bounds the same work.
 pub const MAX_BLOCK_LOGS: usize = 500_000;
+
+/// How large a source block, and an RPC reply carrying one, this process accepts.
+///
+/// A block over any limit is refused by every endpoint alike, so a real block over them can never
+/// be attested and the chain stops at it. The defaults fit Ethereum with wide margin; a chain with
+/// a much higher gas limit (where cheap logs can fill a block) needs them raised, deliberately,
+/// for every service that fetches its blocks: each limit is also a bound on the memory and CPU
+/// one reply can cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockLimits {
+    /// Most transactions, and so receipts, in one block.
+    pub max_transactions: usize,
+    /// Most logs across the receipts of one block.
+    pub max_logs: usize,
+    /// Largest RPC reply: an HTTP body, or a reassembled websocket message.
+    pub max_response_bytes: usize,
+}
+
+impl Default for BlockLimits {
+    fn default() -> Self {
+        Self {
+            max_transactions: MAX_BLOCK_TRANSACTIONS,
+            max_logs: MAX_BLOCK_LOGS,
+            max_response_bytes: HTTP_MAX_RESPONSE_SIZE,
+        }
+    }
+}
+
+static BLOCK_LIMITS: std::sync::OnceLock<BlockLimits> = std::sync::OnceLock::new();
+
+/// Set this process's [`BlockLimits`]. Call it once at startup, before any [`Client`] is built:
+/// connections take the reply cap when they are dialled. Fails if they were already set, or read.
+pub fn set_block_limits(limits: BlockLimits) -> Result<(), BlockLimits> {
+    BLOCK_LIMITS.set(limits).map_err(|_| block_limits())
+}
+
+/// This process's [`BlockLimits`]: as set by [`set_block_limits`], else the defaults. The first
+/// read fixes them.
+pub fn block_limits() -> BlockLimits {
+    *BLOCK_LIMITS.get_or_init(BlockLimits::default)
+}
 
 fn check_limit(number: u64, what: &'static str, count: usize, limit: usize) -> Result<(), Error> {
     if count > limit {
@@ -523,14 +567,32 @@ impl OrderedBlock {
     /// `eth_getBlockByNumber` and `eth_getBlockReceipts` cannot produce a mismatched attestation).
     /// Sorts transactions and receipts by `transaction_index` once.
     ///
-    /// A block carrying more than [`MAX_BLOCK_TRANSACTIONS`] transactions or receipts, or
-    /// [`MAX_BLOCK_LOGS`] logs, is refused before any of that work starts.
+    /// A block over this process's [`block_limits`] is refused before any of that work starts.
     pub fn try_from_fetched_block(
+        chain_id: u64,
+        block: Block,
+        receipts: Vec<TransactionReceipt>,
+        expected_number: u64,
+        encoding: EncodingVersion,
+    ) -> Result<Self, Error> {
+        Self::try_from_fetched_block_within(
+            chain_id,
+            block,
+            receipts,
+            expected_number,
+            encoding,
+            block_limits(),
+        )
+    }
+
+    /// [`Self::try_from_fetched_block`] against explicit `limits`.
+    pub fn try_from_fetched_block_within(
         chain_id: u64,
         block: Block,
         mut receipts: Vec<TransactionReceipt>,
         expected_number: u64,
         encoding: EncodingVersion,
+        limits: BlockLimits,
     ) -> Result<Self, Error> {
         if block.header.number != expected_number {
             return Err(Error::FailedToGetBlock(expected_number));
@@ -540,19 +602,19 @@ impl OrderedBlock {
             expected_number,
             "transactions",
             block.transactions.len(),
-            MAX_BLOCK_TRANSACTIONS,
+            limits.max_transactions,
         )?;
         check_limit(
             expected_number,
             "receipts",
             receipts.len(),
-            MAX_BLOCK_TRANSACTIONS,
+            limits.max_transactions,
         )?;
         check_limit(
             expected_number,
             "logs",
             log_count(receipts.iter().map(|receipt| &receipt.inner)),
-            MAX_BLOCK_LOGS,
+            limits.max_logs,
         )?;
 
         let hash = block.header.hash;
@@ -907,6 +969,16 @@ pub fn rpc_block_from_raw(
     raw_block: &[u8],
     raw_receipts: &[Bytes],
 ) -> Result<(Block, Vec<TransactionReceipt>), Error> {
+    rpc_block_from_raw_within(number, raw_block, raw_receipts, block_limits())
+}
+
+/// [`rpc_block_from_raw`] against explicit `limits`.
+pub fn rpc_block_from_raw_within(
+    number: u64,
+    raw_block: &[u8],
+    raw_receipts: &[Bytes],
+    limits: BlockLimits,
+) -> Result<(Block, Vec<TransactionReceipt>), Error> {
     let hash = header_hash_from_raw_block(raw_block)
         .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
     // Bound the work before doing any of it. Both counts are cheap to read, and decoding the
@@ -915,11 +987,17 @@ pub fn rpc_block_from_raw(
         number,
         "receipts",
         raw_receipts.len(),
-        MAX_BLOCK_TRANSACTIONS,
+        limits.max_transactions,
     )?;
-    let transactions = raw_block_transaction_count(raw_block, MAX_BLOCK_TRANSACTIONS + 1)
-        .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
-    check_limit(number, "transactions", transactions, MAX_BLOCK_TRANSACTIONS)?;
+    let transactions =
+        raw_block_transaction_count(raw_block, limits.max_transactions.saturating_add(1))
+            .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
+    check_limit(
+        number,
+        "transactions",
+        transactions,
+        limits.max_transactions,
+    )?;
 
     let block: ConsensusBlock<TxEnvelope> = ConsensusBlock::decode(&mut &raw_block[..])
         .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
@@ -940,7 +1018,7 @@ pub fn rpc_block_from_raw(
                 .map_err(|e| Error::RawReceiptDecode(number, index, e.to_string()))
         })
         .collect::<Result<_, _>>()?;
-    check_limit(number, "logs", log_count(decoded.iter()), MAX_BLOCK_LOGS)?;
+    check_limit(number, "logs", log_count(decoded.iter()), limits.max_logs)?;
 
     let base_fee = block.header.base_fee_per_gas;
     let timestamp = block.header.timestamp;
@@ -1180,22 +1258,38 @@ const WS_MAX_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 const WS_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn ws_connect(url: impl Into<String>) -> WsConnect {
+    let (max_frame, max_message) = ws_size_caps(block_limits().max_response_bytes);
     WsConnect::new(url)
         .with_keepalive_interval(WS_KEEPALIVE_INTERVAL)
         .with_config(
             WebSocketConfig::default()
-                .max_frame_size(Some(WS_MAX_FRAME_SIZE))
-                .max_message_size(Some(WS_MAX_MESSAGE_SIZE)),
+                .max_frame_size(Some(max_frame))
+                .max_message_size(Some(max_message)),
         )
 }
 
-/// Largest HTTP response body accepted from an RPC endpoint, the same ceiling as a websocket
-/// message.
+/// Websocket frame and message caps for a reply cap of `max_response_bytes`. Nodes send a reply as
+/// one frame, so a reply cap raised past the default raises the frame cap with it; otherwise the
+/// frame cap stays at [`WS_MAX_FRAME_SIZE`] (or the reply cap, if that is lower).
+fn ws_size_caps(max_response_bytes: usize) -> (usize, usize) {
+    let max_frame = if max_response_bytes > HTTP_MAX_RESPONSE_SIZE {
+        max_response_bytes
+    } else {
+        WS_MAX_FRAME_SIZE.min(max_response_bytes)
+    };
+    (max_frame, max_response_bytes)
+}
+
+/// Default for [`BlockLimits::max_response_bytes`]: the largest HTTP response body accepted from
+/// an RPC endpoint, the same ceiling as a websocket message.
 pub const HTTP_MAX_RESPONSE_SIZE: usize = WS_MAX_MESSAGE_SIZE;
 
 /// An HTTP reply passed the response-size cap and was abandoned there.
 #[derive(Debug, Error)]
-#[error("RPC response exceeds the {limit} byte limit")]
+#[error(
+    "RPC response exceeds the {limit} byte limit; if a source block really needs a reply this \
+     large, raise this service's block limits"
+)]
 struct ResponseTooLarge {
     limit: usize,
 }
@@ -1307,7 +1401,7 @@ fn capped_http_client(url: Url) -> Result<AlloyRpcClient, Error> {
     let transport = CappedHttp {
         client,
         url,
-        max_response_size: HTTP_MAX_RESPONSE_SIZE,
+        max_response_size: block_limits().max_response_bytes,
     };
     Ok(AlloyRpcClient::new(transport, is_local))
 }
@@ -4056,6 +4150,117 @@ mod raw_rlp_tests {
 
         // And the genuine block is still accepted.
         build(BlockFetchMode::Json, block, &receipts, number).unwrap();
+    }
+
+    /// Limits exactly at the fixture's own counts, so one less refuses it.
+    fn fixture_limits(block: &Block, receipts: &[TransactionReceipt]) -> BlockLimits {
+        BlockLimits {
+            max_transactions: block.transactions.len(),
+            max_logs: log_count(receipts.iter().map(|receipt| &receipt.inner)),
+            ..BlockLimits::default()
+        }
+    }
+
+    #[test]
+    fn json_block_is_checked_against_the_limits_it_is_given() {
+        let (number, block, receipts) = json_fixture();
+        let exact = fixture_limits(&block, &receipts);
+        assert!(exact.max_transactions > 1 && exact.max_logs > 1);
+        let fetched = |limits| {
+            OrderedBlock::try_from_fetched_block_within(
+                CHAIN_ID,
+                block.clone(),
+                receipts.clone(),
+                number,
+                EncodingVersion::V1,
+                limits,
+            )
+        };
+
+        fetched(exact).unwrap();
+        for (what, limits) in [
+            (
+                "transactions",
+                BlockLimits {
+                    max_transactions: exact.max_transactions - 1,
+                    ..exact
+                },
+            ),
+            (
+                "logs",
+                BlockLimits {
+                    max_logs: exact.max_logs - 1,
+                    ..exact
+                },
+            ),
+        ] {
+            let err = fetched(limits).unwrap_err();
+            assert!(
+                matches!(err, Error::BlockPayloadTooLarge { what: w, .. } if w == what),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_block_is_checked_against_the_limits_it_is_given() {
+        let (_, block, receipts) = fixture();
+        let number = block.header.number;
+        let (raw_block, raw_receipts) = raw(&block, &receipts);
+        let (rpc_block, rpc_receipts) =
+            rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
+        let exact = fixture_limits(&rpc_block, &rpc_receipts);
+
+        rpc_block_from_raw_within(number, &raw_block, &raw_receipts, exact).unwrap();
+        for (what, limits) in [
+            (
+                "receipts",
+                BlockLimits {
+                    max_transactions: exact.max_transactions - 1,
+                    ..exact
+                },
+            ),
+            (
+                "logs",
+                BlockLimits {
+                    max_logs: exact.max_logs - 1,
+                    ..exact
+                },
+            ),
+        ] {
+            let err =
+                rpc_block_from_raw_within(number, &raw_block, &raw_receipts, limits).unwrap_err();
+            assert!(
+                matches!(err, Error::BlockPayloadTooLarge { what: w, .. } if w == what),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_limits_are_the_documented_constants() {
+        assert_eq!(
+            BlockLimits::default(),
+            BlockLimits {
+                max_transactions: MAX_BLOCK_TRANSACTIONS,
+                max_logs: MAX_BLOCK_LOGS,
+                max_response_bytes: HTTP_MAX_RESPONSE_SIZE,
+            }
+        );
+    }
+
+    #[test]
+    fn websocket_caps_follow_the_reply_cap() {
+        // The default keeps the frame cap where it was.
+        assert_eq!(
+            ws_size_caps(HTTP_MAX_RESPONSE_SIZE),
+            (WS_MAX_FRAME_SIZE, WS_MAX_MESSAGE_SIZE)
+        );
+        // A raised reply cap raises the frame cap with it: a node sends a reply as one frame.
+        let raised = 4 * HTTP_MAX_RESPONSE_SIZE;
+        assert_eq!(ws_size_caps(raised), (raised, raised));
+        // A lowered one never lets a frame exceed the message.
+        assert_eq!(ws_size_caps(1024), (1024, 1024));
     }
 
     #[test]

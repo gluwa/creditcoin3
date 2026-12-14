@@ -68,6 +68,14 @@ async fn main() -> Result<()> {
 
     let cfg = Config::parse();
 
+    // Before any Eth client is built: connections take the reply cap when they are dialled.
+    let limits = cfg.block_limits();
+    eth::set_block_limits(limits)
+        .map_err(|set| anyhow!("source block limits were already fixed at {set:?}"))?;
+    if limits != eth::BlockLimits::default() {
+        tracing::warn!(?limits, "source block limits changed from the defaults");
+    }
+
     // ── Storage ─────────────────────────────────────────────────────────
     if let Some(parent) = cfg.sled_db_path.parent() {
         std::fs::create_dir_all(parent)?;
