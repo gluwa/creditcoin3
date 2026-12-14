@@ -275,7 +275,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           BASE_REPO: ${{ github.repository }}
         run: |
-          git fetch --no-tags --depth=1 "https://github.com/${BASE_REPO}.git" "$BASE_REF"
+          git fetch --no-tags --depth=1 "${GITHUB_SERVER_URL}/${BASE_REPO}.git" "$BASE_REF"
           for f in $(git diff --name-only -- 'pallets/*/src/weights.rs'); do
               if git cat-file -e "FETCH_HEAD:$f" 2>/dev/null; then
                   python3 .github/floor-weights.py "$f" <(git show "FETCH_HEAD:$f")
