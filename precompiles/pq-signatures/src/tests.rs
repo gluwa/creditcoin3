@@ -208,6 +208,39 @@ mod falcon_precompiles {
         });
     }
 
+    #[derive(serde::Deserialize)]
+    struct Case {
+        msg: String,
+        sig: String,
+        pk: String,
+        challenge: String,
+        valid: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct CaseFile {
+        vectors: Vec<Case>,
+    }
+
+    /// Valid and tampered signatures in the EIP-8052 layout, with the outputs PQClean's verifier
+    /// gives for them.
+    #[test]
+    fn eip8052_cases_match_pqclean() {
+        let file: CaseFile =
+            serde_json::from_str(include_str!("../testdata/eip8052_falcon512_cases.json")).unwrap();
+        assert!(file.vectors.iter().any(|c| c.valid) && file.vectors.iter().any(|c| !c.valid));
+        ExtBuilder::default().build().execute_with(|| {
+            for c in file.vectors {
+                let [msg, sig, pk, challenge] =
+                    [c.msg, c.sig, c.pk, c.challenge].map(|h| hex::decode(h).unwrap());
+                call(FALCON_HASH_TO_POINT_SHAKE256_ADDRESS, concat(&[&msg, &sig]))
+                    .execute_returns_raw(challenge.clone());
+                call(FALCON_CORE_ADDRESS, concat(&[&sig, &pk, &challenge]))
+                    .execute_returns_raw(if c.valid { word(1) } else { Vec::new() });
+            }
+        });
+    }
+
     #[test]
     fn challenge_of_another_message_is_rejected() {
         ExtBuilder::default().build().execute_with(|| {

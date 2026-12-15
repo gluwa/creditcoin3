@@ -172,11 +172,13 @@ pub fn verify_core(s2: &[i32; N], public_key: &Poly, challenge: &Poly) -> bool {
     norm <= L2_BOUND
 }
 
-fn mul_mod(a: u32, b: u32) -> u32 {
-    ((u64::from(a) * u64::from(b)) % u64::from(Q)) as u32
+const fn mul_mod(a: u32, b: u32) -> u32 {
+    // Both operands are below Q < 2^14, so the product fits in u32; `%` by the constant Q
+    // compiles to a multiply and shift.
+    a * b % Q
 }
 
-fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
+const fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
     let mut result = 1;
     while exp > 0 {
         if exp & 1 == 1 {
@@ -188,32 +190,59 @@ fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
     result
 }
 
-/// In-place iterative radix-2 NTT of length `N` with the `N`-th root of unity `omega`.
-fn ntt(a: &mut Poly, omega: u32) {
-    let mut j = 0;
-    for i in 1..N {
-        let mut bit = N >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            a.swap(i, j);
-        }
+/// `ZETAS[k] = PSI^bitrev9(k)`: the twiddle factors of the negacyclic NTT, in the order the
+/// butterflies use them, computed at compile time.
+const ZETAS: [u32; N] = {
+    let mut table = [0u32; N];
+    let mut k = 0;
+    while k < N {
+        table[k] = pow_mod(PSI, (k as u32).reverse_bits() >> (32 - 9));
+        k += 1;
     }
-    let mut len = 2;
-    while len <= N {
-        let step = pow_mod(omega, (N / len) as u32);
-        for start in (0..N).step_by(len) {
-            let mut w = 1;
-            for k in 0..len / 2 {
-                let u = a[start + k];
-                let v = mul_mod(a[start + k + len / 2], w);
-                a[start + k] = (u + v) % Q;
-                a[start + k + len / 2] = (u + Q - v) % Q;
-                w = mul_mod(w, step);
+    table
+};
+
+/// `N^-1 mod Q`, folded into the pointwise product so the inverse transform needs no final pass.
+const N_INV: u32 = pow_mod(N as u32, Q - 2);
+
+/// Forward negacyclic NTT (Cooley-Tukey, natural order in, bit-reversed order out). Evaluating at
+/// the odd powers of `PSI` makes the product modulo `X^512 + 1` pointwise, with no twisting.
+fn ntt(a: &mut Poly) {
+    let mut k = 1;
+    let mut len = N / 2;
+    while len > 0 {
+        let mut start = 0;
+        while start < N {
+            let zeta = ZETAS[k];
+            k += 1;
+            for j in start..start + len {
+                let t = mul_mod(zeta, a[j + len]);
+                a[j + len] = (a[j] + Q - t) % Q;
+                a[j] = (a[j] + t) % Q;
             }
+            start += 2 * len;
+        }
+        len >>= 1;
+    }
+}
+
+/// Inverse of [`ntt`] (Gentleman-Sande, bit-reversed order in, natural order out), without the
+/// `N^-1` scaling, which the caller has already applied.
+fn inverse_ntt(a: &mut Poly) {
+    let mut k = N;
+    let mut len = 1;
+    while len < N {
+        let mut start = 0;
+        while start < N {
+            k -= 1;
+            // Multiplying by -ZETAS[k] undoes the forward butterfly that used ZETAS[k].
+            let zeta = Q - ZETAS[k];
+            for j in start..start + len {
+                let t = a[j];
+                a[j] = (t + a[j + len]) % Q;
+                a[j + len] = mul_mod(zeta, (t + Q - a[j + len]) % Q);
+            }
+            start += 2 * len;
         }
         len <<= 1;
     }
@@ -221,29 +250,14 @@ fn ntt(a: &mut Poly, omega: u32) {
 
 /// Product of `a` and `b` in `Z_Q[X] / (X^512 + 1)`.
 fn negacyclic_mul(a: &Poly, b: &Poly) -> Poly {
-    // Twisting by powers of PSI turns the negacyclic product into a cyclic one.
-    let omega = mul_mod(PSI, PSI);
-    let mut fa = [0u32; N];
-    let mut fb = [0u32; N];
-    let mut psi_i = 1;
-    for i in 0..N {
-        fa[i] = mul_mod(a[i], psi_i);
-        fb[i] = mul_mod(b[i], psi_i);
-        psi_i = mul_mod(psi_i, PSI);
+    let mut fa = *a;
+    let mut fb = *b;
+    ntt(&mut fa);
+    ntt(&mut fb);
+    for (x, &y) in fa.iter_mut().zip(fb.iter()) {
+        *x = mul_mod(mul_mod(*x, y), N_INV);
     }
-    ntt(&mut fa, omega);
-    ntt(&mut fb, omega);
-    for i in 0..N {
-        fa[i] = mul_mod(fa[i], fb[i]);
-    }
-    ntt(&mut fa, pow_mod(omega, Q - 2));
-    let n_inv = pow_mod(N as u32, Q - 2);
-    let psi_inv = pow_mod(PSI, Q - 2);
-    let mut scale = n_inv;
-    for x in fa.iter_mut() {
-        *x = mul_mod(*x, scale);
-        scale = mul_mod(scale, psi_inv);
-    }
+    inverse_ntt(&mut fa);
     fa
 }
 
