@@ -13,6 +13,7 @@
     {
       "name": "Creditcoin3 Mainnet",
       "type": "substrate",
+      "customThreshold": 30,
       "accounts": [
         {
           "address": "5Hpuq9HvbRUH2KJHP4eEd3C3LWfitC846TMnWvpR7J1xv9Z1",

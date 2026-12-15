@@ -916,8 +916,6 @@ async fn wait_for_genesis(
                         }
                     }
                 }
-                // The block is fully drained even when it carried the genesis terminator, so
-                // `registry_changed` covers all of it.
                 crate::peer_registry::request_refresh(
                     &shared.peer_registry_refresh_tx,
                     finalized_number,

@@ -1,10 +1,8 @@
-import { SubmittableExtrinsic } from '@polkadot/api/types';
 import { WebSocketProvider, ethers } from 'ethers';
 
 import { newApi, ApiPromise, KeyringPair } from '../../lib';
 import { parseAmount } from '../../commands/options';
-import { evmAddressToSubstrateAddress, substrateAddressToEvmAddress } from '../../lib/evm/address';
-import { randomTestAccount, TestAccount } from '../integration-tests/helpers';
+import { evmAddressToSubstrateAddress } from '../../lib/evm/address';
 import { dispatchErrorName, sudoInBlock } from '../utils';
 
 // An EIP-7702 authorization list longer than 255 entries must be rejected up front, before any
@@ -15,8 +13,7 @@ describe('EIP-7702 authorization list size limit', (): void => {
     let provider: WebSocketProvider;
     let root: KeyringPair;
     let chainId: number;
-    // Signs `EVM.call`; its first 20 bytes are the EVM `source` (`EnsureAddressTruncated`).
-    let caller: TestAccount;
+    // The EVM `source` of the requests. `EVM.call` is Root only, which may use any address.
     let source: string;
 
     // `MAX_AUTHORIZATION_LIST_SIZE` in frontier's primitives/evm.
@@ -49,8 +46,8 @@ describe('EIP-7702 authorization list size limit', (): void => {
         }
     };
 
-    // Signs and sends `EVM.call` with `count` authorizations as `caller`, resolving once it's in a
-    // block with the `section.Name` of its dispatch error, if any.
+    // Dispatches `EVM.call` with `count` authorizations as Root, resolving once it's in a block
+    // with the `section.Name` of its dispatch error, if any.
     const evmCall = async (count: number): Promise<string | null> => {
         const baseFee = BigInt((await api.query.baseFee.baseFeePerGas()).toString());
         const authorizations = Array.from({ length: count }, () => ({
@@ -61,41 +58,23 @@ describe('EIP-7702 authorization list size limit', (): void => {
             // eslint-disable-next-line @typescript-eslint/naming-convention
             signature: { oddYParity: false, r: JUNK, s: JUNK },
         }));
-        const tx: SubmittableExtrinsic<'promise'> = api.tx.evm.call(
-            source,
-            ethers.Wallet.createRandom().address,
-            '0x',
-            0,
-            10_000_000n,
-            baseFee * 2n,
-            null,
-            null,
-            [],
-            authorizations,
+        const { innerError } = await sudoInBlock(
+            api,
+            root,
+            api.tx.evm.call(
+                source,
+                ethers.Wallet.createRandom().address,
+                '0x',
+                0,
+                10_000_000n,
+                baseFee * 2n,
+                null,
+                null,
+                [],
+                authorizations,
+            ),
         );
-        return new Promise((resolve, reject) => {
-            let unsubscribe: (() => void) | undefined;
-            tx.signAndSend(caller.keyring, { nonce: -1 }, ({ dispatchError, status }) => {
-                if (status.isInBlock || status.isFinalized) {
-                    unsubscribe?.();
-                    if (!dispatchError) {
-                        resolve(null);
-                    } else if (dispatchError.isModule) {
-                        const { section, name } = api.registry.findMetaError(dispatchError.asModule);
-                        resolve(`${section}.${name}`);
-                    } else {
-                        resolve(dispatchError.toString());
-                    }
-                } else if (status.isDropped || status.isInvalid || status.isUsurped) {
-                    unsubscribe?.();
-                    reject(new Error(`EVM.call was not included: ${status.type}`));
-                }
-            })
-                .then((unsub) => {
-                    unsubscribe = unsub;
-                })
-                .catch((error) => reject(new Error(error)));
-        });
+        return dispatchErrorName(api, innerError);
     };
 
     beforeAll(async () => {
@@ -104,16 +83,12 @@ describe('EIP-7702 authorization list size limit', (): void => {
         root = (global as any).CREDITCOIN_CREATE_SIGNER('sudo');
         chainId = Number((await provider.getNetwork()).chainId);
 
-        // Fund the signer for the extrinsic fee, and the account the EVM maps `source` to for gas.
-        caller = randomTestAccount();
-        source = substrateAddressToEvmAddress(caller.address);
+        // Fund the account the EVM maps `source` to, for gas.
+        source = ethers.Wallet.createRandom().address;
         const funding = await sudoInBlock(
             api,
             root,
-            api.tx.utility.batchAll([
-                api.tx.balances.forceSetBalance(caller.address, parseAmount('100').toString()),
-                api.tx.balances.forceSetBalance(evmAddressToSubstrateAddress(source), parseAmount('100').toString()),
-            ]),
+            api.tx.balances.forceSetBalance(evmAddressToSubstrateAddress(source), parseAmount('100').toString()),
         );
         expect(dispatchErrorName(api, funding.innerError)).toBeNull();
     }, 60_000);

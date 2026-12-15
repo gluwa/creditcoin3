@@ -1,0 +1,205 @@
+---
+name: Attestor Runtime Upgrade
+
+# Upgrades the runtime of a dev CC3 network while attestors built from this
+# commit are attesting an Anvil chain, and checks that they keep attesting on
+# the new runtime.
+#
+# Why: attestors are long-lived and cache the runtime version and metadata
+# they connected with. If they miss a `setCode`, every `commit_attestation`
+# they sign still carries the old spec_version (CheckSpecVersion is part of
+# the signed payload), the pool rejects it as a bad signature, and attestation
+# stops until the attestors are restarted. That is what happened on cc3-devnet
+# on 2026-12-07 after the 3.150 upgrade.
+#
+# The upgrade wasm is this commit's runtime with spec_version bumped by one,
+# built by ci.yml's build-runtime-upgrade-wasm job. Only the version changes,
+# so the Attestation pallet's metadata is unchanged and the attestors are
+# expected to apply the update rather than shut down for a rebuild.
+#
+# Checks:
+#   * attestations reach the chain before the upgrade;
+#   * the code is set and spec_version goes up;
+#   * `--after` attestations land in blocks after the upgrade, i.e. signed
+#     for the new runtime (cli/src/scripts/attestorRuntimeUpgrade.ts);
+#   * every attestor logged that it applied the new runtime metadata;
+#   * no attestor crashed or hit a fatal error.
+
+"on":
+  workflow_call:
+    inputs:
+      sut-artifact:
+        description: >-
+          Name of the artifact holding the binaries built from this commit, as uploaded
+          by build-native.yml. Must be a `--release --features=fast-runtime` build.
+        required: true
+        type: string
+      wasm-artifact:
+        description: >-
+          Name of the artifact holding the upgrade wasm: this commit's fast-runtime
+          runtime with spec_version bumped by one.
+        required: true
+        type: string
+      upgrade-spec-version:
+        description: spec_version of the upgrade wasm.
+        required: true
+        type: string
+
+permissions: read-all
+
+env:
+  ALICE_NODE_KEY: "d182d503b7dd97e7c055f33438c7717145840fd66b2a055284ee8d768241a463"
+  ATTESTOR_COUNT: 3
+  LOG_DIR: /var/tmp/attestor-runtime-upgrade
+  DATA_DIR: /var/tmp/attestor-runtime-upgrade-data
+  # `runtime metadata:` / `binary needs rebuild` is the attestor shutting itself down because
+  # the Attestation pallet changed under it (Error::RuntimeMetadata).
+  ATTESTOR_FATAL_PATTERN: 'not compatible with the node|Metadata error|pallet metadata mismatch|panicked|runtime metadata:|binary needs rebuild'
+
+jobs:
+  attestor-runtime-upgrade:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set-Up
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+          mkdir -p "${LOG_DIR}" "${DATA_DIR}"
+
+      - name: Download SUT binaries from current PR
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.sut-artifact }}
+          path: sut
+
+      - name: Download the upgrade wasm
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.wasm-artifact }}
+          path: upgrade-wasm
+
+      - name: Make SUT binaries executable
+        run: |
+          chmod a+x ./sut/creditcoin3-node ./sut/attestor ./sut/attestor_zombienet
+          ls -l upgrade-wasm
+
+      - name: Install Foundry (for Anvil)
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.5.1
+
+      - name: Start CC3 node (Alice)
+        env:
+          RUST_LOG: info
+        run: |
+          ./sut/creditcoin3-node \
+            --chain dev \
+            --validator --alice --pruning archive \
+            --node-key "${ALICE_NODE_KEY}" \
+            --port 30333 --rpc-port 9944 \
+            --base-path "${DATA_DIR}/alice-data" \
+            >"${LOG_DIR}/node-alice.log" 2>&1 &
+
+      - name: Wait for Alice CC3 node
+        run: |
+          .github/wait-for-creditcoin.sh 'http://127.0.0.1:9944'
+
+      - name: Start Anvil (Ethereum simulation, chain-key 2)
+        run: |
+          ~/.foundry/bin/anvil \
+            --block-time 6 --chain-id 31337 --port 8141 \
+            >"${LOG_DIR}/anvil.log" 2>&1 &
+
+      - name: Wait for Anvil
+        run: |
+          .github/wait-for-ethereum.sh 'http://127.0.0.1:8141' "${LOG_DIR}/anvil.log"
+
+      - name: Install CLI dependencies
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'yarn'
+          cache-dependency-path: cli/yarn.lock
+
+      - name: Build CLI
+        working-directory: cli
+        run: |
+          npm install -g yarn
+          yarn install --immutable
+          yarn build
+
+      - name: Start attestors (chain-key 2)
+        run: |
+          mkdir -p "${LOG_DIR}/zombienet"
+          (cd "${LOG_DIR}/zombienet" && \
+            "${GITHUB_WORKSPACE}/sut/attestor_zombienet" \
+              --number="${ATTESTOR_COUNT}" \
+              --offset=0 \
+              --chain-key=2 \
+              --bin="${GITHUB_WORKSPACE}/sut/attestor" \
+              --eth-url=ws://localhost:8141 \
+              --cc3-url=ws://localhost:9944 \
+              --funding-address='//Alice' \
+              --config="${GITHUB_WORKSPACE}/attestor/config.yaml" \
+              >"${LOG_DIR}/zombienet.log" 2>&1) &
+
+      - name: Wait for attestors to register
+        run: |
+          .github/wait-for-attestors.sh 'http://127.0.0.1:9944' 2
+
+      - name: Upgrade the runtime and check attestation continues
+        working-directory: cli
+        run: |
+          node dist/scripts/attestorRuntimeUpgrade.js run \
+            --node-url ws://127.0.0.1:9944 \
+            --wasm "${GITHUB_WORKSPACE}/upgrade-wasm/creditcoin3_runtime.compact.compressed.wasm" \
+            --chain-key 2 \
+            --before 2 \
+            --after 3 \
+            --timeout-min 20
+
+      - name: Check every attestor applied the new runtime
+        env:
+          SPEC: ${{ inputs.upgrade-spec-version }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for i in $(seq 0 $(( ATTESTOR_COUNT - 1 ))); do
+            applied=$(cat "${LOG_DIR}"/zombienet/logs/attestor-*-"${i}".json.* 2>/dev/null \
+              | grep 'runtime metadata updated' | grep -c "\"spec_version\":${SPEC}\b" || true)
+            if [ "${applied:-0}" -gt 0 ]; then
+              echo "OK: attestor ${i} applied spec_version ${SPEC}"
+            else
+              echo "ERROR: attestor ${i} never logged applying spec_version ${SPEC}" >&2
+              missing=$(( missing + 1 ))
+            fi
+          done
+          # A rejection right at the upgrade can happen if an attestation is signed between
+          # the upgrade block's import and its finality; attestation continuing (checked
+          # above) is what matters, so these are reported but do not fail the job.
+          rejected=$(cat "${LOG_DIR}"/zombienet/logs/* 2>/dev/null | grep -ciE 'bad signature|BadProof' || true)
+          echo "INFO: bad-signature rejections in attestor logs: ${rejected}"
+          [ "${missing}" -eq 0 ]
+
+      - name: Check for crashes and fatal errors
+        if: ${{ !cancelled() }}
+        run: |
+          LOGS=("${LOG_DIR}/zombienet" "${LOG_DIR}/zombienet.log")
+          if grep -rEl "${ATTESTOR_FATAL_PATTERN}" "${LOGS[@]}" 2>/dev/null; then
+            echo "ERROR: fatal attestor error, see the files above" >&2
+            grep -rE "${ATTESTOR_FATAL_PATTERN}" "${LOGS[@]}" | head -50 >&2
+            exit 1
+          fi
+          echo "OK: no fatal errors"
+
+      - name: Upload logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: attestor-runtime-upgrade-logs
+          path: /var/tmp/attestor-runtime-upgrade/
+          include-hidden-files: true
+          if-no-files-found: warn

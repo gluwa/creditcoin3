@@ -39,7 +39,10 @@ All flags can also be set via environment variables (see below).
 | `--max-fetch-tasks` | `MAX_FETCH_TASKS` | `8` | Max concurrent block fetch tasks (IO-bound) |
 | `--eth-rps` | `ETH_RPS` | *(unlimited)* | Max source-chain RPC requests per second per connection (WS block fetches, HTTP head polls); spreads catch-up bursts so a shared provider key is not rate-limited. Pick `plan limit ÷ (2 × clients on the key)` |
 | `--max-api-range` | `MAX_API_RANGE` | `1000` | Max block range per `/roots` API request |
-| `--stream-timeout-secs` | `STREAM_TIMEOUT_SECS` | `180` | Seconds without a new root before the stream is rebuilt; keep it above the eth client's 130 s block-fetch retry budget so fallbacks get a chance to serve |
+| `--stream-timeout-secs` | `STREAM_TIMEOUT_SECS` | `450` | Seconds without a new root before the stream is rebuilt; keep it above the stream's retry budget for one height (about 400 s: up to three fetches, each walking the eth client's 130 s fallback back-off) |
+| `--max-block-transactions` | `MAX_BLOCK_TRANSACTIONS` | `50000` | Most transactions (and receipts) accepted in one source block; a real block over it stops archiving there. Raise only for a chain that produces such blocks, on every service that fetches them |
+| `--max-block-logs` | `MAX_BLOCK_LOGS` | `500000` | Most logs accepted across one source block's receipts; cheap logs can pass this on a high-gas chain |
+| `--max-response-bytes` | `MAX_RESPONSE_BYTES` | `134217728` | Largest source RPC reply (HTTP body or websocket message), 128 MiB by default |
 | `--sled-db-path` | `SLED_DB_PATH` | `./data/roots.sled` | Path to the sled database directory |
 | `--api-bind` | `API_BIND` | `0.0.0.0:8080` | HTTP API bind address |
 | `--flush-every` | `FLUSH_EVERY` | `10000` | Catch-up batch size: write roots (and request a flush) every N blocks |
@@ -160,6 +163,21 @@ compares its hash with the one persisted next to the root:
 
 Note: the chain-id pin (`ChainIdMismatch`) catches an endpoint that serves a *different* chain;
 the anchor check catches the *same* chain having moved under us.
+
+### Pre-Byzantium Ethereum mainnet
+
+Below block 4,370,000 (the Byzantium fork), the block header does not commit to whether a
+transaction succeeded. The archiver therefore cannot verify the status an endpoint reports for
+that range, and takes it as served. For this range:
+
+- Use only Erigon/Reth-style archive nodes that report the real receipt status, and that you run
+  or trust.
+- Don't put RPC aggregators, load-balanced provider pools or caching proxies in front of them.
+  Each endpoint URL must reach one kind of node: one root-only answer is treated as final for
+  that URL, so a URL that mixes Geth-style and Erigon/Reth-style backends can stop the archiver.
+
+Endpoints that serve only the post-state root (Geth-style) are rejected for this range, and the
+archiver stops if none of its endpoints can serve a block.
 
 ## Reconnection
 

@@ -590,11 +590,92 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             [key: string]: AugmentedError<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * Already a member.
+             **/
+            AlreadyMember: AugmentedError<ApiType>;
+            /**
+             * Not a member.
+             **/
+            NotMember: AugmentedError<ApiType>;
+            /**
+             * Too many members.
+             **/
+            TooManyMembers: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * The operation cannot complete since some MBMs are ongoing.
              **/
             Ongoing: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
+        multisig: {
+            /**
+             * Call is already approved by this signatory.
+             **/
+            AlreadyApproved: AugmentedError<ApiType>;
+            /**
+             * The data to be stored is already stored.
+             **/
+            AlreadyStored: AugmentedError<ApiType>;
+            /**
+             * The maximum weight information provided was too low.
+             **/
+            MaxWeightTooLow: AugmentedError<ApiType>;
+            /**
+             * Threshold must be 2 or greater.
+             **/
+            MinimumThreshold: AugmentedError<ApiType>;
+            /**
+             * Call doesn't need any (more) approvals.
+             **/
+            NoApprovalsNeeded: AugmentedError<ApiType>;
+            /**
+             * Multisig operation not found in storage.
+             **/
+            NotFound: AugmentedError<ApiType>;
+            /**
+             * No timepoint was given, yet the multisig operation is already underway.
+             **/
+            NoTimepoint: AugmentedError<ApiType>;
+            /**
+             * Only the account that originally created the multisig is able to cancel it or update
+             * its deposits.
+             **/
+            NotOwner: AugmentedError<ApiType>;
+            /**
+             * The sender was contained in the other signatories; it shouldn't be.
+             **/
+            SenderInSignatories: AugmentedError<ApiType>;
+            /**
+             * The signatories were provided out of order; they should be ordered.
+             **/
+            SignatoriesOutOfOrder: AugmentedError<ApiType>;
+            /**
+             * There are too few signatories in the list.
+             **/
+            TooFewSignatories: AugmentedError<ApiType>;
+            /**
+             * There are too many signatories in the list.
+             **/
+            TooManySignatories: AugmentedError<ApiType>;
+            /**
+             * A timepoint was given, yet no multisig operation is underway.
+             **/
+            UnexpectedTimepoint: AugmentedError<ApiType>;
+            /**
+             * A different timepoint was given to the multisig operation that is underway.
+             **/
+            WrongTimepoint: AugmentedError<ApiType>;
             /**
              * Generic error
              **/
@@ -824,6 +905,40 @@ declare module '@polkadot/api-base/types/errors' {
             [key: string]: AugmentedError<ApiType>;
         };
         randomness: {
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
+        safeMode: {
+            /**
+             * The account already has a deposit reserved and can therefore not enter or extend again.
+             **/
+            AlreadyDeposited: AugmentedError<ApiType>;
+            /**
+             * This deposit cannot be released yet.
+             **/
+            CannotReleaseYet: AugmentedError<ApiType>;
+            /**
+             * An error from the underlying `Currency`.
+             **/
+            CurrencyError: AugmentedError<ApiType>;
+            /**
+             * The safe-mode is (already or still) entered.
+             **/
+            Entered: AugmentedError<ApiType>;
+            /**
+             * The safe-mode is (already or still) exited.
+             **/
+            Exited: AugmentedError<ApiType>;
+            /**
+             * There is no balance reserved.
+             **/
+            NoDeposit: AugmentedError<ApiType>;
+            /**
+             * This functionality of the pallet is disabled by the configuration.
+             **/
+            NotConfigured: AugmentedError<ApiType>;
             /**
              * Generic error
              **/
@@ -1132,6 +1247,25 @@ declare module '@polkadot/api-base/types/errors' {
              * The submitted code is not authorized.
              **/
             Unauthorized: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
+        txPause: {
+            /**
+             * The call is paused.
+             **/
+            IsPaused: AugmentedError<ApiType>;
+            /**
+             * The call is unpaused.
+             **/
+            IsUnpaused: AugmentedError<ApiType>;
+            NotFound: AugmentedError<ApiType>;
+            /**
+             * The call is whitelisted and cannot be paused.
+             **/
+            Unpausable: AugmentedError<ApiType>;
             /**
              * Generic error
              **/

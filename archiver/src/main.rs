@@ -68,6 +68,14 @@ async fn main() -> Result<()> {
 
     let cfg = Config::parse();
 
+    // Before any Eth client is built: connections take the reply cap when they are dialled.
+    let limits = cfg.block_limits();
+    eth::set_block_limits(limits)
+        .map_err(|set| anyhow!("source block limits were already fixed at {set:?}"))?;
+    if limits != eth::BlockLimits::default() {
+        tracing::warn!(?limits, "source block limits changed from the defaults");
+    }
+
     // ── Storage ─────────────────────────────────────────────────────────
     if let Some(parent) = cfg.sled_db_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -883,10 +891,17 @@ async fn main() -> Result<()> {
 /// The error the archiver exits with when the root stream ended on a block that no retry can
 /// fetch ([`eth::Error::is_unrecoverable`]).
 fn unrecoverable_fetch(err: stream_eth::Error) -> anyhow::Error {
-    anyhow::Error::new(err).context(
+    let context = if err.is_unrecoverable() {
         "the source RPC cannot serve the next block and retrying will not change that; check \
-         FETCH_MODE and that every RPC endpoint exposes the methods it needs",
-    )
+         FETCH_MODE, that every RPC endpoint exposes the methods it needs, and for pre-Byzantium \
+         Ethereum mainnet blocks that an endpoint reports receipt status (Erigon/Reth-style)"
+    } else {
+        // The stream gave up after the same height kept failing, which needs a
+        // STREAM_TIMEOUT_SECS above the stream's own stall limit; the endpoints may recover.
+        "every source RPC kept returning an unusable block at the same height; check that the \
+         endpoints are synced and serve that block, then restart"
+    };
+    anyhow::Error::new(err).context(context)
 }
 
 /// True when the archiver is close enough to the chain head that batching would delay the

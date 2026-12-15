@@ -37,7 +37,12 @@ impl IndexerClient {
             .build()
             .map_err(|e| IndexerError::ClientBuild(e.to_string()))?;
 
-        info!("Initialized indexer client with endpoint: {}", endpoint);
+        // Host only: the endpoint's path or query can carry a credential.
+        let host = reqwest::Url::parse(&endpoint)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "<unparsable endpoint>".to_owned());
+        info!("Initialized indexer client for host {host}");
 
         Ok(Self { client, endpoint })
     }

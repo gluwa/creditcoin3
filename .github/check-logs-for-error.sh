@@ -26,7 +26,7 @@ if [ -n "$ERROR_ALLOWLIST" ]; then
     # >=2 only on a usage/pattern error, so that is what we gate on. `set +e` around the probe
     # because the no-match case is exit 1, which errexit would otherwise treat as fatal.
     set +e
-    printf '' | grep -qE "$ERROR_ALLOWLIST"
+    grep -qE "$ERROR_ALLOWLIST" < /dev/null
     allowlist_status=$?
     set -e
     if [ "$allowlist_status" -ge 2 ]; then

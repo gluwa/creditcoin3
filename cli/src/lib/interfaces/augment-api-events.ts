@@ -35,11 +35,13 @@ import type {
     PalletAttestationAttestorElectionPolicy,
     PalletBalancesUnexpectedKind,
     PalletImOnlineSr25519AppSr25519Public,
+    PalletMultisigTimepoint,
     PalletNominationPoolsClaimPermission,
     PalletNominationPoolsCommissionChangeRate,
     PalletNominationPoolsCommissionClaimPermission,
     PalletNominationPoolsPoolState,
     PalletProxyDepositKind,
+    PalletSafeModeExitReason,
     PalletStakingForcing,
     PalletStakingRewardDestination,
     PalletStakingValidatorPrefs,
@@ -640,6 +642,36 @@ declare module '@polkadot/api-base/types/events' {
              **/
             [key: string]: AugmentedEvent<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * Phantom member, never used.
+             **/
+            Dummy: AugmentedEvent<ApiType, []>;
+            /**
+             * One of the members' keys changed.
+             **/
+            KeyChanged: AugmentedEvent<ApiType, []>;
+            /**
+             * The given member was added; see the transaction for who.
+             **/
+            MemberAdded: AugmentedEvent<ApiType, []>;
+            /**
+             * The given member was removed; see the transaction for who.
+             **/
+            MemberRemoved: AugmentedEvent<ApiType, []>;
+            /**
+             * The membership was reset; see the transaction for who the new set is.
+             **/
+            MembersReset: AugmentedEvent<ApiType, []>;
+            /**
+             * Two members were swapped; see the transaction for who.
+             **/
+            MembersSwapped: AugmentedEvent<ApiType, []>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * The set of historical migrations has been cleared.
@@ -681,6 +713,79 @@ declare module '@polkadot/api-base/types/events' {
              * Its end is indicated by `UpgradeCompleted` or `UpgradeFailed`.
              **/
             UpgradeStarted: AugmentedEvent<ApiType, [migrations: u32], { migrations: u32 }>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
+        multisig: {
+            /**
+             * The deposit for a multisig operation has been updated/poked.
+             **/
+            DepositPoked: AugmentedEvent<
+                ApiType,
+                [who: AccountId32, callHash: U8aFixed, oldDeposit: u128, newDeposit: u128],
+                { who: AccountId32; callHash: U8aFixed; oldDeposit: u128; newDeposit: u128 }
+            >;
+            /**
+             * A multisig operation has been approved by someone.
+             **/
+            MultisigApproval: AugmentedEvent<
+                ApiType,
+                [approving: AccountId32, timepoint: PalletMultisigTimepoint, multisig: AccountId32, callHash: U8aFixed],
+                {
+                    approving: AccountId32;
+                    timepoint: PalletMultisigTimepoint;
+                    multisig: AccountId32;
+                    callHash: U8aFixed;
+                }
+            >;
+            /**
+             * A multisig operation has been cancelled.
+             **/
+            MultisigCancelled: AugmentedEvent<
+                ApiType,
+                [
+                    cancelling: AccountId32,
+                    timepoint: PalletMultisigTimepoint,
+                    multisig: AccountId32,
+                    callHash: U8aFixed,
+                ],
+                {
+                    cancelling: AccountId32;
+                    timepoint: PalletMultisigTimepoint;
+                    multisig: AccountId32;
+                    callHash: U8aFixed;
+                }
+            >;
+            /**
+             * A multisig operation has been executed.
+             **/
+            MultisigExecuted: AugmentedEvent<
+                ApiType,
+                [
+                    approving: AccountId32,
+                    timepoint: PalletMultisigTimepoint,
+                    multisig: AccountId32,
+                    callHash: U8aFixed,
+                    result: Result<Null, SpRuntimeDispatchError>,
+                ],
+                {
+                    approving: AccountId32;
+                    timepoint: PalletMultisigTimepoint;
+                    multisig: AccountId32;
+                    callHash: U8aFixed;
+                    result: Result<Null, SpRuntimeDispatchError>;
+                }
+            >;
+            /**
+             * A new multisig operation has begun.
+             **/
+            NewMultisig: AugmentedEvent<
+                ApiType,
+                [approving: AccountId32, multisig: AccountId32, callHash: U8aFixed],
+                { approving: AccountId32; multisig: AccountId32; callHash: U8aFixed }
+            >;
             /**
              * Generic event
              **/
@@ -1043,6 +1148,60 @@ declare module '@polkadot/api-base/types/events' {
              **/
             [key: string]: AugmentedEvent<ApiType>;
         };
+        safeMode: {
+            /**
+             * Could not hold funds for entering or extending the safe-mode.
+             *
+             * This error comes from the underlying `Currency`.
+             **/
+            CannotDeposit: AugmentedEvent<ApiType, []>;
+            /**
+             * Could not release funds for entering or extending the safe-mode.
+             *
+             * This error comes from the underlying `Currency`.
+             **/
+            CannotRelease: AugmentedEvent<ApiType, []>;
+            /**
+             * An account reserved funds for either entering or extending the safe-mode.
+             **/
+            DepositPlaced: AugmentedEvent<
+                ApiType,
+                [account: AccountId32, amount: u128],
+                { account: AccountId32; amount: u128 }
+            >;
+            /**
+             * An account had a reserve released that was reserved.
+             **/
+            DepositReleased: AugmentedEvent<
+                ApiType,
+                [account: AccountId32, amount: u128],
+                { account: AccountId32; amount: u128 }
+            >;
+            /**
+             * An account had reserve slashed that was reserved.
+             **/
+            DepositSlashed: AugmentedEvent<
+                ApiType,
+                [account: AccountId32, amount: u128],
+                { account: AccountId32; amount: u128 }
+            >;
+            /**
+             * The safe-mode was entered until inclusively this block.
+             **/
+            Entered: AugmentedEvent<ApiType, [until: u32], { until: u32 }>;
+            /**
+             * Exited the safe-mode for a specific reason.
+             **/
+            Exited: AugmentedEvent<ApiType, [reason: PalletSafeModeExitReason], { reason: PalletSafeModeExitReason }>;
+            /**
+             * The safe-mode was extended until inclusively this block.
+             **/
+            Extended: AugmentedEvent<ApiType, [until: u32], { until: u32 }>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
         session: {
             /**
              * The `NewSession` event in the current block also implies a new validator set to be
@@ -1395,6 +1554,28 @@ declare module '@polkadot/api-base/types/events' {
                 ApiType,
                 [who: AccountId32, actualFee: u128, tip: u128],
                 { who: AccountId32; actualFee: u128; tip: u128 }
+            >;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
+        txPause: {
+            /**
+             * This pallet, or a specific call is now paused.
+             **/
+            CallPaused: AugmentedEvent<
+                ApiType,
+                [fullName: ITuple<[Bytes, Bytes]>],
+                { fullName: ITuple<[Bytes, Bytes]> }
+            >;
+            /**
+             * This pallet, or a specific call is now unpaused.
+             **/
+            CallUnpaused: AugmentedEvent<
+                ApiType,
+                [fullName: ITuple<[Bytes, Bytes]>],
+                { fullName: ITuple<[Bytes, Bytes]> }
             >;
             /**
              * Generic event

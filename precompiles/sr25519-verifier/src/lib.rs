@@ -74,6 +74,11 @@ where
         sig_raw.copy_from_slice(&signature_bytes);
         let sig = sr25519::Signature::from_raw(sig_raw);
 
+        // An unset (all-zero) key is never a valid signer.
+        if public_key.is_zero() {
+            return Ok(false);
+        }
+
         // Convert public key to sr25519::Public
         let public = sr25519::Public::from_raw(public_key.0);
 

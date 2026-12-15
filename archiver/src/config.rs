@@ -75,11 +75,17 @@ pub struct Config {
 
     /// Seconds without a new root before the stream is declared stalled and rebuilt
     /// (reconnect + anchor check). This is the outer watchdog; it must be longer than the
-    /// block-fetch retry budget inside the eth client (5 sweeps over `[primary, fallbacks]`
-    /// with 10/20/40/60 s back-off, i.e. 130 s of waiting) or the watchdog tears the stream
-    /// down while the client is still walking its fallbacks, and a block that only a fallback
-    /// can serve never gets served.
-    #[arg(long, env = "STREAM_TIMEOUT_SECS", default_value = "180")]
+    /// retry budget for one height inside the stream, or the watchdog tears the stream down
+    /// mid-retry and a block that only a fallback can serve never gets served. That budget is
+    /// up to three fetches of the height (one plus the stream's two retries, 2 s and 4 s
+    /// apart), each walking 5 sweeps over `[primary, fallbacks]` with 10/20/40/60 s back-off
+    /// (130 s of waiting): about 400 s, plus the requests themselves.
+    ///
+    /// The stream itself gives up on a height only after three such rounds (about 20
+    /// minutes). The default deliberately rebuilds the stream before that, which restarts the
+    /// count, so a height that keeps failing is retried until the endpoints serve it rather
+    /// than stopping the archiver. Set this above that to have the archiver exit instead.
+    #[arg(long, env = "STREAM_TIMEOUT_SECS", default_value = "450")]
     pub stream_timeout_secs: NonZeroU64,
 
     /// Path to the sled database directory for root storage.
@@ -112,8 +118,10 @@ pub struct Config {
     pub finalization_lag_override: Option<u64>,
 
     /// How often, in seconds, to read the latest attested height from Creditcoin while following
-    /// the tip. It is a high-water mark for a cache, so a few seconds of staleness cost nothing.
-    #[arg(long, env = "ATTESTED_POLL_SECS", default_value = "6")]
+    /// the tip. Every second of polling delay reduces the head start that following inclusion
+    /// gives the archiver over proof-gen, which only sees an attestation once it is finalized;
+    /// one storage read per poll is cheap, so keep this short.
+    #[arg(long, env = "ATTESTED_POLL_SECS", default_value = "2")]
     pub attested_poll_secs: u64,
 
     /// Scan the database for gaps and fill them before resuming normal operation.
@@ -181,6 +189,24 @@ pub struct Config {
     #[arg(long, env = "FETCH_MODE", default_value = "json")]
     pub fetch_mode: eth::BlockFetchMode,
 
+    /// Most transactions, and so receipts, accepted in one source block. A block over it is
+    /// refused by every endpoint alike, so archiving stops at a real block that large. Also
+    /// bounds the work one reply can cost. Raise it only for a chain that produces such blocks,
+    /// on every service that fetches them (the attestors included).
+    #[arg(long, env = "MAX_BLOCK_TRANSACTIONS", default_value = "50000")]
+    pub max_block_transactions: NonZeroUsize,
+
+    /// Most logs accepted across the receipts of one source block; see
+    /// `--max-block-transactions`. On a high-gas chain cheap logs can fill a block past the
+    /// default.
+    #[arg(long, env = "MAX_BLOCK_LOGS", default_value = "500000")]
+    pub max_block_logs: NonZeroUsize,
+
+    /// Largest source RPC reply accepted, in bytes: an HTTP body or a websocket message. A block
+    /// whose receipts need a larger reply cannot be fetched; see `--max-block-transactions`.
+    #[arg(long, env = "MAX_RESPONSE_BYTES", default_value = "134217728")]
+    pub max_response_bytes: NonZeroUsize,
+
     /// Threads for merkle root computation. Defaults to `available CPUs - (max_fetch_tasks + 1)`,
     /// floored at 1; set explicitly when running several shards on one box or under a cgroup
     /// CPU quota, where that formula starves the compute pool.
@@ -189,6 +215,15 @@ pub struct Config {
 }
 
 impl Config {
+    /// The source block limits this archiver applies; see [`eth::BlockLimits`].
+    pub fn block_limits(&self) -> eth::BlockLimits {
+        eth::BlockLimits {
+            max_transactions: self.max_block_transactions.get(),
+            max_logs: self.max_block_logs.get(),
+            max_response_bytes: self.max_response_bytes.get(),
+        }
+    }
+
     /// The RPC URL the root stream (subscription or poll, plus block fetches) is dialled on:
     /// `--rpc-ws` when given, else `--rpc-http` in head-polling mode.
     pub fn stream_rpc_url(&self) -> &Url {
@@ -214,6 +249,43 @@ mod tests {
     #[test]
     fn eth_rps_parses_from_the_flag() {
         assert_eq!(parse(&["--eth-rps", "2"]).eth_rps, NonZeroU32::new(2));
+    }
+
+    #[test]
+    fn block_limits_default_to_the_eth_defaults() {
+        assert_eq!(parse(&[]).block_limits(), eth::BlockLimits::default());
+    }
+
+    #[test]
+    fn block_limits_parse_from_the_flags() {
+        let cfg = parse(&[
+            "--max-block-transactions",
+            "60000",
+            "--max-block-logs",
+            "2000000",
+            "--max-response-bytes",
+            "536870912",
+        ]);
+        assert_eq!(
+            cfg.block_limits(),
+            eth::BlockLimits {
+                max_transactions: 60_000,
+                max_logs: 2_000_000,
+                max_response_bytes: 536_870_912,
+            }
+        );
+    }
+
+    #[test]
+    fn block_limits_reject_zero() {
+        for flag in [
+            "--max-block-transactions",
+            "--max-block-logs",
+            "--max-response-bytes",
+        ] {
+            let args = ["archiver", "--rpc-http", "http://localhost:8545", flag, "0"];
+            assert!(Config::try_parse_from(args).is_err(), "{flag} 0");
+        }
     }
 
     #[test]

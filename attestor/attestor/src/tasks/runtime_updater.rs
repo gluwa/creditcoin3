@@ -17,9 +17,20 @@
 //! `ArcSwap`. The `updater()` we obtain is bound to the snapshot at call time, so after a
 //! reconnect we have to rebind to the *new* client's updater — which is what the outer
 //! loop does whenever the underlying stream ends.
+//!
+//! Cancel safety: `RuntimeUpdaterStream::next()` is *not* cancel-safe. It first takes the
+//! new runtime version off the node's subscription and only then waits for a finalized
+//! block that carries it. The node announces a version once, so dropping that future
+//! mid-wait loses the upgrade for good and the client keeps signing with the old
+//! `spec_version` (every extrinsic is then rejected as a bad signature). The inner loop
+//! races the stream against a periodic connection check, so the stream is wrapped in
+//! [`futures::stream::unfold`], which keeps the in-flight `next()` alive across `select!`
+//! iterations instead of dropping it.
 
 use std::sync::Arc;
 use std::time::Duration;
+
+use futures::StreamExt as _;
 
 use crate::error::Error;
 use crate::shared::Shared;
@@ -85,7 +96,7 @@ pub async fn run(shared: Arc<Shared>) -> Result<(), Error> {
             _ = shared.token.cancelled() => return Ok(()),
             s = updater.runtime_updates() => s,
         };
-        let mut stream = match subscription {
+        let stream = match subscription {
             Ok(s) => s,
             Err(err) => {
                 tracing::warn!(
@@ -98,6 +109,13 @@ pub async fn run(shared: Arc<Shared>) -> Result<(), Error> {
                 }
             }
         };
+        // See "Cancel safety" in the module docs: polling `stream.next()` directly inside
+        // `select!` drops it whenever the 5s connection check wins, which is every upgrade
+        // whose block takes longer than 5s to finalize.
+        let updates = futures::stream::unfold(stream, |mut stream| async move {
+            stream.next().await.map(|item| (item, stream))
+        });
+        tokio::pin!(updates);
 
         loop {
             tokio::select! {
@@ -111,7 +129,7 @@ pub async fn run(shared: Arc<Shared>) -> Result<(), Error> {
                         break;
                     }
                 }
-                next = stream.next() => match next {
+                next = updates.next() => match next {
                     None => {
                         tracing::info!("runtime updates stream ended — rebinding");
                         break;
@@ -175,4 +193,59 @@ fn attestation_hash(metadata: &subxt::Metadata) -> Option<[u8; 32]> {
     metadata
         .pallet_by_name(ATTESTATION_PALLET)
         .map(|p| p.hash())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use futures::StreamExt as _;
+
+    /// Stand-in for `RuntimeUpdaterStream`: `next()` takes the version off the subscription,
+    /// then waits (for finality) before returning it.
+    struct TwoPhase(VecDeque<u32>);
+
+    impl TwoPhase {
+        async fn next(&mut self) -> Option<u32> {
+            let version = self.0.pop_front()?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Some(version)
+        }
+    }
+
+    const TICK: Duration = Duration::from_millis(10);
+
+    #[tokio::test]
+    async fn polling_next_directly_in_select_loses_the_upgrade() {
+        let mut stream = TwoPhase(VecDeque::from([150]));
+        let mut got = None;
+        for _ in 0..30 {
+            tokio::select! {
+                _ = tokio::time::sleep(TICK) => {}
+                next = stream.next() => { got = next; break; }
+            }
+        }
+        assert_eq!(
+            got, None,
+            "the version was taken off the queue, then dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn unfold_keeps_the_upgrade_across_select_iterations() {
+        let stream = TwoPhase(VecDeque::from([150]));
+        let updates = futures::stream::unfold(stream, |mut stream| async move {
+            stream.next().await.map(|item| (item, stream))
+        });
+        tokio::pin!(updates);
+        let mut got = None;
+        for _ in 0..30 {
+            tokio::select! {
+                _ = tokio::time::sleep(TICK) => {}
+                next = updates.next() => { got = next; break; }
+            }
+        }
+        assert_eq!(got, Some(150));
+    }
 }

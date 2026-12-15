@@ -49,6 +49,7 @@ import type {
     PalletIdentityUsernameInformation,
     PalletImOnlineSr25519AppSr25519Public,
     PalletMigrationsMigrationCursor,
+    PalletMultisigMultisig,
     PalletNominationPoolsBondedPoolInner,
     PalletNominationPoolsClaimPermission,
     PalletNominationPoolsPoolMember,
@@ -1109,6 +1110,22 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             [key: string]: QueryableStorageEntry<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * The current membership, stored as an ordered Vec.
+             **/
+            members: AugmentedQuery<ApiType, () => Observable<Vec<AccountId32>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * The current prime member, if one exists.
+             **/
+            prime: AugmentedQuery<ApiType, () => Observable<Option<AccountId32>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * The currently active migration to run and its cursor.
@@ -1125,6 +1142,24 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             historic: AugmentedQuery<ApiType, (arg: Bytes | string | Uint8Array) => Observable<Option<Null>>, [Bytes]> &
                 QueryableStorageEntry<ApiType, [Bytes]>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
+        multisig: {
+            /**
+             * The set of open multisig operations.
+             **/
+            multisigs: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: AccountId32 | string | Uint8Array,
+                    arg2: U8aFixed | string | Uint8Array,
+                ) => Observable<Option<PalletMultisigMultisig>>,
+                [AccountId32, U8aFixed]
+            > &
+                QueryableStorageEntry<ApiType, [AccountId32, U8aFixed]>;
             /**
              * Generic query
              **/
@@ -1355,6 +1390,36 @@ declare module '@polkadot/api-base/types/storage' {
              * (the lowest key) cheap.
              **/
             randomnessByEpochIndex: AugmentedQuery<ApiType, () => Observable<BTreeMap<u64, U8aFixed>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
+        safeMode: {
+            /**
+             * Holds the reserve that was taken from an account at a specific block number.
+             *
+             * This helps governance to have an overview of outstanding deposits that should be returned or
+             * slashed.
+             **/
+            deposits: AugmentedQuery<
+                ApiType,
+                (
+                    arg1: AccountId32 | string | Uint8Array,
+                    arg2: u32 | AnyNumber | Uint8Array,
+                ) => Observable<Option<u128>>,
+                [AccountId32, u32]
+            > &
+                QueryableStorageEntry<ApiType, [AccountId32, u32]>;
+            /**
+             * Contains the last block number that the safe-mode will remain entered in.
+             *
+             * Set to `None` when safe-mode is exited.
+             *
+             * Safe-mode is automatically exited when the current block number exceeds this value.
+             **/
+            enteredUntil: AugmentedQuery<ApiType, () => Observable<Option<u32>>, []> &
                 QueryableStorageEntry<ApiType, []>;
             /**
              * Generic query
@@ -2118,6 +2183,23 @@ declare module '@polkadot/api-base/types/storage' {
                 []
             > &
                 QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
+        txPause: {
+            /**
+             * The set of calls that are explicitly paused.
+             **/
+            pausedCalls: AugmentedQuery<
+                ApiType,
+                (
+                    arg: ITuple<[Bytes, Bytes]> | [Bytes | string | Uint8Array, Bytes | string | Uint8Array],
+                ) => Observable<Option<Null>>,
+                [ITuple<[Bytes, Bytes]>]
+            > &
+                QueryableStorageEntry<ApiType, [ITuple<[Bytes, Bytes]>]>;
             /**
              * Generic query
              **/

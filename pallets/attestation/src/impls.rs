@@ -559,12 +559,13 @@ impl<T: Config> Pallet<T> {
         let mut attestor =
             Attestors::<T>::get(chain_key, &attestor_id).ok_or(Error::<T>::AddressNotAttestor)?;
 
+        Self::ensure_not_kicked(chain_key, &attestor_id)?;
+
         ensure!(
             !PeerRegistrationRequired::<T>::get(chain_key)
                 || AttestorPeerKeys::<T>::contains_key(chain_key, &attestor_id),
             Error::<T>::PeerKeyNotRegistered
         );
-        Self::ensure_not_kicked(chain_key, &attestor_id)?;
 
         // Check if attestor has already been registered and if they're not already waiting/active
         if attestor.bls_public_key.is_some() {

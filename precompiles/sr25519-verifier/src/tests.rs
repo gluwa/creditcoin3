@@ -277,3 +277,28 @@ fn verify_message_exceeding_max_size_should_revert() {
             .execute_reverts(|output| output == b"message: Value is too large for length");
     });
 }
+
+#[test]
+fn verify_unset_public_key_should_return_false() {
+    ExtBuilder::default().build().execute_with(|| {
+        let caller: H160 = Account::Alice.into();
+        // Zero R and s, with the schnorrkel signature marker bit set.
+        let mut signature = [0u8; 64];
+        signature[63] |= 0x80;
+
+        for message in [&b"Hello!"[..], &b""[..], &b"another message"[..]] {
+            precompiles()
+                .prepare_test(
+                    caller,
+                    Account::Precompile,
+                    PCall::verify {
+                        message: message.to_vec().into(),
+                        signature: signature.to_vec().into(),
+                        public_key: H256::zero(),
+                    },
+                )
+                .expect_no_logs()
+                .execute_returns(false);
+        }
+    });
+}
