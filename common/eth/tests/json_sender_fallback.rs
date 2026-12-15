@@ -176,7 +176,10 @@ async fn a_provider_reporting_a_wrong_sender_is_skipped_for_the_next_endpoint() 
 
     let fetched = client.get_block(NUMBER, EncodingVersion::V1).await.unwrap();
 
-    assert_eq!(fetched.items()[0].tx().inner.signer(), sender);
+    let eth::TxRx::Ethereum { tx, .. } = &fetched.items()[0] else {
+        panic!("expected an Ethereum transaction");
+    };
+    assert_eq!(tx.inner.signer(), sender);
     assert_eq!(primary.block_reads.load(Ordering::SeqCst), 1);
     assert_eq!(fallback.block_reads.load(Ordering::SeqCst), 1);
 }

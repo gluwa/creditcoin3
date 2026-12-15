@@ -36,6 +36,8 @@ pub enum RemovedChainCleanupPhase {
     // Append to preserve the encoding of cleanup cursors already stored on-chain.
     PeerKeys,
     PeerKeyOwners,
+    EvmAddresses,
+    EvmAddressOwners,
     KickedAttestors,
 }
 
@@ -297,6 +299,22 @@ impl<T: Config> Pallet<T> {
                     budget = budget.saturating_sub(cleared.unique);
                     if cleared.maybe_cursor.is_some() {
                         return Some(RemovedChainCleanupPhase::PeerKeyOwners);
+                    }
+                    RemovedChainCleanupPhase::EvmAddresses
+                }
+                RemovedChainCleanupPhase::EvmAddresses => {
+                    let cleared = AttestorEvmAddress::<T>::clear_prefix(chain_key, budget, None);
+                    budget = budget.saturating_sub(cleared.unique);
+                    if cleared.maybe_cursor.is_some() {
+                        return Some(RemovedChainCleanupPhase::EvmAddresses);
+                    }
+                    RemovedChainCleanupPhase::EvmAddressOwners
+                }
+                RemovedChainCleanupPhase::EvmAddressOwners => {
+                    let cleared = EvmAddressOwner::<T>::clear_prefix(chain_key, budget, None);
+                    budget = budget.saturating_sub(cleared.unique);
+                    if cleared.maybe_cursor.is_some() {
+                        return Some(RemovedChainCleanupPhase::EvmAddressOwners);
                     }
                     RemovedChainCleanupPhase::KickedAttestors
                 }

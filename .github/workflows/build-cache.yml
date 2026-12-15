@@ -23,6 +23,7 @@ name: build-cache
       - ".github/workflows/build-native.yml"
       - ".github/install-protoc.sh"
       - ".github/workflows/build-cache.yml"
+      - ".github/scripts/testing-artifact.py"
   workflow_dispatch:
 
 concurrency:

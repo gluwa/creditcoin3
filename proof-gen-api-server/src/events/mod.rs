@@ -122,15 +122,20 @@ pub async fn start_cc3_event_subscription(
         "no chains configured for event subscription"
     );
 
+    // One shared handle for the stream AND the updater (the caller already hands us the process-wide
+    // `Arc<CcClient>`, see #1350). `Client::clone()` gives each value clone its own `ArcSwap`, so a
+    // `reconnect()` performed by the stream would be invisible to an updater holding a different
+    // clone; through the same `Arc` the updater sees the swapped connection via `connection_id()`
+    // and rebinds to the client the decoder actually uses.
+    let cc3 = cc3_client;
+
     // Keep the client's metadata in step with the chain across runtime upgrades (see
     // `run_runtime_updater`). Without it every event from a pallet whose layout changed in a
-    // `setCode` fails to decode and the caches below silently stop updating. The updater and the
-    // stream share this one `Arc`: `Client::clone()` gives each value clone its own `ArcSwap`, so
-    // a `reconnect()` by the stream would be invisible to an updater holding a different clone.
-    tokio::spawn(run_runtime_updater(cc3_client.clone()));
+    // `setCode` fails to decode and the caches below silently stop updating.
+    tokio::spawn(run_runtime_updater(cc3.clone()));
 
     let config = stream::cc3::ConfigBuilder::new()
-        .with_cc3(cc3_client.clone())
+        .with_cc3(cc3)
         .with_chain_keys(chain_keys.iter().copied().collect::<Vec<_>>())
         // Finalized-block progress feeds /health: the flattened event stream below has no
         // per-block signal of its own, and attestation writes are too sparse on a quiet

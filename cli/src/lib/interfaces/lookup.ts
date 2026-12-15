@@ -1133,6 +1133,7 @@ export default {
             },
             AttestorActivated: '(u64,AccountId32,[u8;48])',
             AttestorChilled: '(u64,AccountId32)',
+            AttestorEvmAddressRegistered: '(u64,AccountId32,H160)',
             AttestorsElected: {
                 epoch: 'u64',
                 chainKey: 'u64',
@@ -1206,6 +1207,23 @@ export default {
                 chainKey: 'u64',
                 chainId: 'u64',
                 maturityStrategy: 'Text',
+            },
+            OutboxFactoryRegistered: {
+                chainKey: 'u64',
+                outboxFactoryAddr: 'H160',
+            },
+            WriteAbilityConfigSet: {
+                chainKey: 'u64',
+                writeAbilityChainKey: '[u8;32]',
+                messageAttestationEnabled: 'bool',
+            },
+            CoreFeeSet: {
+                chainKey: 'u64',
+                amount: 'U256',
+            },
+            OutboxDiscoveryRegistered: {
+                chainKey: 'u64',
+                outboxDiscoveryAddr: 'H160',
             },
             ChainNameSet: {
                 chainKey: 'u64',
@@ -3091,6 +3109,11 @@ export default {
                 chainKey: 'u64',
                 required: 'bool',
             },
+            set_attestor_evm_address: {
+                chainKey: 'u64',
+                evmAddress: 'H160',
+                proof: '[u8;65]',
+            },
         },
     },
     /**
@@ -3143,6 +3166,23 @@ export default {
             set_maturity_strategy: {
                 chainKey: 'u64',
                 maturityStrategy: 'Text',
+            },
+            set_write_ability_config: {
+                chainKey: 'u64',
+                writeAbilityChainKey: '[u8;32]',
+                messageAttestationEnabled: 'bool',
+            },
+            set_core_fee: {
+                chainKey: 'u64',
+                amount: 'U256',
+            },
+            set_outbox_discovery_addr: {
+                chainKey: 'u64',
+                address: 'H160',
+            },
+            set_outbox_factory_addr: {
+                chainKey: 'u64',
+                address: 'H160',
             },
             set_chain_name: {
                 chainKey: 'u64',
@@ -3699,7 +3739,7 @@ export default {
         stash: 'AccountId32',
     },
     /**
-     * Lookup457: pallet_attestation::ledger::AttestorLedger<T>
+     * Lookup458: pallet_attestation::ledger::AttestorLedger<T>
      **/
     PalletAttestationLedgerAttestorLedger: {
         stash: 'AccountId32',
@@ -3708,14 +3748,14 @@ export default {
         unlocking: 'Vec<PalletAttestationLedgerUnlockChunk>',
     },
     /**
-     * Lookup459: pallet_attestation::ledger::UnlockChunk<Balance>
+     * Lookup460: pallet_attestation::ledger::UnlockChunk<Balance>
      **/
     PalletAttestationLedgerUnlockChunk: {
         value: 'Compact<u128>',
         era: 'Compact<u32>',
     },
     /**
-     * Lookup461: pallet_attestation::clear_or_revert::RemovedChainCleanupPhase
+     * Lookup462: pallet_attestation::clear_or_revert::RemovedChainCleanupPhase
      **/
     PalletAttestationClearOrRevertRemovedChainCleanupPhase: {
         _enum: {
@@ -3725,18 +3765,20 @@ export default {
             Invulnerables: 'Null',
             PeerKeys: 'Null',
             PeerKeyOwners: 'Null',
+            EvmAddresses: 'Null',
+            EvmAddressOwners: 'Null',
             KickedAttestors: 'Null',
         },
     },
     /**
-     * Lookup462: pallet_attestation::clear_or_revert::CheckpointPruningState
+     * Lookup463: pallet_attestation::clear_or_revert::CheckpointPruningState
      **/
     PalletAttestationClearOrRevertCheckpointPruningState: {
         stopHeight: 'u64',
         nextPivot: 'u64',
     },
     /**
-     * Lookup463: pallet_attestation::pallet::Error<T>
+     * Lookup464: pallet_attestation::pallet::Error<T>
      **/
     PalletAttestationError: {
         _enum: [
@@ -3780,6 +3822,9 @@ export default {
             'AttestorWithInvalidPublicKey',
             'MajorityNotReached',
             'BlsKeyAlreadyRegistered',
+            'InvalidEvmProofOfPossession',
+            'EvmAddressAlreadyRegistered',
+            'ZeroEvmAddress',
             'InsufficientUniqueSigners',
             'RetiredAttestorPendingFull',
             'AttestorAlreadyAuthorized',
@@ -3817,7 +3862,7 @@ export default {
         ],
     },
     /**
-     * Lookup464: supported_chains_primitives::SupportedChain
+     * Lookup465: supported_chains_primitives::SupportedChain
      **/
     SupportedChainsPrimitivesSupportedChain: {
         chainId: 'u64',
@@ -3826,7 +3871,20 @@ export default {
         maturityStrategy: 'Text',
     },
     /**
-     * Lookup466: pallet_supported_chains::pallet::Error<T>
+     * Lookup467: supported_chains_primitives::WriteAbilityConfig
+     **/
+    SupportedChainsPrimitivesWriteAbilityConfig: {
+        writeAbilityChainKey: '[u8;32]',
+        messageAttestationEnabled: 'bool',
+    },
+    /**
+     * Lookup468: supported_chains_primitives::CoreFeeConfig
+     **/
+    SupportedChainsPrimitivesCoreFeeConfig: {
+        amount: 'U256',
+    },
+    /**
+     * Lookup469: pallet_supported_chains::pallet::Error<T>
      **/
     PalletSupportedChainsError: {
         _enum: [
@@ -3835,28 +3893,34 @@ export default {
             'Arithmetic',
             'InvalidMaturityStrategy',
             'MaturityStrategyUnchanged',
+            'ZeroOutboxFactoryAddress',
+            'ZeroWriteAbilityChainKey',
+            'ZeroOutboxDiscoveryAddress',
             'ChainNameUnchanged',
             'TooManyChains',
+            'WriteAbilityChainKeyInUse',
+            'WriteAbilityChainKeyLocked',
+            'WriteAbilityChainKeyReserved',
         ],
     },
     /**
-     * Lookup470: pallet_randomness::pallet::Error<T>
+     * Lookup473: pallet_randomness::pallet::Error<T>
      **/
     PalletRandomnessError: 'Null',
     /**
-     * Lookup472: pallet_membership::pallet::Error<T, I>
+     * Lookup475: pallet_membership::pallet::Error<T, I>
      **/
     PalletMembershipError: {
         _enum: ['AlreadyMember', 'NotMember', 'TooManyMembers'],
     },
     /**
-     * Lookup473: pallet_migrations::pallet::Error<T>
+     * Lookup476: pallet_migrations::pallet::Error<T>
      **/
     PalletMigrationsError: {
         _enum: ['Ongoing'],
     },
     /**
-     * Lookup475: pallet_multisig::Multisig<BlockNumber, Balance, sp_core::crypto::AccountId32, MaxApprovals>
+     * Lookup478: pallet_multisig::Multisig<BlockNumber, Balance, sp_core::crypto::AccountId32, MaxApprovals>
      **/
     PalletMultisigMultisig: {
         when: 'PalletMultisigTimepoint',
@@ -3865,7 +3929,7 @@ export default {
         approvals: 'Vec<AccountId32>',
     },
     /**
-     * Lookup477: pallet_multisig::pallet::Error<T>
+     * Lookup480: pallet_multisig::pallet::Error<T>
      **/
     PalletMultisigError: {
         _enum: [
@@ -3886,7 +3950,7 @@ export default {
         ],
     },
     /**
-     * Lookup478: pallet_safe_mode::pallet::Error<T>
+     * Lookup481: pallet_safe_mode::pallet::Error<T>
      **/
     PalletSafeModeError: {
         _enum: [
@@ -3900,61 +3964,61 @@ export default {
         ],
     },
     /**
-     * Lookup479: pallet_tx_pause::pallet::Error<T>
+     * Lookup482: pallet_tx_pause::pallet::Error<T>
      **/
     PalletTxPauseError: {
         _enum: ['IsPaused', 'IsUnpaused', 'Unpausable', 'NotFound'],
     },
     /**
-     * Lookup484: creditcoin3_runtime::check_sender::CheckSender<T>
+     * Lookup487: creditcoin3_runtime::check_sender::CheckSender<T>
      **/
     Creditcoin3RuntimeCheckSender: 'Null',
     /**
-     * Lookup485: frame_system::extensions::check_spec_version::CheckSpecVersion<T>
+     * Lookup488: frame_system::extensions::check_spec_version::CheckSpecVersion<T>
      **/
     FrameSystemExtensionsCheckSpecVersion: 'Null',
     /**
-     * Lookup486: frame_system::extensions::check_tx_version::CheckTxVersion<T>
+     * Lookup489: frame_system::extensions::check_tx_version::CheckTxVersion<T>
      **/
     FrameSystemExtensionsCheckTxVersion: 'Null',
     /**
-     * Lookup487: frame_system::extensions::check_genesis::CheckGenesis<T>
+     * Lookup490: frame_system::extensions::check_genesis::CheckGenesis<T>
      **/
     FrameSystemExtensionsCheckGenesis: 'Null',
     /**
-     * Lookup490: frame_system::extensions::check_nonce::CheckNonce<T>
+     * Lookup493: frame_system::extensions::check_nonce::CheckNonce<T>
      **/
     FrameSystemExtensionsCheckNonce: 'Compact<u32>',
     /**
-     * Lookup491: frame_system::extensions::check_weight::CheckWeight<T>
+     * Lookup494: frame_system::extensions::check_weight::CheckWeight<T>
      **/
     FrameSystemExtensionsCheckWeight: 'Null',
     /**
-     * Lookup492: pallet_transaction_payment::ChargeTransactionPayment<T>
+     * Lookup495: pallet_transaction_payment::ChargeTransactionPayment<T>
      **/
     PalletTransactionPaymentChargeTransactionPayment: 'Compact<u128>',
     /**
-     * Lookup493: frame_metadata_hash_extension::CheckMetadataHash<T>
+     * Lookup496: frame_metadata_hash_extension::CheckMetadataHash<T>
      **/
     FrameMetadataHashExtensionCheckMetadataHash: {
         mode: 'FrameMetadataHashExtensionMode',
     },
     /**
-     * Lookup494: frame_metadata_hash_extension::Mode
+     * Lookup497: frame_metadata_hash_extension::Mode
      **/
     FrameMetadataHashExtensionMode: {
         _enum: ['Disabled', 'Enabled'],
     },
     /**
-     * Lookup495: pallet_attestation::extensions::PrevalidateAttestationCommit<T>
+     * Lookup498: pallet_attestation::extensions::PrevalidateAttestationCommit<T>
      **/
     PalletAttestationExtensionsPrevalidateAttestationCommit: 'Null',
     /**
-     * Lookup496: frame_system::extensions::weight_reclaim::WeightReclaim<T>
+     * Lookup499: frame_system::extensions::weight_reclaim::WeightReclaim<T>
      **/
     FrameSystemExtensionsWeightReclaim: 'Null',
     /**
-     * Lookup498: creditcoin3_runtime::Runtime
+     * Lookup501: creditcoin3_runtime::Runtime
      **/
     Creditcoin3RuntimeRuntime: 'Null',
 };

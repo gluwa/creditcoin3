@@ -13,15 +13,24 @@ pub mod behavior;
 pub mod protocols;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use parity_scale_codec::{DecodeAll, Encode};
 use tokio::sync::mpsc;
 
 use attestor_pool::Vote;
 use attestor_primitives::AttestorId;
+use write_ability::envelope::{ReobservationRequest, SetUpdateVote};
+use write_ability::protocol::{
+    attestor_set_update_topic, message_votes_topic, reobservation_topic,
+};
 
 use crate::error::Error;
 use crate::shared::Shared;
+use crate::tasks::write_ability::reobservation::{
+    CooldownMap, QueuePush, ReobsKey, ReobsQueue, REOBS_FAILURE_INTERVAL,
+};
+use crate::tasks::write_ability::{ingest, pending};
 use crate::vote::{verify_vote, VerifyResult};
 
 /// Consecutive failed pings on a single connection before we reap it.
@@ -38,6 +47,13 @@ const MAX_DIAL_FAILURES: u32 = 5;
 /// [`run`]). Overflow drops the *oldest* entry — the height most likely to finalize without our
 /// broadcast anyway.
 const MAX_OUTBOX: usize = 256;
+
+/// Upper bound on an inbound attestor-set-update frame we'll relay. A `SetUpdateVote` is a bounded
+/// attestor set (≤ [`common::constants::MAX_ATTESTORS`] 20-byte addresses) plus one 65-byte
+/// signature, a chain id and a nonce, under SCALE framing — comfortably below this. Larger frames
+/// on that topic are not real votes; we `Ignore` them (no propagation, no peer penalty) instead of
+/// amplifying. Well under gossipsub's 64 KiB default transmit cap.
+const MAX_SET_UPDATE_FRAME_BYTES: usize = common::constants::MAX_ATTESTORS * 20 + 1024;
 
 /// How often unfinalized local votes are re-gossiped while the outbox is non-empty. Re-sends also
 /// fire immediately when gossip publishing first becomes possible again (mesh regained).
@@ -66,6 +82,8 @@ pub async fn run(
     cfg: Config,
     mut gossip_rx: mpsc::UnboundedReceiver<Vote>,
     mut peer_deactivated_rx: mpsc::UnboundedReceiver<crate::shared::PeerDeactivated>,
+    mut mv_publish_rx: mpsc::Receiver<pending::PendingVote>,
+    mut set_update_publish_rx: mpsc::Receiver<SetUpdateVote>,
     mut peer_registry_rx: tokio::sync::watch::Receiver<Arc<crate::peer_registry::Registry>>,
 ) -> Result<(), Error> {
     use futures::StreamExt as _;
@@ -79,6 +97,58 @@ pub async fn run(
     // gossipsub peer-scoring topic parameters.
     let topic = libp2p::gossipsub::IdentTopic::new(format!("{chain_key}/attest"));
 
+    // The write-ability topics are built HERE too, for the same reason, even though they are subscribed
+    // further down. Gossipsub peer scoring is per-topic and can only be installed once, at behaviour
+    // construction: `PeerScoreParams::topics` is a map, and `mark_invalid_message_delivery` no-ops for a
+    // topic missing from it. A topic subscribed after scoring is installed is therefore *unscored*, which
+    // silently turns `report_message_validation_result(.., Reject)` on that topic into a no-op — the
+    // flooder pays nothing (audit finding). Building them up front lets the behaviour score every topic
+    // we will ever subscribe to. They depend only on `chain_key` and whether message attestation is
+    // enabled, both known here.
+    //
+    // Keep these in lockstep with the `subscribe` calls below: subscribing to a topic without adding it
+    // to `credited_topics` or `penalty_only_topics` reintroduces the finding.
+    let mv_topic = shared
+        .message_votes
+        .is_some()
+        .then(|| libp2p::gossipsub::IdentTopic::new(message_votes_topic(chain_key)));
+    let reobs_topic = shared
+        .message_votes
+        .is_some()
+        .then(|| libp2p::gossipsub::IdentTopic::new(reobservation_topic(chain_key)));
+    let set_update_topic = shared
+        .message_votes
+        .is_some()
+        .then(|| libp2p::gossipsub::IdentTopic::new(attestor_set_update_topic(chain_key)));
+
+    // Split by whether an `Accept` on the topic means the frame passed real validation. Per-topic scores
+    // are SUMMED into the single peer score the thresholds apply to, so positive credit on one topic
+    // offsets penalties on another. Two topics accept without validating and so earn no credit:
+    //
+    // * set-update — `handle_swarm` accepts (and propagates) any frame under a size bound without
+    //   decoding it at all.
+    // * reobservation — `handle_reobservation_request` returns `Accept` as soon as the frame decodes
+    //   and its `chain_key` matches. `ReobservationRequest` is four unsigned plain fields, so there is
+    //   nothing to forge: any peer can emit well-formed requests with random message ids. The RPC
+    //   verification happens later, in `run_reobservation_worker`, and its verdict never reaches
+    //   `report_message_validation_result`. (The per-source rate limiter bounds the farming rate,
+    //   since it runs before decode and returns `Ignore`, but not the principle.)
+    //
+    // Crediting either would let a peer farm P2 first-message-delivery score at zero cost up to the
+    // P2 cap, then spend that buffer absorbing P4 penalties earned on the topics that DO validate.
+    let credited_topics: Vec<&libp2p::gossipsub::IdentTopic> =
+        std::iter::once(&topic).chain(mv_topic.as_ref()).collect();
+    let penalty_only_topics: Vec<&libp2p::gossipsub::IdentTopic> = set_update_topic
+        .as_ref()
+        .into_iter()
+        .chain(reobs_topic.as_ref())
+        .collect();
+    tracing::debug!(
+        credited = credited_topics.len(),
+        penalty_only = penalty_only_topics.len(),
+        "🛡️ installing gossipsub peer-score params for every subscribed topic"
+    );
+
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(cfg.keypair)
         .with_tokio()
         .with_tcp(
@@ -90,7 +160,9 @@ pub async fn run(
         .with_quic()
         .with_dns()
         .map_err(|e| Error::P2p(e.into()))?
-        .with_behaviour(|k| behavior::P2PBehavior::new(k, enable_mdns, &topic))
+        .with_behaviour(|k| {
+            behavior::P2PBehavior::new(k, enable_mdns, &credited_topics, &penalty_only_topics)
+        })
         .map_err(|e| Error::P2p(anyhow::anyhow!("{e}")))?
         // libp2p's default idle_connection_timeout is ZERO: a connection holding no active
         // protocol stream is torn down immediately. Attestation topics are per-chain, so a
@@ -114,6 +186,44 @@ pub async fn run(
     // rather than dropped from the routing table.
     let mut boot_peers: std::collections::HashSet<libp2p::PeerId> =
         std::collections::HashSet::new();
+
+    // Write-ability piggybacks on this same swarm: when message attestation is enabled we subscribe
+    // to the message-vote topic too (same peers / discovery), and the dispatch in `handle_swarm`
+    // routes frames by topic. `None` when disabled — no extra subscription, no behaviour change.
+    // (The topic itself was built before the swarm so peer scoring covers it — see above.)
+    if let Some(mv_topic) = &mv_topic {
+        tracing::info!(topic = %mv_topic, "📫 subscribing to message-vote gossip");
+        swarm
+            .behaviour_mut()
+            .gossipsub
+            .subscribe(mv_topic)
+            .map_err(|e| Error::P2p(anyhow::anyhow!("{e}")))?;
+    }
+
+    // Reobservation requests (liveness recovery) ride the same swarm on their own topic. We only
+    // *receive* these (relayers publish them); on a valid request we re-verify + re-sign. Subscribed
+    // alongside the vote topic so message attestation is fully enabled or fully off.
+    if let Some(reobs_topic) = &reobs_topic {
+        tracing::info!(topic = %reobs_topic, "📫 subscribing to reobservation requests");
+        swarm
+            .behaviour_mut()
+            .gossipsub
+            .subscribe(reobs_topic)
+            .map_err(|e| Error::P2p(anyhow::anyhow!("{e}")))?;
+    }
+
+    // Attestor-set-update votes (P2-8) ride the same swarm on their own topic. We only *publish*
+    // these (the proposer produces them; the relayer consumes them). Subscribing is required to
+    // publish/propagate. Gated on message attestation like the topics above.
+    if let Some(set_update_topic) = &set_update_topic {
+        tracing::info!(topic = %set_update_topic, "📫 subscribing to attestor-set-update gossip");
+        swarm
+            .behaviour_mut()
+            .gossipsub
+            .subscribe(set_update_topic)
+            .map_err(|e| Error::P2p(anyhow::anyhow!("{e}")))?;
+    }
+
     let local_peer_id = *swarm.local_peer_id();
     for address in cfg.boot_nodes {
         let Some(peer_id) = address.iter().find_map(|p| match p {
@@ -166,15 +276,21 @@ pub async fn run(
         .listen_on(listen_addr.clone())
         .map_err(|e| Error::P2p(e.into()))?;
 
-    // Mesh-visibility hint: "≥1 gossipsub mesh peer on the attest topic", recomputed after every
-    // swarm event. Used ONLY as the edge trigger for eagerly flushing the retry queue when the
-    // mesh (re)forms — never as a gate on publishing. Gating publishes on it wedged the node
-    // whenever the mesh regained peers without a swarm event (heartbeat GRAFTs, score recovery):
-    // the flag stayed false, both publish paths were short-circuited, and the node never even
-    // attempted to publish again. `try_publish`'s own error is the authoritative "no peers"
-    // signal (and with flood_publish, topic peers — not mesh membership — are what publishing
-    // actually needs).
+    // Mesh-visibility hints: "≥1 gossipsub mesh peer on <topic>", recomputed after every swarm
+    // event. Used ONLY as edge triggers for eagerly flushing the matching retry queue when that
+    // topic's mesh (re)forms — never as a gate on publishing. Gating publishes on a hint wedged
+    // the node whenever the mesh regained peers without a swarm event (heartbeat GRAFTs, score
+    // recovery): the flag stayed false, both publish paths were short-circuited, and the node
+    // never even attempted to publish again. `try_publish`'s own error is the authoritative "no
+    // peers" signal (and with flood_publish, topic peers — not mesh membership — are what
+    // publishing actually needs).
+    //
+    // One hint per topic: gossipsub meshes are independent per topic and form at different times,
+    // so keying the message-vote flush off the attest topic's mesh would fire it into a peerless
+    // mv mesh (harmless — stays queued) or miss the mv mesh forming first (flush deferred to the
+    // periodic retry tick).
     let mut can_broadcast = false;
+    let mut can_broadcast_mv = false;
 
     // Per-height pending buffer for incoming votes that arrived before our local production
     // reached that height. Drained when `shared.local_produced_rx` changes.
@@ -222,6 +338,9 @@ pub async fn run(
     ensure_local_peer_key(&peer_registry, &shared.attestor_id, local_peer_id)
         .map_err(Error::P2p)?;
 
+    // Per-peer + global rate limit for inbound reobservation requests (audit P1-4).
+    let mut reobs_admission = ReobsAdmission::new(Instant::now());
+
     let mut local_produced_rx = shared.local_produced_rx.clone();
     let mut latest_finalized_rx = shared.latest_finalized_rx.clone();
 
@@ -235,6 +354,13 @@ pub async fn run(
     // until *finalization* (pruned by the `latest_finalized_rx` arm below) makes any single lost
     // publish self-healing at the next tick instead of permanent.
     let mut outbox: std::collections::VecDeque<Vote> = std::collections::VecDeque::new();
+    // Retry queue for locally signed message votes: a vote produced while the message-votes mesh
+    // has no peers must not be lost — the relayer can only count votes it hears. Bounded like the
+    // outbox; message votes keep publish-failure-retry semantics (not re-gossip-until-finalized):
+    // they have no on-chain finalization to prune against, stale entries age out of the relayer's
+    // aggregation window harmlessly, and the cap evicts the oldest first.
+    let mut mv_retry_queue: std::collections::VecDeque<pending::PendingVote> =
+        std::collections::VecDeque::new();
     let mut retry_tick = tokio::time::interval(RETRY_INTERVAL);
     retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -273,14 +399,17 @@ pub async fn run(
                 enqueue_unfinalized(&mut outbox, vote);
             }
 
-            // Periodic re-gossip of every unfinalized local vote. Unconditional attempt — a
-            // publish failing is the authoritative no-peers signal; the sweep stops at the first
-            // failure, so a peerless tick costs one publish call per 30s. Steady state keeps this
-            // cheap: only the handful of in-flight heights are queued, and peers' pools dedup
-            // repeats by (height, attestor).
-            _ = retry_tick.tick(), if !outbox.is_empty() => {
+            // Periodic re-gossip of unfinalized block votes plus retry of unpublished message
+            // votes. Unconditional attempts — a publish failing is the authoritative no-peers
+            // signal; each sweep stops at its first failure, so a peerless tick costs one publish
+            // call per queue per 30s. Steady state keeps this cheap: only in-flight heights stay
+            // in the outbox, and peers' pools dedup repeats by (height, attestor).
+            _ = retry_tick.tick(), if !outbox.is_empty() || !mv_retry_queue.is_empty() => {
                 let solo = shared.bls_store.is_sole_member(shared.attestor_id.account_id());
                 republish_outbox(&mut outbox, |vote| try_publish(&mut swarm, &topic, vote, solo));
+                if let Some(mv_topic) = &mv_topic {
+                    flush_mv_retry_queue(&mut swarm, mv_topic, &mut mv_retry_queue, shared.message_votes.as_ref().expect("message topic has state"));
+                }
             }
 
             // Local production cached new AttestationData → drain every buffered height up to
@@ -324,18 +453,43 @@ pub async fn run(
                 );
             }
 
+            // Outgoing — the write_ability task produced a signed message vote to gossip. A
+            // publish that fails (typically no mesh peers yet) is queued and retried, same as
+            // block-attestation votes: dropping it would silently cost the relayer our signature.
+            Some(vote) = mv_publish_rx.recv(), if mv_topic.is_some() => {
+                if let Some(mv_topic) = &mv_topic {
+                    if !try_publish_message_vote(&mut swarm, mv_topic, &vote, shared.message_votes.as_ref().expect("message topic has state")) {
+                        queue_message_vote_for_retry(&mut mv_retry_queue, vote);
+                    }
+                }
+            }
+
+            // Outgoing — the proposer produced a signed attestor-set-update vote. Unlike message
+            // votes there is no retry queue: the proposer re-emits every poll while the set stays
+            // diverged, so a failed publish (e.g. no mesh peers yet) self-heals on the next cycle.
+            Some(vote) = set_update_publish_rx.recv(), if set_update_topic.is_some() => {
+                if let Some(set_update_topic) = &set_update_topic {
+                    try_publish_set_update_vote(&mut swarm, set_update_topic, &vote);
+                }
+            }
+
             // Incoming events from the swarm.
             event = swarm.select_next_some() => {
                 let could_broadcast = can_broadcast;
+                let could_broadcast_mv = can_broadcast_mv;
                 handle_swarm(
                     &shared,
                     &mut swarm,
+                    mv_topic.as_ref(),
+                    reobs_topic.as_ref(),
+                    set_update_topic.as_ref(),
                     &mut pending_votes,
                     MAX_PENDING_PER_HEIGHT,
                     &mut ping_failures,
                     &mut dial_failures,
                     &boot_peers,
                     &mut peers_by_attestor,
+                    &mut reobs_admission,
                     &peer_registry,
                     event,
                 ).await;
@@ -348,11 +502,25 @@ pub async fn run(
                     .mesh_peers(&topic.hash())
                     .next()
                     .is_some();
-                // Mesh just (re)formed — flush queued votes immediately rather than waiting for
-                // the next retry tick.
+                can_broadcast_mv = mv_topic.as_ref().is_some_and(|t| {
+                    swarm
+                        .behaviour()
+                        .gossipsub
+                        .mesh_peers(&t.hash())
+                        .next()
+                        .is_some()
+                });
+                // A topic's mesh just (re)formed — flush that topic's queued votes immediately
+                // rather than waiting for the next retry tick. Each topic on its own edge: the
+                // meshes are independent, so one forming says nothing about the other.
                 if !could_broadcast && can_broadcast && !outbox.is_empty() {
                     let solo = shared.bls_store.is_sole_member(shared.attestor_id.account_id());
                     republish_outbox(&mut outbox, |vote| try_publish(&mut swarm, &topic, vote, solo));
+                }
+                if !could_broadcast_mv && can_broadcast_mv {
+                    if let Some(mv_topic) = &mv_topic {
+                        flush_mv_retry_queue(&mut swarm, mv_topic, &mut mv_retry_queue, shared.message_votes.as_ref().expect("message topic has state"));
+                    }
                 }
             }
         }
@@ -581,16 +749,158 @@ fn drain_pending_votes(
     ready
 }
 
+// Reobservation-request admission control (audit P1-4). Reobservation is *unauthenticated* pull
+// traffic; without a cap a peer rotating unique message-ids/heights could make every attestor
+// re-fetch + re-propagate endlessly. Token-bucket rate-limit BOTH per relaying peer and globally
+// *before* forwarding/propagating, so an over-limit flood is dropped (Ignore) rather than amplified
+// across the mesh. Generous, since a legitimate relayer only asks when a message stalls.
+const REOBS_GLOBAL_CAPACITY: f64 = 20.0;
+const REOBS_GLOBAL_REFILL_PER_SEC: f64 = 5.0;
+const REOBS_PER_PEER_CAPACITY: f64 = 5.0;
+const REOBS_PER_PEER_REFILL_PER_SEC: f64 = 1.0;
+const REOBS_MAX_TRACKED_PEERS: usize = 1024;
+/// An exact request tuple seen within this window is a replay: dropped without charging any
+/// admission budget (CSUB-2138). A genuine retry inside it would only hit the worker's cooldown.
+const REOBS_DEDUP_WINDOW: std::time::Duration = REOBS_FAILURE_INTERVAL;
+const REOBS_MAX_RECENT: usize = 1024;
+
+/// Monotonic-clock token bucket. Not thread-safe; the swarm loop owns it single-threaded.
+#[derive(Clone, Copy)]
+struct TokenBucket {
+    tokens: f64,
+    capacity: f64,
+    refill_per_sec: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    fn new(capacity: f64, refill_per_sec: f64, now: Instant) -> Self {
+        Self {
+            tokens: capacity,
+            capacity,
+            refill_per_sec,
+            last: now,
+        }
+    }
+
+    /// Accrue tokens for the time elapsed since the last touch (capped at capacity). Callers
+    /// `refill` + [`has_token`](Self::has_token) several buckets and only [`take`](Self::take) once
+    /// they know all will succeed — so a denial doesn't consume a token from any bucket.
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
+        self.last = now;
+    }
+
+    fn has_token(&self) -> bool {
+        self.tokens >= 1.0
+    }
+
+    /// Consume one token. Caller must have checked [`has_token`](Self::has_token) after a
+    /// [`refill`](Self::refill).
+    fn take(&mut self) {
+        self.tokens -= 1.0;
+    }
+}
+
+/// Global + per-peer reobservation admission. `admit` consumes a token from BOTH the per-peer and
+/// global buckets, but only when both have one — a denial charges neither. (A per-peer bucket keeps
+/// one peer from draining the global allowance; charging both atomically stops a global-pressure
+/// denial from burning an honest peer's local token and locking it out after capacity returns.)
+struct ReobsAdmission {
+    global: TokenBucket,
+    per_peer: std::collections::HashMap<libp2p::PeerId, TokenBucket>,
+    order: std::collections::VecDeque<libp2p::PeerId>,
+    /// Recently admitted request tuples. Replaying one is free to drop, so a flood of identical
+    /// forged requests (even from many peers) costs the shared global budget a single token.
+    recent: CooldownMap<ReobsKey>,
+}
+
+impl ReobsAdmission {
+    fn new(now: Instant) -> Self {
+        Self {
+            global: TokenBucket::new(REOBS_GLOBAL_CAPACITY, REOBS_GLOBAL_REFILL_PER_SEC, now),
+            per_peer: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            recent: CooldownMap::new(REOBS_MAX_RECENT),
+        }
+    }
+
+    /// Whether `key` from `source` may be tried at `now`: not a replay, and both the per-peer and
+    /// global buckets hold a token. Charges nothing: a request the queue then turns away must cost
+    /// no budget, or identical rejected copies would drain the shared bucket. Call [`commit`] once
+    /// the request is actually queued.
+    ///
+    /// [`commit`]: Self::commit
+    fn check(&mut self, key: &ReobsKey, source: libp2p::PeerId, now: Instant) -> bool {
+        // A replay is dropped before it can touch the per-peer or global bucket.
+        if !self.recent.allow(key, now) {
+            return false;
+        }
+        if !self.per_peer.contains_key(&source) {
+            while self.per_peer.len() >= REOBS_MAX_TRACKED_PEERS {
+                let Some(old) = self.order.pop_front() else {
+                    break;
+                };
+                self.per_peer.remove(&old);
+            }
+            self.per_peer.insert(
+                source,
+                TokenBucket::new(REOBS_PER_PEER_CAPACITY, REOBS_PER_PEER_REFILL_PER_SEC, now),
+            );
+            self.order.push_back(source);
+        }
+        // unwrap: just ensured the entry exists. Refill both so the check sees current balances.
+        let peer = self.per_peer.get_mut(&source).unwrap();
+        peer.refill(now);
+        self.global.refill(now);
+        peer.has_token() && self.global.has_token()
+    }
+
+    /// The request is now held in the queue: charge the per-peer and global buckets and remember
+    /// `key`. Only the buckets are charged here, never on a rejection, so a request the queue turned
+    /// away costs nothing and cannot block the same (possibly genuine) request arriving via another
+    /// neighbour.
+    fn commit(&mut self, key: &ReobsKey, source: libp2p::PeerId, now: Instant) {
+        if let Some(peer) = self.per_peer.get_mut(&source) {
+            peer.take();
+        }
+        self.global.take();
+        self.mark_seen(key, now);
+    }
+
+    /// Remember `key` as seen, so identical copies inside [`REOBS_DEDUP_WINDOW`] are dropped for
+    /// free.
+    fn mark_seen(&mut self, key: &ReobsKey, now: Instant) {
+        self.recent.record(*key, now, REOBS_DEDUP_WINDOW);
+    }
+
+    /// Check and, if allowed, commit in one step: the semantics the admission tests were written
+    /// against, for a request the queue always accepts.
+    #[cfg(test)]
+    fn admit(&mut self, key: &ReobsKey, source: libp2p::PeerId, now: Instant) -> bool {
+        if !self.check(key, source, now) {
+            return false;
+        }
+        self.commit(key, source, now);
+        true
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_swarm(
     shared: &Arc<Shared>,
     swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
+    mv_topic: Option<&libp2p::gossipsub::IdentTopic>,
+    reobs_topic: Option<&libp2p::gossipsub::IdentTopic>,
+    set_update_topic: Option<&libp2p::gossipsub::IdentTopic>,
     pending_votes: &mut PendingVotes,
     max_pending_per_height: usize,
     ping_failures: &mut std::collections::HashMap<libp2p::swarm::ConnectionId, u32>,
     dial_failures: &mut std::collections::HashMap<libp2p::PeerId, u32>,
     boot_peers: &std::collections::HashSet<libp2p::PeerId>,
     peers_by_attestor: &mut Vec<(AttestorId, libp2p::PeerId)>,
+    reobs_admission: &mut ReobsAdmission,
     peer_registry: &crate::peer_registry::Registry,
     event: libp2p::swarm::SwarmEvent<behavior::P2PBehaviorEvent>,
 ) {
@@ -677,38 +987,70 @@ async fn handle_swarm(
         })) => {
             shared.metrics.increase_gossipsub_message_count();
 
-            let (acceptance, learned) = handle_vote_msg(
-                shared,
-                pending_votes,
-                max_pending_per_height,
-                peers_by_attestor,
-                message.source,
-                &message.data,
-            )
-            .await;
-
-            // During backfill, legacy bindings use the original signed publisher rather than
-            // the relaying neighbour. Registered controllers always use the finalized mapping.
-            if let (Some(attestor), Some(source)) = (learned, message.source) {
-                // A valid BLS vote can be republished by another transport identity. Once
-                // registered, only the finalized on-chain mapping grants reserved capacity.
-                if let Some(old) = note_verified_vote_peer(
-                    &mut swarm.behaviour_mut().admission,
-                    peers_by_attestor,
-                    peer_registry,
-                    attestor,
-                    source,
-                ) {
-                    evict_replaced_peer(swarm, peers_by_attestor, peer_registry, old);
+            // Route by topic: message votes / reobservation requests (write-ability) vs block
+            // attestations. All ride this one swarm; the write-ability topics are `Some` only when
+            // message attestation is enabled.
+            let is_message_vote = mv_topic.is_some_and(|t| message.topic == t.hash());
+            let is_reobs = reobs_topic.is_some_and(|t| message.topic == t.hash());
+            let is_set_update = set_update_topic.is_some_and(|t| message.topic == t.hash());
+            let decision = if is_message_vote {
+                handle_message_vote(shared, &message.data)
+            } else if is_reobs {
+                handle_reobservation_request(
+                    shared,
+                    &message.data,
+                    reobs_admission,
+                    propagation_source,
+                )
+            } else if is_set_update {
+                // We subscribe to the attestor-set-update topic only to publish our proposer's own
+                // votes and keep the mesh propagating them — attestors do NOT aggregate set-update
+                // votes (the relayer does). We can't decode to tell a legitimate vote from garbage,
+                // so we must not `Reject`: that would penalize honest relayers of real set-update
+                // votes (a prior bugbot fix). But `Accept`ing *everything* lets a peer amplify spam
+                // at no reputation cost. Resolve both by bounding size: a SetUpdateVote is a small
+                // SCALE blob (a bounded attestor set + one signature + chain id + nonce), so anything
+                // past `MAX_SET_UPDATE_FRAME_BYTES` is not a real vote — `Ignore` it (no propagation,
+                // no peer penalty). Legitimately-sized frames still `Accept` and relay (bugbot).
+                if message.data.len() > MAX_SET_UPDATE_FRAME_BYTES {
+                    libp2p::gossipsub::MessageAcceptance::Ignore
+                } else {
+                    libp2p::gossipsub::MessageAcceptance::Accept
                 }
-            }
+            } else {
+                let (acceptance, learned) = handle_vote_msg(
+                    shared,
+                    pending_votes,
+                    max_pending_per_height,
+                    peers_by_attestor,
+                    message.source,
+                    &message.data,
+                )
+                .await;
 
-            let decision = match acceptance {
-                Acceptance::Accept => libp2p::gossipsub::MessageAcceptance::Accept,
-                Acceptance::Ignore => libp2p::gossipsub::MessageAcceptance::Ignore,
-                Acceptance::Reject => {
-                    shared.metrics.increase_invalid_gossipsub_count();
-                    libp2p::gossipsub::MessageAcceptance::Reject
+                // During backfill, legacy bindings use the original signed publisher rather than
+                // the relaying neighbour. Registered controllers always use the finalized mapping.
+                if let (Some(attestor), Some(source)) = (learned, message.source) {
+                    // A valid BLS vote can be republished by another transport identity. Once
+                    // registered, only the finalized on-chain mapping grants reserved capacity.
+                    if let Some(old) = note_verified_vote_peer(
+                        &mut swarm.behaviour_mut().admission,
+                        peers_by_attestor,
+                        peer_registry,
+                        attestor,
+                        source,
+                    ) {
+                        evict_replaced_peer(swarm, peers_by_attestor, peer_registry, old);
+                    }
+                }
+
+                match acceptance {
+                    Acceptance::Accept => libp2p::gossipsub::MessageAcceptance::Accept,
+                    Acceptance::Ignore => libp2p::gossipsub::MessageAcceptance::Ignore,
+                    Acceptance::Reject => {
+                        shared.metrics.increase_invalid_gossipsub_count();
+                        libp2p::gossipsub::MessageAcceptance::Reject
+                    }
                 }
             };
             if let Err(err) = swarm
@@ -899,6 +1241,114 @@ fn try_publish(
             );
             false
         }
+    }
+}
+
+/// Publish one message vote to the message-votes topic. Returns `true` when the vote needs no
+/// further retry: either it was published, or gossipsub reports it a duplicate (already in the
+/// message cache from a previous successful publish). Any other failure returns `false` so the
+/// caller can queue the vote for retry.
+fn try_publish_message_vote(
+    swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
+    topic: &libp2p::gossipsub::IdentTopic,
+    vote: &pending::PendingVote,
+    state: &crate::tasks::write_ability::MessageVoteState,
+) -> bool {
+    match swarm
+        .behaviour_mut()
+        .gossipsub
+        .publish(topic.hash(), vote.encode_bytes())
+    {
+        Ok(_) => {
+            state.pending.acknowledge(vote.key.clone());
+            tracing::info!(chain_key = vote.chain_key, "✉️ gossiped message vote");
+            true
+        }
+        Err(libp2p::gossipsub::PublishError::Duplicate) => {
+            state.pending.acknowledge(vote.key.clone());
+            true
+        }
+        Err(err) => {
+            tracing::warn!(
+                chain_key = vote.chain_key,
+                %err,
+                "✉️ message-vote publish failed — queueing for retry",
+            );
+            false
+        }
+    }
+}
+
+/// Publish an attestor-set-update vote. No retry queue — the proposer re-emits while the set stays
+/// diverged, so a transient publish failure (typically no mesh peers yet) is recovered next cycle.
+fn try_publish_set_update_vote(
+    swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
+    topic: &libp2p::gossipsub::IdentTopic,
+    vote: &SetUpdateVote,
+) {
+    match swarm
+        .behaviour_mut()
+        .gossipsub
+        .publish(topic.hash(), vote.encode_bytes())
+    {
+        Ok(_) => {
+            tracing::info!(
+                chain_key = vote.chain_key,
+                attestors = vote.new_attestors.len(),
+                "🗳️ gossiped attestor-set-update vote"
+            );
+        }
+        Err(libp2p::gossipsub::PublishError::Duplicate) => {}
+        Err(err) => {
+            tracing::warn!(
+                chain_key = vote.chain_key,
+                %err,
+                "🗳️ attestor-set-update publish failed — proposer will re-emit next cycle",
+            );
+        }
+    }
+}
+
+/// Append a message vote to its bounded retry queue, dropping the oldest entry on overflow (the
+/// one whose aggregation window is closest to expiring anyway).
+fn queue_message_vote_for_retry(
+    mv_retry_queue: &mut std::collections::VecDeque<pending::PendingVote>,
+    vote: pending::PendingVote,
+) {
+    if mv_retry_queue.len() >= MAX_OUTBOX {
+        if let Some(dropped) = mv_retry_queue.pop_front() {
+            tracing::warn!(
+                chain_key = dropped.chain_key,
+                cap = MAX_OUTBOX,
+                "📭 message-vote retry cache full — evicted entry remains available through durable replay"
+            );
+        }
+    }
+    mv_retry_queue.push_back(vote);
+}
+
+/// Republish queued message votes in order (oldest first) until one fails, which usually means
+/// the mesh went away again — the remainder stays queued for the next trigger.
+fn flush_mv_retry_queue(
+    swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
+    topic: &libp2p::gossipsub::IdentTopic,
+    mv_retry_queue: &mut std::collections::VecDeque<pending::PendingVote>,
+    state: &crate::tasks::write_ability::MessageVoteState,
+) {
+    let backlog = mv_retry_queue.len();
+    while let Some(vote) = mv_retry_queue.front() {
+        if try_publish_message_vote(swarm, topic, vote, state) {
+            mv_retry_queue.pop_front();
+        } else {
+            break;
+        }
+    }
+    if mv_retry_queue.len() < backlog {
+        tracing::info!(
+            published = backlog - mv_retry_queue.len(),
+            remaining = mv_retry_queue.len(),
+            "📤 flushed unpublished message-vote backlog"
+        );
     }
 }
 
@@ -1185,6 +1635,116 @@ enum Acceptance {
     Accept,
     Ignore,
     Reject,
+}
+
+/// Validate + count an incoming message vote (write-ability), mapping the result to a gossipsub
+/// acceptance. Delegates the real work to [`ingest::validate_and_count`]; we only translate the
+/// decision and surface a reached-threshold milestone.
+fn handle_message_vote(shared: &Arc<Shared>, bytes: &[u8]) -> libp2p::gossipsub::MessageAcceptance {
+    use libp2p::gossipsub::MessageAcceptance;
+    let Some(state) = &shared.message_votes else {
+        // Topic isn't subscribed when disabled, so this is unreachable in practice.
+        return MessageAcceptance::Ignore;
+    };
+    match ingest::validate_and_count(state, shared.chain_key, bytes) {
+        ingest::Acceptance::Accept {
+            reached_threshold,
+            message_id,
+        } => {
+            shared.metrics.note_message_vote();
+            if reached_threshold {
+                ingest::note_threshold(shared.chain_key, &message_id);
+            }
+            MessageAcceptance::Accept
+        }
+        ingest::Acceptance::Ignore => MessageAcceptance::Ignore,
+        ingest::Acceptance::Reject => {
+            shared.metrics.increase_invalid_gossipsub_count();
+            MessageAcceptance::Reject
+        }
+    }
+}
+
+/// Decode a reobservation request and hand it to the write-ability task to verify + re-sign. The
+/// swarm loop must stay responsive, so we only decode + queue here (no RPC / signing). We Accept a
+/// well-formed request only once it is queued, so it keeps propagating to other attestors — each
+/// re-verifies it independently. A request we could not queue (duplicate, peer over its share, queue
+/// full) is `Ignore`d: not propagated, so a flood is not amplified across the mesh.
+///
+/// Because this `Accept` precedes verification and [`ReobservationRequest`] is unsigned, the
+/// reobservation topic is registered in `penalty_only_topics` (see the topic split in [`run`]) so
+/// the Accept earns no P2 credit. Keep it there: crediting it would make well-formed requests naming
+/// arbitrary message ids a free source of peer score.
+fn handle_reobservation_request(
+    shared: &Arc<Shared>,
+    bytes: &[u8],
+    admission: &mut ReobsAdmission,
+    source: libp2p::PeerId,
+) -> libp2p::gossipsub::MessageAcceptance {
+    use libp2p::gossipsub::MessageAcceptance;
+    let Some(state) = &shared.message_votes else {
+        return MessageAcceptance::Ignore;
+    };
+    // Decode first (four fixed fields, no I/O) so replays and wrong-chain frames can be dropped
+    // without charging admission budget — a replayed forged tuple must not drain the global bucket.
+    let request = match ReobservationRequest::decode_bytes(bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::warn!(%err, "⛔ failed to decode reobservation request");
+            shared.metrics.increase_invalid_gossipsub_count();
+            return MessageAcceptance::Reject;
+        }
+    };
+    if request.chain_key != shared.chain_key {
+        return MessageAcceptance::Ignore;
+    }
+    intake_reobservation(
+        admission,
+        &state.reobs_queue,
+        source,
+        request,
+        Instant::now(),
+    )
+}
+
+/// Admission then queueing for one decoded request. Rate-limit before doing (or propagating) any
+/// work: an over-limit or replayed reobservation is dropped with `Ignore` so it is not amplified
+/// across the mesh (audit P1-4). Budget and the replay filter are only charged once the request is
+/// held in the queue, so a copy the queue turned away costs nothing and cannot shadow the genuine
+/// one or drain the shared bucket.
+fn intake_reobservation(
+    admission: &mut ReobsAdmission,
+    queue: &ReobsQueue,
+    source: libp2p::PeerId,
+    request: ReobservationRequest,
+    now: Instant,
+) -> libp2p::gossipsub::MessageAcceptance {
+    use libp2p::gossipsub::MessageAcceptance;
+    let key = ReobsKey::from(&request);
+    if !admission.check(&key, source, now) {
+        tracing::debug!(%source, "🚦 reobservation rate limit exceeded or replayed — dropping, not propagating");
+        return MessageAcceptance::Ignore;
+    }
+    let push = queue.push(source, request);
+    match push {
+        QueuePush::Queued => admission.commit(&key, source, now),
+        // Already queued by an earlier copy: nothing new was admitted, so no charge.
+        QueuePush::Duplicate => admission.mark_seen(&key, now),
+        QueuePush::Full => {
+            tracing::warn!("reobservation queue full — dropping and not propagating");
+        }
+        QueuePush::PeerFull => {}
+    }
+    reobs_push_acceptance(push)
+}
+
+/// Gossipsub verdict for a queue outcome: only a request we actually queued keeps propagating.
+fn reobs_push_acceptance(push: QueuePush) -> libp2p::gossipsub::MessageAcceptance {
+    use libp2p::gossipsub::MessageAcceptance;
+    match push {
+        QueuePush::Queued => MessageAcceptance::Accept,
+        QueuePush::Duplicate | QueuePush::PeerFull | QueuePush::Full => MessageAcceptance::Ignore,
+    }
 }
 
 async fn handle_vote_msg(
@@ -1509,9 +2069,183 @@ mod tests {
     use super::{
         apply_peer_registry, deny_decision, drain_pending_votes, ensure_local_peer_key,
         is_bufferable, note_attestor_peer, note_verified_vote_peer, update_peer_registry,
-        PendingVotes,
+        PendingVotes, ReobsAdmission, ReobsKey, REOBS_DEDUP_WINDOW, REOBS_PER_PEER_CAPACITY,
     };
     use attestor_primitives::AttestorId;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reobs_admission_enforces_per_peer_and_refills() {
+        let t0 = Instant::now();
+        let mut a = ReobsAdmission::new(t0);
+        let p = libp2p::PeerId::random();
+        // Per-peer capacity is exhausted, then denied at the same instant…
+        for i in 0..REOBS_PER_PEER_CAPACITY as usize {
+            assert!(
+                a.admit(&rkey(i as u8), p, t0),
+                "request {i} within per-peer capacity"
+            );
+        }
+        assert!(!a.admit(&rkey(100), p, t0), "over per-peer capacity");
+        // …a different peer has its own bucket (shares only the global allowance)…
+        let q = libp2p::PeerId::random();
+        assert!(a.admit(&rkey(101), q, t0));
+        // …and the per-peer bucket refills over time (1 token/sec).
+        assert!(a.admit(&rkey(102), p, t0 + Duration::from_secs(1)));
+    }
+
+    fn rkey(n: u8) -> ReobsKey {
+        ReobsKey {
+            message_id: alloy::primitives::B256::from([n; 32]),
+            tx_hash: alloy::primitives::B256::from([n; 32]),
+            block_height: u64::from(n),
+        }
+    }
+
+    #[test]
+    fn reobs_admission_replays_cost_no_budget() {
+        // CSUB-2138: the same forged tuple replayed from many peers is admitted once, and the
+        // replays charge neither their per-peer bucket nor the shared global bucket.
+        let t0 = Instant::now();
+        let mut a = ReobsAdmission::new(t0);
+        let forged = rkey(1);
+        assert!(a.admit(&forged, libp2p::PeerId::random(), t0));
+        for _ in 0..100 {
+            assert!(!a.admit(&forged, libp2p::PeerId::random(), t0));
+        }
+        // Global capacity (20) is intact: 19 more distinct requests from distinct peers fit.
+        for n in 2..=20u8 {
+            assert!(
+                a.admit(&rkey(n), libp2p::PeerId::random(), t0),
+                "request {n}"
+            );
+        }
+        assert!(
+            !a.admit(&rkey(21), libp2p::PeerId::random(), t0),
+            "global now empty"
+        );
+        // After the dedup window the same tuple is admissible again (a genuine retry).
+        assert!(a.admit(&forged, libp2p::PeerId::random(), t0 + REOBS_DEDUP_WINDOW));
+    }
+
+    fn wire_request(n: u8) -> write_ability::envelope::ReobservationRequest {
+        write_ability::envelope::ReobservationRequest {
+            chain_key: 1,
+            message_id: [n; 32],
+            tx_hash: [n; 32],
+            block_height: u64::from(n),
+        }
+    }
+
+    #[test]
+    fn a_copy_the_queue_rejects_does_not_shadow_the_genuine_request() {
+        use super::{intake_reobservation, QueuePush};
+        use libp2p::gossipsub::MessageAcceptance;
+        // The queue lets each peer hold one request, and the attacker's peer already holds one.
+        let t0 = Instant::now();
+        let mut admission = ReobsAdmission::new(t0);
+        let queue = crate::tasks::write_ability::reobservation::ReobsQueue::new(10, 1);
+        let (attacker, honest) = (libp2p::PeerId::random(), libp2p::PeerId::random());
+        assert_eq!(queue.push(attacker, wire_request(100)), QueuePush::Queued);
+
+        // A copy of the genuine request arrives first via the congested peer: rejected, not
+        // propagated, and not remembered.
+        assert!(matches!(
+            intake_reobservation(&mut admission, &queue, attacker, wire_request(1), t0),
+            MessageAcceptance::Ignore
+        ));
+        // The genuine request via another neighbour, inside the replay window, is still handled.
+        assert!(matches!(
+            intake_reobservation(&mut admission, &queue, honest, wire_request(1), t0),
+            MessageAcceptance::Accept
+        ));
+        // Once it is queued, further identical copies are dropped for free as replays.
+        assert!(matches!(
+            intake_reobservation(
+                &mut admission,
+                &queue,
+                libp2p::PeerId::random(),
+                wire_request(1),
+                t0
+            ),
+            MessageAcceptance::Ignore
+        ));
+    }
+
+    #[test]
+    fn rejected_copies_cost_no_admission_budget() {
+        use super::{intake_reobservation, QueuePush, REOBS_GLOBAL_CAPACITY};
+        use libp2p::gossipsub::MessageAcceptance;
+        let t0 = Instant::now();
+        let mut admission = ReobsAdmission::new(t0);
+        // A one-slot queue that is already full, so every new request is turned away.
+        let queue = crate::tasks::write_ability::reobservation::ReobsQueue::new(1, 1);
+        assert_eq!(
+            queue.push(libp2p::PeerId::random(), wire_request(100)),
+            QueuePush::Queued
+        );
+        let attacker = libp2p::PeerId::random();
+        for i in 0..100 {
+            let sender = if i % 2 == 0 {
+                attacker
+            } else {
+                libp2p::PeerId::random()
+            };
+            assert!(matches!(
+                intake_reobservation(&mut admission, &queue, sender, wire_request(1), t0),
+                MessageAcceptance::Ignore
+            ));
+        }
+        // Neither the shared bucket nor the repeat sender's own bucket was charged...
+        assert!(admission.global.tokens >= REOBS_GLOBAL_CAPACITY);
+        assert!(admission.per_peer[&attacker].tokens >= REOBS_PER_PEER_CAPACITY);
+        // ...and the tuple was not remembered, so it is not blocked as a replay either.
+        assert!(admission.check(&rkey(1), libp2p::PeerId::random(), t0));
+    }
+
+    #[test]
+    fn a_queued_request_is_charged_once_and_its_copies_are_dropped_free() {
+        use super::{intake_reobservation, REOBS_GLOBAL_CAPACITY};
+        use libp2p::gossipsub::MessageAcceptance;
+        let t0 = Instant::now();
+        let mut admission = ReobsAdmission::new(t0);
+        let queue = crate::tasks::write_ability::reobservation::ReobsQueue::new(10, 10);
+        let first = libp2p::PeerId::random();
+        assert!(matches!(
+            intake_reobservation(&mut admission, &queue, first, wire_request(1), t0),
+            MessageAcceptance::Accept
+        ));
+        assert_eq!(admission.global.tokens, REOBS_GLOBAL_CAPACITY - 1.0);
+        for _ in 0..50 {
+            assert!(matches!(
+                intake_reobservation(
+                    &mut admission,
+                    &queue,
+                    libp2p::PeerId::random(),
+                    wire_request(1),
+                    t0
+                ),
+                MessageAcceptance::Ignore
+            ));
+        }
+        assert_eq!(admission.global.tokens, REOBS_GLOBAL_CAPACITY - 1.0);
+    }
+
+    #[test]
+    fn only_a_queued_reobservation_request_keeps_propagating() {
+        use super::{reobs_push_acceptance, QueuePush};
+        use libp2p::gossipsub::MessageAcceptance;
+        assert!(matches!(
+            reobs_push_acceptance(QueuePush::Queued),
+            MessageAcceptance::Accept
+        ));
+        for dropped in [QueuePush::Duplicate, QueuePush::PeerFull, QueuePush::Full] {
+            assert!(
+                matches!(reobs_push_acceptance(dropped), MessageAcceptance::Ignore),
+                "{dropped:?} must not be propagated"
+            );
+        }
+    }
 
     fn att(n: u8) -> AttestorId {
         AttestorId::from_public([n; 32])
@@ -1717,7 +2451,7 @@ mod tests {
                 libp2p::yamux::Config::default,
             )
             .unwrap()
-            .with_behaviour(|key| super::behavior::P2PBehavior::new(key, false, &topic))
+            .with_behaviour(|key| super::behavior::P2PBehavior::new(key, false, &[&topic], &[]))
             .unwrap()
             .build()
     }

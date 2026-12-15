@@ -213,6 +213,19 @@ mod benchmarks {
     use super::*;
 
     const PEER_KEY_TYPE: sp_core::crypto::KeyTypeId = sp_core::crypto::KeyTypeId(*b"atpr");
+    // The peer-key benchmarks sign with host crypto, which needs a keystore.
+    #[cfg(test)]
+    impl_benchmark_test_suite!(
+        Attestation,
+        {
+            let mut ext = crate::mock::ExtBuilder.build();
+            ext.register_extension(sp_keystore::KeystoreExt::new(
+                sp_keystore::testing::MemoryKeystore::new(),
+            ));
+            ext
+        },
+        crate::mock::Test
+    );
 
     pub const MAX_SPAN: u32 = COMMIT_BENCHMARK_MAX_SPAN; // continuity blocks, up to the default MaxCatchup
     /// Smallest `commit_attestation` span that takes the catch-up path at the benchmark's
@@ -333,6 +346,57 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn set_attestor_evm_address() {
+        let stash_id = create_funded_user_with_balance::<T>("stash", 0);
+        let attestor_id: T::AccountId = create_funded_user_with_balance::<T>("attestor", 4);
+        let att = Attestor::<T>::new(stash_id, attestor_id.clone(), 0);
+        Attestation::<T>::register_attestor(
+            att.stash_origin.clone(),
+            DEV_CHAIN_KEY,
+            attestor_id.clone(),
+        )
+        .expect("register the attestor before registering its EVM address");
+
+        // Build a valid (address, proof) pair without a signing dependency (which would pull in
+        // `full_crypto`, unavailable in the wasm benchmark build): `secp256k1_ecdsa_recover`
+        // recovers *some* public key for any well-formed (r, s, v), so we recover the address our
+        // fixed proof yields over the real digest and register that — the PoP check then passes
+        // while exercising the true recover + keccak + storage path. Vary `r` until recovery
+        // succeeds (a well-formed signature recovers with overwhelming probability; 1-2 tries).
+        let digest = Attestation::<T>::evm_registration_digest(DEV_CHAIN_KEY, &attestor_id);
+        let mut proof = [0u8; 65];
+        let mut seed: u8 = 1;
+        let evm_address = loop {
+            proof[0..32].fill(seed);
+            proof[32..64].fill(seed.wrapping_add(1));
+            proof[64] = 0;
+            if let Some(addr) = Attestation::<T>::recover_evm_address(&proof, &digest) {
+                break addr;
+            }
+            seed = seed.wrapping_add(1);
+        };
+
+        // Measure rotation, which additionally releases the old address's reverse entry.
+        let old = sp_core::H160::repeat_byte(0xfe);
+        assert_ne!(old, evm_address);
+        AttestorEvmAddress::<T>::insert(DEV_CHAIN_KEY, &attestor_id, old);
+        EvmAddressOwner::<T>::insert(DEV_CHAIN_KEY, old, &attestor_id);
+
+        #[extrinsic_call]
+        _(
+            att.attestor_origin as <T as frame_system::Config>::RuntimeOrigin,
+            DEV_CHAIN_KEY,
+            evm_address,
+            proof,
+        );
+        assert!(!EvmAddressOwner::<T>::contains_key(DEV_CHAIN_KEY, old));
+        assert_eq!(
+            AttestorEvmAddress::<T>::get(DEV_CHAIN_KEY, &attestor_id),
+            Some(evm_address)
+        );
+    }
+
+    #[benchmark]
     fn unregister_attestor() {
         // Worst case retains the BLS key, updates ActiveAttestors, and deletes both peer-key
         // indexes. An unregistered networking key would skip the reverse-index read/write.
@@ -355,6 +419,9 @@ mod benchmarks {
         .expect("attest() required so unregister stores a retired BLS key");
         Attestation::<T>::chill(att.stash_origin.clone(), DEV_CHAIN_KEY, attestor_id.clone())
             .expect("chill() required before unregister");
+        let address = sp_core::H160::repeat_byte(0xfe);
+        AttestorEvmAddress::<T>::insert(DEV_CHAIN_KEY, &attestor_id, address);
+        EvmAddressOwner::<T>::insert(DEV_CHAIN_KEY, address, &attestor_id);
         let peer_key = [9; 32];
         AttestorPeerKeys::<T>::insert(DEV_CHAIN_KEY, &attestor_id, peer_key);
         PeerKeyOwner::<T>::insert(DEV_CHAIN_KEY, peer_key, &attestor_id);

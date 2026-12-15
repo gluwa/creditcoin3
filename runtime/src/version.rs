@@ -6,9 +6,9 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
     spec_name: Cow::Borrowed("creditcoin3"),
     impl_name: Cow::Borrowed("creditcoin3"),
     authoring_version: 3,
-    spec_version: 152,
+    spec_version: 153,
     impl_version: 0,
     apis: RUNTIME_API_VERSIONS,
-    transaction_version: 4,
+    transaction_version: 5,
     system_version: 1,
 };

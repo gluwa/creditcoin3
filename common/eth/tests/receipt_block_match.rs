@@ -7,9 +7,9 @@
 //! it must *not* reject: receipts that omit the optional `blockHash`, and a genuinely empty block.
 //! They also pin that an empty body is only accepted when the header's roots say it is empty.
 
-use alloy::rpc::types::{Block, TransactionReceipt};
+use alloy::network::{AnyRpcBlock, AnyTransactionReceipt};
 use attestcoin_abi_encoding::common::EncodingVersion;
-use eth::{Error, OrderedBlock};
+use eth::{ChainFamily, Error, OrderedBlock};
 use serde_json::{json, Value};
 
 const ZERO32: &str = "0x0000000000000000000000000000000000000000000000000000000000000000";
@@ -60,11 +60,11 @@ fn receipt_json(block_hash: Option<&str>, number: u64) -> Value {
     receipt
 }
 
-fn block(hash: &str, number: u64, with_tx: bool) -> Block {
+fn block(hash: &str, number: u64, with_tx: bool) -> AnyRpcBlock {
     serde_json::from_value(block_json(hash, number, with_tx)).expect("block fixture")
 }
 
-fn receipts(block_hash: Option<&str>, number: u64) -> Vec<TransactionReceipt> {
+fn receipts(block_hash: Option<&str>, number: u64) -> Vec<AnyTransactionReceipt> {
     vec![serde_json::from_value(receipt_json(block_hash, number)).expect("receipt fixture")]
 }
 
@@ -72,6 +72,7 @@ fn receipts(block_hash: Option<&str>, number: u64) -> Vec<TransactionReceipt> {
 fn receipts_from_another_block_are_rejected() {
     let err = OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block(BLOCK_HASH, 7, true),
         receipts(Some(OTHER_HASH), 7),
         7,
@@ -117,6 +118,7 @@ fn matching_receipts_pass_the_hash_check() {
     // by it.
     let err = OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block(BLOCK_HASH, 7, true),
         receipts(Some(BLOCK_HASH), 7),
         7,
@@ -135,6 +137,7 @@ fn receipts_without_a_block_hash_are_not_rejected() {
     // to the header-root check exactly as they did before, not be treated as a mismatch.
     let err = OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block(BLOCK_HASH, 7, true),
         receipts(None, 7),
         7,
@@ -152,6 +155,7 @@ fn genuinely_empty_blocks_are_accepted() {
     // The header's roots are the empty-trie root and there are no receipts to compare.
     let ordered = OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block(BLOCK_HASH, 7, false),
         vec![],
         7,
@@ -163,7 +167,7 @@ fn genuinely_empty_blocks_are_accepted() {
 }
 
 /// The header of a non-empty block with its transactions removed: the roots still commit to a body.
-fn truncated_block(transactions_root: &str, receipts_root: &str) -> Block {
+fn truncated_block(transactions_root: &str, receipts_root: &str) -> AnyRpcBlock {
     let mut json = block_json(BLOCK_HASH, 7, false);
     json["transactionsRoot"] = json!(transactions_root);
     json["receiptsRoot"] = json!(receipts_root);
@@ -174,19 +178,22 @@ fn truncated_block(transactions_root: &str, receipts_root: &str) -> Block {
 fn an_empty_body_under_a_non_empty_header_is_rejected() {
     // Either root alone is enough to show the header commits to a body that was dropped.
     for (tx_root, rx_root) in [(ZERO32, ZERO32), (ZERO32, EMPTY_ROOT), (EMPTY_ROOT, ZERO32)] {
-        let err = OrderedBlock::try_from_fetched_block(
-            1,
-            truncated_block(tx_root, rx_root),
-            vec![],
-            7,
-            EncodingVersion::V1,
-        )
-        .expect_err("a truncated block must not pass as empty");
-        assert!(
-            matches!(err, Error::BlockHeaderRootsMismatch(7)),
-            "expected BlockHeaderRootsMismatch, got {err:?}"
-        );
-        // It must reach the fallback walk so the next provider is consulted.
-        assert!(err.inconsistent_block_payload_for_fallback());
+        for family in [ChainFamily::Ethereum, ChainFamily::OpStack] {
+            let err = OrderedBlock::try_from_fetched_block(
+                1,
+                family,
+                truncated_block(tx_root, rx_root),
+                vec![],
+                7,
+                EncodingVersion::V1,
+            )
+            .expect_err("a truncated block must not pass as empty");
+            assert!(
+                matches!(err, Error::BlockHeaderRootsMismatch(7)),
+                "{family}: expected BlockHeaderRootsMismatch, got {err:?}"
+            );
+            // It must reach the fallback walk so the next provider is consulted.
+            assert!(err.inconsistent_block_payload_for_fallback());
+        }
     }
 }

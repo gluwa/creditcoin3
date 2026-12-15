@@ -10,9 +10,9 @@
 //! (150000) and failed: status-reporting nodes serve `"status": "0x0"`, root-only nodes serve the
 //! post-state root below.
 
-use alloy::rpc::types::{Block, TransactionReceipt};
+use alloy::network::{AnyRpcBlock, AnyTransactionReceipt};
 use attestcoin_abi_encoding::common::EncodingVersion;
-use eth::{Client, Error, OrderedBlock};
+use eth::{ChainFamily, Client, Error, OrderedBlock};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -34,7 +34,7 @@ const BLOCK: &str = r#"{"difficulty":"0x56d2a469020","extraData":"0xd78301000284
 /// The receipt as an Erigon/Reth-style node serves it: real status, no root.
 const RECEIPT_WITH_STATUS: &str = r#"{"type":"0x0","status":"0x0","cumulativeGasUsed":"0x249f0","logs":[],"logsBloom":"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","transactionHash":"0xe5e48d1c5bf232ef4064879dd25dd7e5e38eb0bcc0bc733a0a1f489650010867","transactionIndex":"0x0","blockHash":"0x9d81373b556eba5c130ff65f91350613d63e4897415d8a0a88c1e5bcad0468e0","blockNumber":"0x24dd8","gasUsed":"0x249f0","effectiveGasPrice":"0xba43b7400","from":"0xa9ac1233699bdae25abebae4f9fb54dbb1b44700","to":"0x03a81faf699715cf9563d03565d9414ada137053","contractAddress":null}"#;
 
-fn block_at(number: u64) -> Block {
+fn block_at(number: u64) -> AnyRpcBlock {
     let mut v: Value = serde_json::from_str(BLOCK).unwrap();
     let hex = format!("{number:#x}");
     v["number"] = hex.clone().into();
@@ -57,7 +57,7 @@ fn receipt_with_root(number: u64) -> Value {
     v
 }
 
-fn receipts(v: Value) -> Vec<TransactionReceipt> {
+fn receipts(v: Value) -> Vec<AnyTransactionReceipt> {
     vec![serde_json::from_value(v).unwrap()]
 }
 
@@ -65,6 +65,7 @@ fn receipts(v: Value) -> Vec<TransactionReceipt> {
 fn real_status_is_accepted_and_kept() {
     let ob = OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block_at(NUMBER),
         receipts(receipt_with_status(NUMBER)),
         NUMBER,
@@ -73,7 +74,7 @@ fn real_status_is_accepted_and_kept() {
     .expect("a status-reporting peer must be accepted");
     assert_eq!(ob.items().len(), 1);
     assert!(
-        !ob.items()[0].rx().inner.status(),
+        !ob.items()[0].eth_rx().unwrap().inner.status(),
         "the failed transaction must stay failed"
     );
 }
@@ -82,6 +83,7 @@ fn real_status_is_accepted_and_kept() {
 fn root_only_receipts_are_rejected_for_the_next_endpoint() {
     let err = OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block_at(NUMBER),
         receipts(receipt_with_root(NUMBER)),
         NUMBER,
@@ -105,6 +107,7 @@ fn root_only_receipts_are_fine_from_byzantium_on() {
     // canonical root form reproduces the header root.
     OrderedBlock::try_from_fetched_block(
         1,
+        ChainFamily::Ethereum,
         block_at(BYZANTIUM),
         receipts(receipt_with_root(BYZANTIUM)),
         BYZANTIUM,
@@ -117,6 +120,7 @@ fn root_only_receipts_are_fine_from_byzantium_on() {
 fn root_only_receipts_are_fine_on_other_chains() {
     OrderedBlock::try_from_fetched_block(
         11_155_111,
+        ChainFamily::Ethereum,
         block_at(NUMBER),
         receipts(receipt_with_root(NUMBER)),
         NUMBER,
@@ -233,7 +237,7 @@ async fn fetch_moves_past_a_root_only_primary_to_a_status_fallback() {
         Ok(Err(user::Interrupt::Stop)) => panic!("not a shutdown"),
         Err(_) => panic!("the fetch did not move on to the fallback"),
     };
-    assert!(!ob.items()[0].rx().inner.status());
+    assert!(!ob.items()[0].eth_rx().unwrap().inner.status());
 }
 
 #[tokio::test]

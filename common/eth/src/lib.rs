@@ -1,14 +1,17 @@
 use alloy::{
     consensus::{
         constants::EMPTY_ROOT_HASH,
-        proofs::{calculate_receipt_root, calculate_transaction_root},
+        proofs::ordered_trie_root_with_encoder,
         transaction::{Recovered, SignerRecoverable},
         Block as ConsensusBlock, Eip658Value, ReceiptEnvelope, Transaction as ConsensusTransaction,
-        TxEnvelope, TxReceipt, Typed2718,
+        TxEnvelope, TxReceipt,
     },
-    eips::eip2718::{Decodable2718, Encodable2718},
+    eips::eip2718::{Decodable2718, Encodable2718 as _},
     hex::ToHexExt,
-    network::{Ethereum, EthereumWallet},
+    network::{
+        AnyNetwork, AnyReceiptEnvelope, AnyRpcBlock, AnyRpcHeader, AnyRpcTransaction,
+        AnyTransactionReceipt, AnyTxEnvelope, Ethereum, EthereumWallet,
+    },
     primitives::{keccak256, BlockHash, Bytes, TxHash},
     providers::{
         ext::DebugApi,
@@ -51,10 +54,15 @@ use utils::block_item_traits::BlockItem;
 
 pub use alloy::core::primitives::Address;
 
+pub mod chain_family;
 pub mod continuity;
 pub mod evm;
 pub mod maturity;
 pub mod mem_block_cache;
+pub mod op_stack;
+
+pub use chain_family::ChainFamily;
+pub use op_stack::DepositTransaction;
 pub mod pacer;
 
 pub use maturity::{BlockTag, Maturity};
@@ -110,6 +118,16 @@ pub enum Error {
         recovered: Address,
     },
     #[error(
+        "Transaction {index} in block {number} has hash {reported:?} per the RPC but its \
+         encoding hashes to {derived:?}"
+    )]
+    TransactionHashMismatch {
+        number: u64,
+        index: usize,
+        reported: TxHash,
+        derived: TxHash,
+    },
+    #[error(
         "Receipt {index} in block {number} has cumulative gas {cumulative} below the previous \
          receipt's {previous}"
     )]
@@ -120,14 +138,32 @@ pub enum Error {
         cumulative: u64,
     },
     #[error(
-        "Transaction {index} in block {number} has hash {reported:?} per the RPC but its \
-         encoding hashes to {derived:?}"
+        "Block {block} contains a type {ty:#x} transaction which the `{family}` chain family does \
+         not support (hint: OP-Stack chains such as Base need the `op-stack` chain family)"
     )]
-    TransactionHashMismatch {
-        number: u64,
+    UnsupportedTransactionType {
+        block: u64,
+        ty: u8,
+        family: ChainFamily,
+    },
+    #[error(
+        "Block {block} contains an OP-Stack post-execution transaction (type 0x7d, added by the \
+         Lagoon upgrade), which this client cannot attest yet; attestation of this chain stays \
+         blocked at this block until the client is upgraded"
+    )]
+    PostExecTransactionUnsupported { block: u64 },
+    #[error("Block {block}: receipt type {receipt_ty:#x} does not match transaction type {tx_ty:#x} at index {index}")]
+    ReceiptTypeMismatch {
+        block: u64,
         index: usize,
-        reported: TxHash,
-        derived: TxHash,
+        tx_ty: u8,
+        receipt_ty: u8,
+    },
+    #[error("Block {block}: {0}", .source)]
+    Deposit {
+        block: u64,
+        #[source]
+        source: op_stack::DepositError,
     },
     #[error(
         "Receipts for block {number} carry block hash {receipts:?} but the fetched block is {block:?} \
@@ -139,13 +175,6 @@ pub enum Error {
         receipts: BlockHash,
     },
     #[error(
-        "Pre-Byzantium block {0}: the RPC peer served receipts with a post-state root and no \
-         execution status, so failed transactions cannot be told apart. The status has to come \
-         from a node that re-executed history (Erigon/Reth-style); a Geth-style node serves only \
-         the root, in both the JSON and the raw-RLP fetch modes"
-    )]
-    PreByzantiumStatusMissing(u64),
-    #[error(
         "Block {number} carries {count} {what}, above the limit of {limit}; if the source chain \
          really produces blocks this large, raise this service's block limits"
     )]
@@ -155,6 +184,13 @@ pub enum Error {
         count: usize,
         limit: usize,
     },
+    #[error(
+        "Pre-Byzantium block {0}: the RPC peer served receipts with a post-state root and no \
+         execution status, so failed transactions cannot be told apart. The status has to come \
+         from a node that re-executed history (Erigon/Reth-style); a Geth-style node serves only \
+         the root, in both the JSON and the raw-RLP fetch modes"
+    )]
+    PreByzantiumStatusMissing(u64),
     #[error("Failed to get chain id, Error: {0}")]
     FailedToGetChainId(String),
     #[error("Ethereum RPC error {}", redact_bounded(&.0.to_string()))]
@@ -229,8 +265,8 @@ pub enum BlockFetchMode {
     /// `debug` namespace, which public providers generally do not expose; meant for a node we
     /// operate ourselves.
     ///
-    /// Both modes recover every transaction sender locally (one ECDSA recovery per transaction):
-    /// raw mode while decoding, JSON mode to check the `from` the node reported.
+    /// Both modes recover every Ethereum-typed transaction sender locally (one ECDSA recovery per
+    /// transaction): raw mode while decoding, JSON mode to check the `from` the node reported.
     RawRlp,
 }
 
@@ -278,12 +314,14 @@ impl Error {
             Error::BlockHeaderRootsMismatch(_)
                 | Error::TransactionsReceiptsMismatch(_)
                 | Error::NotFullTransactionsFetched(_)
+                | Error::ReceiptTypeMismatch { .. }
+                | Error::Deposit { .. }
                 | Error::ReceiptsBlockMismatch { .. }
-                | Error::PreByzantiumStatusMissing(_)
                 | Error::SenderMismatch { .. }
-                | Error::DecreasingCumulativeGas { .. }
                 | Error::TransactionHashMismatch { .. }
+                | Error::DecreasingCumulativeGas { .. }
                 | Error::BlockPayloadTooLarge { .. }
+                | Error::PreByzantiumStatusMissing(_)
         )
     }
 
@@ -337,11 +375,14 @@ impl Error {
 
     /// True when fetching the same block from the same endpoint again cannot succeed: the node
     /// does not implement the method (JSON-RPC `-32601`, e.g. raw-RLP mode against a node
-    /// without the `debug` namespace), or it served bytes this client cannot decode. A node
-    /// stores a block's bytes once, so a decode or sender-recovery failure repeats on every
+    /// without the `debug` namespace), it served bytes this client cannot decode, or the block
+    /// holds a transaction this client cannot attest ([`Error::PostExecTransactionUnsupported`]).
+    /// A node stores a block's bytes once, so a decode or sender-recovery failure repeats on every
     /// attempt. The same holds for [`Error::PreByzantiumStatusMissing`]: a node stores those
     /// receipts one way. A block fetch still tries the other endpoints, but stops once every
     /// endpoint failed this way, and callers should fail rather than reconnect and fetch it again.
+    /// The post-exec error is raised while building the block, so the fetch gives up at the first
+    /// endpoint.
     pub fn is_unrecoverable(&self) -> bool {
         use alloy::transports::RpcError;
         match self {
@@ -349,6 +390,7 @@ impl Error {
             | Error::RawReceiptDecode(..)
             | Error::SenderRecovery(..)
             | Error::FetchModeUnsupported { .. }
+            | Error::PostExecTransactionUnsupported { .. }
             | Error::PreByzantiumStatusMissing(_) => true,
             Error::EthError(RpcError::ErrorResp(payload)) => {
                 payload.code == JSON_RPC_METHOD_NOT_FOUND
@@ -364,11 +406,12 @@ impl Error {
             | Error::TransactionsReceiptsMismatch(n)
             | Error::NotFullTransactionsFetched(n)
             | Error::ReceiptsBlockMismatch { number: n, .. }
-            | Error::PreByzantiumStatusMissing(n)
             | Error::SenderMismatch { number: n, .. }
-            | Error::DecreasingCumulativeGas { number: n, .. }
             | Error::TransactionHashMismatch { number: n, .. }
-            | Error::BlockPayloadTooLarge { number: n, .. } => Some(*n),
+            | Error::DecreasingCumulativeGas { number: n, .. }
+            | Error::BlockPayloadTooLarge { number: n, .. }
+            | Error::PreByzantiumStatusMissing(n) => Some(*n),
+            Error::ReceiptTypeMismatch { block, .. } | Error::Deposit { block, .. } => Some(*block),
             _ => None,
         }
     }
@@ -427,51 +470,144 @@ pub fn anyhow_chain_inconsistent_block_number_hint(err: &anyhow::Error) -> Optio
     })
 }
 
+/// One (transaction, receipt) pair of a source block: the unit the attestor merkleizes.
+///
+/// Which variant a block yields depends on the chain's [`ChainFamily`]: Ethereum-family chains
+/// only ever produce [`TxRx::Ethereum`]; OP-Stack chains additionally produce
+/// [`TxRx::OpDeposit`] for their `0x7e` deposit transactions.
 #[derive(Debug, Clone)]
-pub struct TxRx {
-    tx: Transaction,
-    rx: TransactionReceipt,
-    encoding: EncodingVersion,
+pub enum TxRx {
+    /// A standard Ethereum transaction (types `0x0`–`0x4`) and its receipt.
+    ///
+    /// Both variants box their payloads: alloy's transaction and receipt types are ~1 KiB inline,
+    /// a block holds one `TxRx` per transaction, and keeping the enum small keeps `Vec<TxRx>`
+    /// moves and clones cheap.
+    Ethereum {
+        tx: Box<Transaction>,
+        rx: Box<TransactionReceipt>,
+        encoding: EncodingVersion,
+    },
+    /// An OP-Stack deposit transaction (type `0x7e`) and its receipt.
+    OpDeposit {
+        tx: Box<op_stack::DepositTransaction>,
+        /// `gas_used` is canonicalized from authenticated cumulative receipt gas by
+        /// [`OrderedBlock::try_from_fetched_block`], never copied from RPC metadata.
+        rx: Box<TransactionReceipt<AnyReceiptEnvelope<RpcLog>>>,
+        deposit_fields: op_stack::DepositReceiptFields,
+        encoding: EncodingVersion,
+    },
 }
 
 impl TxRx {
+    /// Build an Ethereum-family pair. Kept for callers that already hold alloy `Ethereum`
+    /// types; block fetching goes through [`OrderedBlock::try_from_fetched_block`].
     pub fn try_create(
         tx: Transaction,
         rx: TransactionReceipt,
         encoding: EncodingVersion,
     ) -> Result<Self, ConversionError> {
-        Ok(Self { tx, rx, encoding })
+        Ok(Self::Ethereum {
+            tx: Box::new(tx),
+            rx: Box::new(rx),
+            encoding,
+        })
     }
 
-    pub fn tx(&self) -> &Transaction {
-        &self.tx
+    /// The Ethereum transaction, if this is a standard (non-deposit) pair.
+    pub fn eth_tx(&self) -> Option<&Transaction> {
+        match self {
+            Self::Ethereum { tx, .. } => Some(tx),
+            Self::OpDeposit { .. } => None,
+        }
     }
 
-    pub fn rx(&self) -> &TransactionReceipt {
-        &self.rx
+    /// The Ethereum receipt, if this is a standard (non-deposit) pair.
+    pub fn eth_rx(&self) -> Option<&TransactionReceipt> {
+        match self {
+            Self::Ethereum { rx, .. } => Some(rx),
+            Self::OpDeposit { .. } => None,
+        }
+    }
+
+    /// The deposit transaction, if this is an OP-Stack deposit pair.
+    pub fn deposit(&self) -> Option<&op_stack::DepositTransaction> {
+        match self {
+            Self::Ethereum { .. } => None,
+            Self::OpDeposit { tx, .. } => Some(tx),
+        }
     }
 
     pub fn tx_hash(&self) -> BlockHash {
-        self.tx.tx_hash()
+        match self {
+            Self::Ethereum { tx, .. } => tx.tx_hash(),
+            Self::OpDeposit { tx, .. } => tx.hash,
+        }
+    }
+
+    /// EIP-2718 type byte of the transaction (`0` for legacy).
+    pub fn tx_type_byte(&self) -> u8 {
+        match self {
+            Self::Ethereum { tx, .. } => tx.inner.tx_type() as u8,
+            Self::OpDeposit { .. } => op_stack::DEPOSIT_TX_TYPE,
+        }
+    }
+
+    /// Encode the transaction as it goes into the header's `transactionsRoot` trie.
+    fn encode_tx_2718(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Ethereum { tx, .. } => tx.inner.encode_2718(out),
+            Self::OpDeposit { tx, .. } => tx.encode_2718(out),
+        }
+    }
+
+    /// Encode the receipt as it goes into the header's `receiptsRoot` trie.
+    fn encode_rx_2718(&self, out: &mut Vec<u8>) -> Result<(), op_stack::DepositError> {
+        match self {
+            Self::Ethereum { rx, .. } => {
+                rx.inner.clone().into_primitives_receipt().encode_2718(out);
+                Ok(())
+            }
+            Self::OpDeposit {
+                tx,
+                rx,
+                deposit_fields,
+                ..
+            } => op_stack::encode_deposit_receipt_2718(&rx.inner, *deposit_fields, tx.hash, out),
+        }
     }
 }
 
 impl BlockItem for TxRx {
     fn payload_bytes(&self) -> Vec<u8> {
-        attestcoin_abi_encoding::abi::abi_encode(
-            self.tx().clone(),
-            self.rx().clone(),
-            self.encoding,
-        )
-        .expect("Transaction and receipt should be encodable.")
-        .abi()
-        .to_vec()
+        match self {
+            Self::Ethereum { tx, rx, encoding } => {
+                attestcoin_abi_encoding::abi::abi_encode((**tx).clone(), (**rx).clone(), *encoding)
+                    .expect("Transaction and receipt should be encodable.")
+                    .abi()
+                    .to_vec()
+            }
+            // The deposit leaf layout is versioned alongside V1 (additive: types 0–4 are
+            // byte-identical). Matching exhaustively on `encoding` makes a future encoding
+            // version a compile error here instead of a silently V1-shaped deposit leaf.
+            Self::OpDeposit {
+                tx, rx, encoding, ..
+            } => match encoding {
+                EncodingVersion::V1 => op_stack::abi_encode_deposit_leaf(tx, rx)
+                    .expect("Deposit transaction and receipt should be encodable."),
+            },
+        }
     }
 
     fn tx_type(&self) -> Option<u8> {
-        match self.tx.inner.ty() {
-            0 => None,
-            ty => Some(ty),
+        match self {
+            Self::Ethereum { tx, .. } => match tx.inner.clone_inner() {
+                TxEnvelope::Legacy(_) => None,
+                TxEnvelope::Eip2930(_) => Some(1),
+                TxEnvelope::Eip1559(_) => Some(2),
+                TxEnvelope::Eip4844(_) => Some(3),
+                TxEnvelope::Eip7702(_) => Some(4),
+            },
+            Self::OpDeposit { .. } => Some(op_stack::DEPOSIT_TX_TYPE),
         }
     }
 }
@@ -562,21 +698,31 @@ fn log_count<'a, R: TxReceipt + 'a>(receipts: impl Iterator<Item = &'a R>) -> us
 }
 
 impl OrderedBlock {
-    /// Builds an [`OrderedBlock`] from RPC-fetched [`Block`] and receipts. Verifies that
+    /// Builds an [`OrderedBlock`] from RPC-fetched `AnyNetwork` block and receipts. Verifies that
     /// recomputed transaction and receipt Merkle roots match the header (so a reorg between
     /// `eth_getBlockByNumber` and `eth_getBlockReceipts` cannot produce a mismatched attestation).
     /// Sorts transactions and receipts by `transaction_index` once.
     ///
+    /// `family` decides which transaction types are admitted and how deposits are handled; see
+    /// [`ChainFamily`]. A transaction type the family does not support is a hard
+    /// [`Error::UnsupportedTransactionType`] — a misconfigured chain family, not a flaky peer.
+    /// On `op-stack`, Lagoon's post-exec type `0x7d` is [`Error::PostExecTransactionUnsupported`]
+    /// instead: the family is right, this client cannot parse it yet. That detection is
+    /// best-effort until real Lagoon blocks confirm their JSON-RPC shape; a node that omits the
+    /// transaction's receipt fails the count check first.
+    ///
     /// A block over this process's [`block_limits`] is refused before any of that work starts.
     pub fn try_from_fetched_block(
         chain_id: u64,
-        block: Block,
-        receipts: Vec<TransactionReceipt>,
+        family: ChainFamily,
+        block: AnyRpcBlock,
+        receipts: Vec<AnyTransactionReceipt>,
         expected_number: u64,
         encoding: EncodingVersion,
     ) -> Result<Self, Error> {
         Self::try_from_fetched_block_within(
             chain_id,
+            family,
             block,
             receipts,
             expected_number,
@@ -588,8 +734,9 @@ impl OrderedBlock {
     /// [`Self::try_from_fetched_block`] against explicit `limits`.
     pub fn try_from_fetched_block_within(
         chain_id: u64,
-        block: Block,
-        mut receipts: Vec<TransactionReceipt>,
+        family: ChainFamily,
+        block: AnyRpcBlock,
+        mut receipts: Vec<AnyTransactionReceipt>,
         expected_number: u64,
         encoding: EncodingVersion,
         limits: BlockLimits,
@@ -613,7 +760,7 @@ impl OrderedBlock {
         check_limit(
             expected_number,
             "logs",
-            log_count(receipts.iter().map(|receipt| &receipt.inner)),
+            log_count(receipts.iter().map(|receipt| &receipt.inner.inner)),
             limits.max_logs,
         )?;
 
@@ -665,7 +812,8 @@ impl OrderedBlock {
             return Err(Error::TransactionsReceiptsMismatch(expected_number));
         }
 
-        let mut txs: Vec<Transaction> = block.transactions.into_transactions().collect();
+        let header = block.header.clone();
+        let mut txs: Vec<AnyRpcTransaction> = block.into_transactions_iter().collect();
 
         if txs.iter().any(|t| t.transaction_index.is_none()) {
             return Err(Error::NotFullTransactionsFetched(expected_number));
@@ -677,27 +825,42 @@ impl OrderedBlock {
         txs.sort_by_key(|tx| tx.transaction_index);
         receipts.sort_by_key(|rx| rx.transaction_index);
 
-        let tx_inners: Vec<_> = txs.iter().map(|t| t.inner.clone()).collect();
-        let computed_tx_root = calculate_transaction_root(&tx_inners);
-        if computed_tx_root != block.header.transactions_root {
-            return Err(Error::BlockHeaderRootsMismatch(expected_number));
-        }
-
         // Pre-Byzantium Ethereum mainnet: the status the V1 leaf needs is not part of the consensus
         // receipt (see [`ETHEREUM_BYZANTIUM_BLOCK`]). Providers that serve the real status drop the
         // post-state root, so the recomputed receipt root cannot match the header; skip only that
-        // check for this range, the transaction-root check above still guards against
+        // check for this range, the transaction-root check below still guards against
         // reorg-induced cross-fetch mismatches. A peer that serves only the post-state root is
         // rejected instead, so the fetch moves on to an endpoint that reports the real status
-        // rather than encoding every failed transaction as successful.
-        let pre_byzantium =
-            chain_id == ETHEREUM_MAINNET_CHAIN_ID && expected_number < ETHEREUM_BYZANTIUM_BLOCK;
+        // rather than encoding every failed transaction as successful. Read before the receipts
+        // are moved into the items.
+        let pre_byzantium = family == ChainFamily::Ethereum
+            && chain_id == ETHEREUM_MAINNET_CHAIN_ID
+            && expected_number < ETHEREUM_BYZANTIUM_BLOCK;
+        let post_state_only = pre_byzantium
+            && receipts.iter().any(|r| {
+                matches!(
+                    r.inner.inner.status_or_post_state(),
+                    Eip658Value::PostState(_)
+                )
+            });
+
+        let mut items = txs
+            .into_iter()
+            .zip(receipts)
+            .enumerate()
+            .map(|(index, (tx, rx))| {
+                Self::pair_into_item(family, expected_number, index, tx, rx, encoding)
+            })
+            .collect::<Result<Vec<TxRx>, Error>>()?;
+
+        let computed_tx_root =
+            ordered_trie_root_with_encoder(&items, |item, buf| item.encode_tx_2718(buf));
+        if computed_tx_root != header.transactions_root {
+            return Err(Error::BlockHeaderRootsMismatch(expected_number));
+        }
 
         if pre_byzantium {
-            if receipts
-                .iter()
-                .any(|r| matches!(r.inner.status_or_post_state(), Eip658Value::PostState(_)))
-            {
+            if post_state_only {
                 return Err(Error::PreByzantiumStatusMissing(expected_number));
             }
             trace!(
@@ -705,26 +868,26 @@ impl OrderedBlock {
                 "Skipping receipt root check for pre-Byzantium Ethereum mainnet block"
             );
         } else {
-            let inner_receipts: Vec<_> = receipts
-                .iter()
-                .map(|r| r.clone().into_primitives_receipt().inner)
-                .collect();
-            let computed_receipt_root = calculate_receipt_root(&inner_receipts);
-
-            if computed_receipt_root != block.header.receipts_root {
+            let mut receipt_err: Option<op_stack::DepositError> = None;
+            let computed_receipt_root = ordered_trie_root_with_encoder(&items, |item, buf| {
+                if let Err(e) = item.encode_rx_2718(buf) {
+                    receipt_err.get_or_insert(e);
+                }
+            });
+            if let Some(source) = receipt_err {
+                return Err(Error::Deposit {
+                    block: expected_number,
+                    source,
+                });
+            }
+            if computed_receipt_root != header.receipts_root {
                 return Err(Error::BlockHeaderRootsMismatch(expected_number));
             }
         }
 
-        verify_transaction_hashes(expected_number, &txs)?;
-        canonicalize_gas_used(expected_number, &mut receipts)?;
+        verify_eth_tx_hashes(expected_number, &items)?;
 
-        let items = txs
-            .into_iter()
-            .zip(receipts.into_iter())
-            .map(|tx_rx| TxRx::try_create(tx_rx.0, tx_rx.1, encoding))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(Error::TransactionConversion)?;
+        canonicalize_gas_used(expected_number, &mut items)?;
 
         Ok(Self {
             chain_id,
@@ -733,6 +896,90 @@ impl OrderedBlock {
             items,
         })
     }
+
+    /// Turn one sorted (tx, receipt) pair into a [`TxRx`] according to `family`.
+    fn pair_into_item(
+        family: ChainFamily,
+        block: u64,
+        index: usize,
+        tx: AnyRpcTransaction,
+        rx: AnyTransactionReceipt,
+        encoding: EncodingVersion,
+    ) -> Result<TxRx, Error> {
+        let receipt_ty = rx.inner.inner.r#type;
+        let tx = tx.into_inner();
+        let (envelope, from) = tx.inner.into_parts();
+        match envelope {
+            AnyTxEnvelope::Ethereum(envelope) => {
+                let tx_ty = envelope.tx_type() as u8;
+                if receipt_ty != tx_ty {
+                    return Err(Error::ReceiptTypeMismatch {
+                        block,
+                        index,
+                        tx_ty,
+                        receipt_ty,
+                    });
+                }
+                let tx = Transaction {
+                    inner: Recovered::new_unchecked(envelope, from),
+                    block_hash: tx.block_hash,
+                    block_number: tx.block_number,
+                    transaction_index: tx.transaction_index,
+                    effective_gas_price: tx.effective_gas_price,
+                };
+                let rx = rx.inner.map_inner(|any| {
+                    let inner = any.inner;
+                    match any.r#type {
+                        1 => ReceiptEnvelope::Eip2930(inner),
+                        2 => ReceiptEnvelope::Eip1559(inner),
+                        3 => ReceiptEnvelope::Eip4844(inner),
+                        4 => ReceiptEnvelope::Eip7702(inner),
+                        // Type equality with the tx was checked above, so this is 0.
+                        _ => ReceiptEnvelope::Legacy(inner),
+                    }
+                });
+                Ok(TxRx::Ethereum {
+                    tx: Box::new(tx),
+                    rx: Box::new(rx),
+                    encoding,
+                })
+            }
+            AnyTxEnvelope::Unknown(unknown) => {
+                let ty = unknown.inner.ty.0;
+                // Name Lagoon's post-exec transaction instead of the generic family hint, which
+                // would send an operator already on `op-stack` looking for a misconfiguration.
+                if family == ChainFamily::OpStack && ty == op_stack::POST_EXEC_TX_TYPE {
+                    return Err(Error::PostExecTransactionUnsupported { block });
+                }
+                if !family.supports_tx_type(ty) {
+                    return Err(Error::UnsupportedTransactionType { block, ty, family });
+                }
+                // The only non-Ethereum type any family admits today is the OP-Stack deposit.
+                debug_assert_eq!(ty, op_stack::DEPOSIT_TX_TYPE);
+                if receipt_ty != ty {
+                    return Err(Error::ReceiptTypeMismatch {
+                        block,
+                        index,
+                        tx_ty: ty,
+                        receipt_ty,
+                    });
+                }
+                let deposit_fields =
+                    op_stack::DepositReceiptFields::from_other_fields(&rx.other, unknown.hash)
+                        .map_err(|source| Error::Deposit { block, source })?;
+                let deposit =
+                    op_stack::DepositTransaction::try_from_unknown(&unknown, from, deposit_fields)
+                        .map_err(|source| Error::Deposit { block, source })?;
+                Ok(TxRx::OpDeposit {
+                    tx: Box::new(deposit),
+                    rx: Box::new(rx.inner),
+                    deposit_fields,
+                    encoding,
+                })
+            }
+        }
+    }
+
     pub fn chain_id(&self) -> u64 {
         self.chain_id
     }
@@ -837,11 +1084,57 @@ fn raw_block_transaction_count(raw: &[u8], cap: usize) -> Result<usize, alloy::r
     Ok(count)
 }
 
-/// Check that each transaction's reported hash is the keccak of its encoding. The transactions
-/// root re-encodes the envelope and never reads the stored hash, yet the hash feeds what is
-/// attested and looked up; the raw-RLP path derives it. One keccak per transaction.
-fn verify_transaction_hashes(number: u64, txs: &[Transaction]) -> Result<(), Error> {
-    for (index, tx) in txs.iter().enumerate() {
+/// Overwrite every receipt's `gas_used` with the difference of consecutive cumulative gas values.
+/// RPC `gasUsed` is not part of the receipts root, but the leaf commits to it. Deriving it for
+/// every receipt, as the raw-RLP path does, makes both fetch modes yield the same leaves. For
+/// deposits this also preserves pre-Regolith accounting: system deposits contribute zero, while
+/// user deposits contribute their entire gas limit. Do not infer the fork from unauthenticated
+/// `depositNonce` metadata. Pre-Byzantium Ethereum mainnet skips the receipts-root check, so the
+/// counter is not proven there; the derived value stays consistent with it. `items` must be in
+/// transaction order.
+fn canonicalize_gas_used(number: u64, items: &mut [TxRx]) -> Result<(), Error> {
+    let mut previous = 0u64;
+    for (index, item) in items.iter_mut().enumerate() {
+        let (cumulative, gas_used, deposit_hash) = match item {
+            TxRx::Ethereum { rx, .. } => (rx.inner.cumulative_gas_used(), &mut rx.gas_used, None),
+            TxRx::OpDeposit { tx, rx, .. } => (
+                rx.inner.cumulative_gas_used(),
+                &mut rx.gas_used,
+                Some(tx.hash),
+            ),
+        };
+        *gas_used = cumulative
+            .checked_sub(previous)
+            .ok_or_else(|| match deposit_hash {
+                Some(hash) => Error::Deposit {
+                    block: number,
+                    source: op_stack::DepositError::DecreasingCumulativeGas {
+                        hash,
+                        previous,
+                        cumulative,
+                    },
+                },
+                None => Error::DecreasingCumulativeGas {
+                    number,
+                    index,
+                    previous,
+                    cumulative,
+                },
+            })?;
+        previous = cumulative;
+    }
+    Ok(())
+}
+
+/// Check that each Ethereum-typed transaction's reported hash is the keccak of its encoding. The
+/// transactions root re-encodes the envelope and never reads the stored hash, yet the hash feeds
+/// what is attested and looked up; the raw-RLP path derives it. OP deposits are checked through
+/// their hash when parsed. One keccak per transaction.
+fn verify_eth_tx_hashes(number: u64, items: &[TxRx]) -> Result<(), Error> {
+    for (index, item) in items.iter().enumerate() {
+        let Some(tx) = item.eth_tx() else {
+            continue;
+        };
         let envelope = tx.inner.inner();
         let derived = keccak256(envelope.encoded_2718());
         if derived != *envelope.tx_hash() {
@@ -856,47 +1149,14 @@ fn verify_transaction_hashes(number: u64, txs: &[Transaction]) -> Result<(), Err
     Ok(())
 }
 
-/// Overwrite each receipt's `gas_used` with the difference of consecutive cumulative gas values.
-/// The receipts root commits to the cumulative counter only, so the RPC's `gas_used` is
-/// unauthenticated, while the leaf commits to it; the raw-RLP path derives it the same way, so
-/// both fetch modes yield identical leaves. Pre-Byzantium Ethereum mainnet skips the receipts-root
-/// check, so the counter is not proven there; the derived value stays consistent with it.
-/// `receipts` must be sorted by transaction index.
-fn canonicalize_gas_used(number: u64, receipts: &mut [TransactionReceipt]) -> Result<(), Error> {
-    let mut previous = 0u64;
-    for (index, rx) in receipts.iter_mut().enumerate() {
-        let cumulative = rx.inner.cumulative_gas_used();
-        let derived =
-            cumulative
-                .checked_sub(previous)
-                .ok_or_else(|| Error::DecreasingCumulativeGas {
-                    number,
-                    index,
-                    previous,
-                    cumulative,
-                })?;
-        if rx.gas_used != derived {
-            tracing::debug!(
-                block_number = number,
-                index,
-                reported = rx.gas_used,
-                derived,
-                "RPC gas_used differs from the cumulative gas delta, using the delta"
-            );
-            rx.gas_used = derived;
-        }
-        previous = cumulative;
-    }
-    Ok(())
-}
-
-/// Check that the `from` the RPC reported for each transaction is the address its signature
-/// recovers to.
+/// Check that the `from` the RPC reported for each Ethereum-typed transaction is the address its
+/// signature recovers to.
 ///
 /// The transactions-root check re-encodes only the signed envelope, so it cannot vouch for the
 /// sender, yet the leaf encoding commits to it. Without this, a provider could change `from` and
-/// still pass every header check. The raw-RLP path has no `from` to trust and recovers it itself
-/// in [`rpc_block_from_raw`].
+/// still pass every header check. OP deposits carry no signature and are authenticated through
+/// their hash instead; the raw-RLP path has no `from` to trust and recovers it itself in
+/// [`rpc_block_from_raw`].
 ///
 /// Runs on a block whose header roots already verified, so the signature bytes are known to be the
 /// canonical ones and a recovery failure repeats on every provider. CPU-bound (one ECDSA recovery
@@ -904,9 +1164,11 @@ fn canonicalize_gas_used(number: u64, receipts: &mut [TransactionReceipt]) -> Re
 fn verify_json_senders(block: &OrderedBlock) -> Result<(), Error> {
     let number = block.number();
     for (index, item) in block.items().iter().enumerate() {
-        let tx = item.tx();
-        // Unchecked recovery for the same reason as in `rpc_block_from_raw`: blocks are
-        // already canonical, and the EIP-2 low-s rule would reject old pre-Homestead signatures.
+        let Some(tx) = item.eth_tx() else {
+            continue;
+        };
+        // Unchecked recovery: blocks are already canonical, and the EIP-2 low-s rule would
+        // reject old pre-Homestead signatures that JSON mode has always accepted.
         let recovered = tx
             .inner
             .inner()
@@ -929,14 +1191,15 @@ fn verify_json_senders(block: &OrderedBlock) -> Result<(), Error> {
 /// payload, the sender check. Raw-RLP payloads carry no `from`, so there is nothing to check.
 fn build_ordered_block(
     chain_id: u64,
+    family: ChainFamily,
     fetch_mode: BlockFetchMode,
-    block: Block,
-    receipts: Vec<TransactionReceipt>,
+    block: AnyRpcBlock,
+    receipts: Vec<AnyTransactionReceipt>,
     number: u64,
     encoding: EncodingVersion,
 ) -> Result<OrderedBlock, Error> {
     let ordered =
-        OrderedBlock::try_from_fetched_block(chain_id, block, receipts, number, encoding)?;
+        OrderedBlock::try_from_fetched_block(chain_id, family, block, receipts, number, encoding)?;
     if fetch_mode == BlockFetchMode::Json {
         verify_json_senders(&ordered)?;
     }
@@ -1041,15 +1304,7 @@ pub fn rpc_block_from_raw_within(
         let contract_address = to.is_none().then(|| from.create(envelope.nonce()));
 
         let cumulative_gas_used = receipt.cumulative_gas_used();
-        // Same rule as `canonicalize_gas_used`, so both fetch modes accept the same blocks.
-        let gas_used = cumulative_gas_used
-            .checked_sub(previous_cumulative_gas)
-            .ok_or(Error::DecreasingCumulativeGas {
-                number,
-                index,
-                previous: previous_cumulative_gas,
-                cumulative: cumulative_gas_used,
-            })?;
+        let gas_used = cumulative_gas_used.saturating_sub(previous_cumulative_gas);
         previous_cumulative_gas = cumulative_gas_used;
 
         let inner = receipt.map_logs(|log| {
@@ -1105,7 +1360,10 @@ pub fn rpc_block_from_raw_within(
     Ok((rpc_block, receipts))
 }
 
-type AlloyProvider = FillProvider<ExeFiller, RootProvider<Ethereum>, Ethereum>;
+/// Read-side provider. Typed on [`AnyNetwork`] so blocks of every supported [`ChainFamily`] parse:
+/// alloy's `Ethereum` network rejects any transaction type outside `0x0`–`0x4`, which would make
+/// every OP-Stack block (each opens with a `0x7e` deposit) fail to deserialize.
+type AlloyProvider = FillProvider<ExeFiller, RootProvider<AnyNetwork>, AnyNetwork>;
 pub type AlloyB256 = BlockHash;
 
 /// What one provider said about the candidate block in [`Client::get_block_by_tag`].
@@ -1208,6 +1466,9 @@ pub struct Client {
     // what chain id is implied here? Maybe need to define internal chain ids for different attestation chains
     // and not rely on ethereum chain ids?
     chain_id: u64,
+    /// Execution-layer dialect of the source chain. Defaults to Ethereum unless configured with
+    /// [`Client::with_chain_family`]. Preserved across [`Client::reconnect`].
+    family: ChainFamily,
     /// Optional in-process cache of finalized blocks (opt-in via [`Client::with_block_cache`]).
     /// `None` = no caching (default). Survives [`Client::reconnect`] since cached finalized
     /// blocks are immutable.
@@ -1419,13 +1680,13 @@ impl Client {
 
         let rpc_provider = match url_scheme {
             "http" | "https" => ProviderBuilder::new()
-                .network::<Ethereum>()
+                .network::<AnyNetwork>()
                 .connect_client(capped_http_client(url.clone())?),
 
             "ws" | "wss" => {
                 let ws = ws_connect(url.clone());
                 ProviderBuilder::new()
-                    .network::<Ethereum>()
+                    .network::<AnyNetwork>()
                     .connect_ws(ws)
                     .await?
             }
@@ -1457,12 +1718,48 @@ impl Client {
             rpc_provider,
             fallback_providers: Vec::new(),
             chain_id,
+            family: ChainFamily::default(),
             mem_cache: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
             fallback_urls: Vec::new(),
             pacer: std::sync::Arc::new(pacer::Pacer::unlimited()),
             fetch_mode: BlockFetchMode::default(),
         })
+    }
+
+    /// Set the source [`ChainFamily`]. All OP-Stack chains require explicit configuration,
+    /// including Base and OP Mainnet; chain IDs never select a family automatically.
+    #[must_use]
+    pub fn with_chain_family(self, family: ChainFamily) -> Self {
+        self.with_chain_family_override(Some(family))
+    }
+
+    /// Apply operator configuration, or restore the Ethereum default when it is omitted.
+    /// The selected family is retained across reconnects for primary and fallback providers.
+    #[must_use]
+    pub fn with_chain_family_override(mut self, family: Option<ChainFamily>) -> Self {
+        let resolved = family.unwrap_or_default();
+        if resolved != self.family {
+            info!(
+                chain_id = self.chain_id,
+                previous = %self.family,
+                configured = %resolved,
+                "🔧 Configuring source-chain family"
+            );
+            // Clones may share a cache populated under the previous family. Detach it so
+            // resetting to Ethereum cannot return cached deposit blocks from an OP client.
+            self.mem_cache = self
+                .mem_cache
+                .as_ref()
+                .map(|cache| std::sync::Arc::new(cache.empty_with_same_capacity()));
+        }
+        self.family = resolved;
+        self
+    }
+
+    /// The [`ChainFamily`] this client reads blocks with.
+    pub fn chain_family(&self) -> ChainFamily {
+        self.family
     }
 
     /// Enable an in-process [`MemBlockCache`](mem_block_cache::MemBlockCache) holding up to
@@ -1567,6 +1864,7 @@ impl Client {
             rpc_provider,
             fallback_providers,
             chain_id,
+            family: ChainFamily::default(),
             mem_cache: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
             fallback_urls: fallback_urls.to_vec(),
@@ -1887,10 +2185,11 @@ impl Client {
             for (label, provider) in self.providers_with_labels() {
                 match self.fetch_pair_from_provider(provider, number).await {
                     Ok((block, receipts)) => {
-                        let (chain_id, fetch_mode) = (self.chain_id, self.fetch_mode);
+                        let (chain_id, family, fetch_mode) =
+                            (self.chain_id, self.family, self.fetch_mode);
                         match run_blocking("block verification", move || {
                             build_ordered_block(
-                                chain_id, fetch_mode, block, receipts, number, encoding,
+                                chain_id, family, fetch_mode, block, receipts, number, encoding,
                             )
                         })
                         .await
@@ -2115,7 +2414,7 @@ impl Client {
         &self,
         provider: &AlloyProvider,
         number: u64,
-    ) -> Result<(Block, Vec<TransactionReceipt>), Error> {
+    ) -> Result<(AnyRpcBlock, Vec<AnyTransactionReceipt>), Error> {
         let block_id = BlockId::Number(BlockNumberOrTag::Number(number));
         let block_fut = async {
             self.pacer.acquire().await;
@@ -2141,7 +2440,7 @@ impl Client {
         &self,
         provider: &AlloyProvider,
         number: u64,
-    ) -> Result<(Block, Vec<TransactionReceipt>), Error> {
+    ) -> Result<(AnyRpcBlock, Vec<AnyTransactionReceipt>), Error> {
         match self.fetch_mode {
             BlockFetchMode::Json => {
                 self.fetch_block_and_receipts_from_provider(provider, number)
@@ -2171,7 +2470,7 @@ impl Client {
         &self,
         provider: &AlloyProvider,
         number: u64,
-    ) -> Result<(Block, Vec<TransactionReceipt>), Error> {
+    ) -> Result<(AnyRpcBlock, Vec<AnyTransactionReceipt>), Error> {
         self.pacer.acquire().await;
         let raw_block = provider
             .debug_get_raw_block(BlockId::Number(BlockNumberOrTag::Number(number)))
@@ -2184,7 +2483,25 @@ impl Client {
         self.pacer.acquire().await;
         let raw_receipts = provider.debug_get_raw_receipts(BlockId::hash(hash)).await?;
         run_blocking("raw block decode", move || {
-            rpc_block_from_raw(number, &raw_block, &raw_receipts)
+            rpc_block_from_raw(number, &raw_block, &raw_receipts).map(|(block, receipts)| {
+                (
+                    block.into(),
+                    receipts
+                        .into_iter()
+                        .map(|receipt| {
+                            alloy::serde::WithOtherFields::new(receipt.map_inner(|inner| {
+                                AnyReceiptEnvelope {
+                                    r#type: inner.tx_type() as u8,
+                                    inner: inner
+                                        .as_receipt_with_bloom()
+                                        .expect("all Ethereum receipt types have a bloom")
+                                        .clone(),
+                                }
+                            }))
+                        })
+                        .collect(),
+                )
+            })
         })
         .await
     }
@@ -2209,14 +2526,16 @@ impl Client {
         Ok(block)
     }
 
+    /// Subscribe to new heads. Headers are the `AnyNetwork` flavour; `header.number` and friends
+    /// are reachable through `Deref` exactly as with the Ethereum header type.
     pub async fn subscribe(
         &self,
-    ) -> std::result::Result<alloy::pubsub::SubscriptionStream<alloy::rpc::types::Header>, Error>
-    {
+    ) -> std::result::Result<alloy::pubsub::SubscriptionStream<AnyRpcHeader>, Error> {
         Ok(self.rpc_provider.subscribe_blocks().await?.into_stream())
     }
 
-    pub async fn get_eth_block(&self, number: u64) -> Result<Block, Error> {
+    /// Fetch a full block (with transactions) without receipt pairing or root verification.
+    pub async fn get_eth_block(&self, number: u64) -> Result<AnyRpcBlock, Error> {
         let providers = self.providers_with_labels();
         let mut got_definitive_none = false;
         let mut errors: Vec<(String, Error)> = Vec::new();
@@ -2551,6 +2870,7 @@ impl Client {
         let block_opt = self
             .rpc_provider
             .get_block_by_hash(hash)
+            .full()
             .await
             .map_err(|e| {
                 error!("Failed to get block by hash: {:?}", e);
@@ -2905,6 +3225,103 @@ fn looks_like_secret_segment(seg: &str) -> bool {
 /// Build a simple Ethereum-compatible Merkle tree from a block
 ///
 /// Uses `KeccakMerkleTree` which matches the POC implementation exactly.
+/// Whether an error string looks like provider rate limiting / quota exhaustion. Matches the
+/// phrasings observed live — Chainstack's `-32005 … RPS limit` (2026-08-07), Google Blockchain
+/// Node Engine's `resource_exhausted` close frames (2026-08-06) — plus HTTP 429 and generic quota
+/// wording. Numeric tokens ("429", "32005") are matched with non-alphanumeric boundaries so block
+/// numbers and hex ids containing those digit runs never misclassify (Sepolia heights currently
+/// start 11429…). A false positive only makes one retry wait longer.
+pub fn error_looks_rate_limited(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "resource_exhausted",
+        "resource exhausted",
+        "rate limit",
+        "rps limit",
+        "too many requests",
+        "quota",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+        || contains_standalone(&text, "429")
+        || contains_standalone(&text, "32005")
+}
+
+/// `needle` bounded by non-alphanumerics (or string edges) — a status/error code, not a digit run
+/// inside a block number or hex id.
+fn contains_standalone(text: &str, needle: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = text[start..].find(needle) {
+        let i = start + pos;
+        let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let after = i + needle.len();
+        let after_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = i + 1;
+    }
+    false
+}
+
+/// Per-loop rate-limit damper for periodic RPC read loops (mirrors the relayer's
+/// `pacing::RateLimitPacer`, post-review shape): a rate-limited failure escalates the level and
+/// arms a DEFERRAL WINDOW that the loop checks at tick start; a clean pass decays one level and
+/// never slows anything. Deferral-not-sleep so a `select!` arm never blocks its siblings and a long
+/// cooldown can never hold a task past external liveness deadlines (the relayer's Bugbot review
+/// caught both failure modes — keep the designs in lockstep).
+///
+/// The window doubles from `base` (level 1) up to `base << (LEVEL_CAP - 1)` (level `LEVEL_CAP`).
+/// Construct with [`RateLimitPacer::new`], passing the **caller loop's own poll interval** as
+/// `base`: a window shorter than that interval expires before the loop wakes up again and so never
+/// actually defers a poll, letting the fleet collide again on the very next tick (bugbot).
+#[derive(Debug)]
+pub struct RateLimitPacer {
+    level: u32,
+    defer_until: Option<std::time::Instant>,
+    base: std::time::Duration,
+}
+
+impl Default for RateLimitPacer {
+    fn default() -> Self {
+        Self::new(std::time::Duration::from_secs(5))
+    }
+}
+
+impl RateLimitPacer {
+    const LEVEL_CAP: u32 = 6;
+
+    /// `base` is the level-1 deferral window — pass the caller loop's own poll interval so the
+    /// first classified failure already defers at least the next tick (see the type docs).
+    pub fn new(base: std::time::Duration) -> Self {
+        Self {
+            level: 0,
+            defer_until: None,
+            base,
+        }
+    }
+
+    /// Record an iteration outcome. Rate-limited failures escalate + arm a window; clean passes
+    /// decay one level (gradual, so a loop colliding every other tick stays damped).
+    pub fn after(&mut self, rate_limited: bool) {
+        if rate_limited {
+            self.level = (self.level + 1).min(Self::LEVEL_CAP);
+            self.defer_until =
+                Some(std::time::Instant::now() + self.base * 2u32.pow(self.level - 1));
+        } else {
+            self.level = self.level.saturating_sub(1);
+        }
+    }
+
+    /// Time remaining in an active deferral window; `None` when the loop should run its tick.
+    pub fn deferring(&self) -> Option<std::time::Duration> {
+        let until = self.defer_until?;
+        let now = std::time::Instant::now();
+        (now < until).then(|| until - now)
+    }
+}
+
 pub fn simple_merkle_tree(block: &OrderedBlock) -> merkle::KeccakMerkleTree {
     let tx_bytes: Vec<Vec<u8>> = block.items().iter().map(|item| item.to_bytes()).collect();
     merkle::KeccakMerkleTree::new(&tx_bytes)
@@ -2912,6 +3329,69 @@ pub fn simple_merkle_tree(block: &OrderedBlock) -> merkle::KeccakMerkleTree {
 
 #[cfg(test)]
 mod provider_lookup_tests {
+    // Rate-limit pacing helpers — phrasings verbatim from the 2026-08-06 (Google BNE) and
+    // 2026-08-07 (Chainstack) incidents; numeric tokens must NOT match inside block numbers.
+    #[test]
+    fn rate_limit_classifier_and_pacer() {
+        use std::time::Duration;
+        assert!(super::error_looks_rate_limited(
+            "server returned an error response: error code -32005: You've exceeded the RPS limit \
+             available on the current plan."
+        ));
+        assert!(super::error_looks_rate_limited(
+            "[ORIGINAL ERROR] generic::resource_exhausted: com.google.apps.framework.request"
+        ));
+        assert!(super::error_looks_rate_limited(
+            "HTTP 429 Too Many Requests"
+        ));
+        assert!(!super::error_looks_rate_limited(
+            "eth_getLogs from 11429000 to 11429060 failed"
+        ));
+        assert!(!super::error_looks_rate_limited(
+            "nonce 3200529 already used"
+        ));
+        assert!(!super::error_looks_rate_limited(
+            "generic::unavailable: Downstream connection unexpectedly closed"
+        ));
+
+        let mut p = super::RateLimitPacer::default();
+        p.after(false);
+        assert!(p.deferring().is_none(), "clean iterations never defer");
+        let mut last = Duration::ZERO;
+        for _ in 0..8 {
+            p.after(true);
+            let d = p.deferring().expect("rate-limited failure arms a window");
+            assert!(d >= last.saturating_sub(Duration::from_millis(50)));
+            last = d;
+        }
+        assert!(
+            last <= Duration::from_secs(160),
+            "window capped at BASE << (CAP-1)"
+        );
+        assert!(last > Duration::from_secs(80), "reached the cap");
+        // Clean passes decay the level but never arm windows.
+        p.after(false);
+        assert!(p.deferring().is_none_or(|d| d <= Duration::from_secs(160)));
+    }
+
+    #[test]
+    fn pacer_base_must_cover_the_callers_own_poll_interval() {
+        use std::time::Duration;
+        // A window shorter than the caller's poll interval expires before the loop wakes up
+        // again and never actually defers anything — `new` must be given that interval as `base`
+        // so a single classified failure already skips at least the next tick.
+        let interval = Duration::from_secs(30);
+        let mut p = super::RateLimitPacer::new(interval);
+        p.after(true);
+        let d = p
+            .deferring()
+            .expect("first classified failure arms a window");
+        assert!(
+            d >= interval.saturating_sub(Duration::from_millis(50)),
+            "level-1 window ({d:?}) must cover at least the poll interval ({interval:?})"
+        );
+    }
+
     use super::{
         merge_provider_lookup, redact_bounded, redact_url_query, redact_urls_in_text, Error,
         LookupOutcome, MAX_ERROR_TEXT,
@@ -3125,7 +3605,29 @@ mod error_classifier_tests {
         assert!(Error::BlockHeaderRootsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::TransactionsReceiptsMismatch(42).inconsistent_block_payload_for_fallback());
         assert!(Error::NotFullTransactionsFetched(42).inconsistent_block_payload_for_fallback());
-        assert!(Error::PreByzantiumStatusMissing(42).inconsistent_block_payload_for_fallback());
+        for error in [
+            Error::ReceiptTypeMismatch {
+                block: 42,
+                index: 0,
+                tx_ty: 126,
+                receipt_ty: 2,
+            },
+            Error::Deposit {
+                block: 42,
+                source: super::op_stack::DepositError::ReceiptMissingNonce {
+                    hash: Default::default(),
+                },
+            },
+        ] {
+            assert!(error.inconsistent_block_payload_for_fallback());
+            assert_eq!(error.inconsistent_block_number_hint(), Some(42));
+            let wrapped = anyhow::Error::new(error).context("fetch source block");
+            assert!(super::anyhow_chain_is_inconsistent_block_payload(&wrapped));
+            assert_eq!(
+                super::anyhow_chain_inconsistent_block_number_hint(&wrapped),
+                Some(42)
+            );
+        }
         assert!(Error::BlockPayloadTooLarge {
             number: 42,
             what: "logs",
@@ -3133,6 +3635,7 @@ mod error_classifier_tests {
             limit: 1,
         }
         .inconsistent_block_payload_for_fallback());
+        assert!(Error::PreByzantiumStatusMissing(42).inconsistent_block_payload_for_fallback());
     }
 
     #[test]
@@ -3233,6 +3736,417 @@ mod error_classifier_tests {
 }
 
 #[cfg(test)]
+mod chain_family_block_tests {
+    //! End-to-end check of the block pipeline on a real OP-Stack block: parse, pair, recompute
+    //! both header roots, and build leaves. Uses the Base Sepolia fixture shared with
+    //! [`crate::op_stack`]'s tests.
+    use super::*;
+
+    const BLOCK_JSON: &str = include_str!("../tests/fixtures/base_sepolia_46388021_block.json");
+    const RECEIPTS_JSON: &str =
+        include_str!("../tests/fixtures/base_sepolia_46388021_receipts.json");
+    const BLOCK_NUMBER: u64 = 46_388_021;
+
+    fn fixture() -> (AnyRpcBlock, Vec<AnyTransactionReceipt>) {
+        (
+            serde_json::from_str(BLOCK_JSON).expect("block fixture parses as AnyRpcBlock"),
+            serde_json::from_str(RECEIPTS_JSON).expect("receipts fixture parses"),
+        )
+    }
+
+    fn build(mode: BlockFetchMode, block: AnyRpcBlock) -> Result<OrderedBlock, Error> {
+        let (_, receipts) = fixture();
+        build_ordered_block(
+            chain_family::BASE_SEPOLIA_CHAIN_ID,
+            ChainFamily::OpStack,
+            mode,
+            block,
+            receipts,
+            BLOCK_NUMBER,
+            EncodingVersion::V1,
+        )
+    }
+
+    fn block_with(edit: impl FnOnce(&mut serde_json::Value)) -> AnyRpcBlock {
+        let mut json: serde_json::Value = serde_json::from_str(BLOCK_JSON).unwrap();
+        edit(&mut json);
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn json_sender_check_accepts_genuine_senders_and_rejects_forged_ones() {
+        let (block, _) = fixture();
+        build(BlockFetchMode::Json, block).unwrap();
+
+        // Index 0 is the sender-less L1-attributes deposit; forge the sender of index 1.
+        let forged = Address::repeat_byte(0xaa);
+        let tampered =
+            block_with(|json| json["transactions"][1]["from"] = serde_json::json!(forged));
+
+        // The header roots do not cover `from`, so only the sender check can reject this.
+        let err = build(BlockFetchMode::Json, tampered.clone()).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::SenderMismatch { number: n, index: 1, claimed, .. }
+                if n == BLOCK_NUMBER && claimed == forged
+        ));
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(BLOCK_NUMBER));
+
+        // Raw-RLP payloads carry no `from` to trust, so the check is not run for them.
+        build(BlockFetchMode::RawRlp, tampered).unwrap();
+    }
+
+    #[test]
+    fn json_gas_used_is_derived_from_the_cumulative_counters() {
+        let (block, receipts) = fixture();
+        let build_with = |receipts: Vec<AnyTransactionReceipt>| {
+            OrderedBlock::try_from_fetched_block(
+                chain_family::BASE_SEPOLIA_CHAIN_ID,
+                ChainFamily::OpStack,
+                block.clone(),
+                receipts,
+                BLOCK_NUMBER,
+                EncodingVersion::V1,
+            )
+            .unwrap()
+        };
+        let genuine = build_with(receipts.clone());
+
+        // The receipts root commits to the cumulative counter only, so a changed per-receipt
+        // `gas_used` passes every root check. It is overwritten for deposits and Ethereum-typed
+        // receipts alike, so the leaves match those of an honest provider.
+        let mut forged = receipts;
+        forged[0].inner.gas_used += 1;
+        forged[1].inner.gas_used += 1;
+        let canonical = build_with(forged);
+        assert_eq!(
+            simple_merkle_tree(&canonical).root(),
+            simple_merkle_tree(&genuine).root()
+        );
+
+        // Cumulative gas can only grow; a decrease is not a valid block.
+        let mut items = genuine.items().to_vec();
+        let TxRx::Ethereum { rx, .. } = &mut items[2] else {
+            panic!("item 2 is an Ethereum transaction");
+        };
+        let (ReceiptEnvelope::Legacy(r)
+        | ReceiptEnvelope::Eip2930(r)
+        | ReceiptEnvelope::Eip1559(r)
+        | ReceiptEnvelope::Eip4844(r)
+        | ReceiptEnvelope::Eip7702(r)) = &mut rx.inner;
+        r.receipt.cumulative_gas_used = 1;
+        let err = canonicalize_gas_used(BLOCK_NUMBER, &mut items).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::DecreasingCumulativeGas {
+                    number: BLOCK_NUMBER,
+                    index: 2,
+                    cumulative: 1,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(BLOCK_NUMBER));
+    }
+
+    #[test]
+    fn reported_tx_hash_must_match_the_block() {
+        let (block, _) = fixture();
+        build(BlockFetchMode::Json, block).unwrap();
+
+        // The transactions root never reads the hash stored with the transaction.
+        let forged = TxHash::repeat_byte(0xbb);
+        let tampered =
+            block_with(|json| json["transactions"][1]["hash"] = serde_json::json!(forged));
+        let err = build(BlockFetchMode::Json, tampered).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::TransactionHashMismatch { number: BLOCK_NUMBER, index: 1, reported, .. }
+                    if reported == forged
+            ),
+            "{err}"
+        );
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert_eq!(err.inconsistent_block_number_hint(), Some(BLOCK_NUMBER));
+    }
+
+    #[test]
+    fn a_corrupted_json_signature_fails_the_root_check_and_falls_back() {
+        let tampered = block_with(|json| {
+            json["transactions"][1]["r"] = serde_json::json!("0x1");
+            json["transactions"][1]["s"] = serde_json::json!("0x1");
+        });
+
+        // Sender recovery would fail for good on this signature, but it only runs once the roots
+        // verified, so a tampered payload is a per-peer inconsistency, not an unrecoverable block.
+        let err = build(BlockFetchMode::Json, tampered).unwrap_err();
+        assert!(
+            matches!(err, Error::BlockHeaderRootsMismatch(n) if n == BLOCK_NUMBER),
+            "{err}"
+        );
+        assert!(err.inconsistent_block_payload_for_fallback());
+        assert!(!err.is_unrecoverable());
+    }
+
+    #[test]
+    fn json_block_over_the_count_limits_is_refused_before_any_work() {
+        let (block, receipts) = fixture();
+        let try_build = |block: AnyRpcBlock, receipts: Vec<AnyTransactionReceipt>| {
+            OrderedBlock::try_from_fetched_block(
+                chain_family::BASE_SEPOLIA_CHAIN_ID,
+                ChainFamily::OpStack,
+                block,
+                receipts,
+                BLOCK_NUMBER,
+                EncodingVersion::V1,
+            )
+        };
+
+        // Counts that agree with each other, so nothing but the limit can reject this.
+        let tx = block
+            .transactions
+            .clone()
+            .into_transactions()
+            .next()
+            .unwrap();
+        let mut many = block.clone();
+        many.inner.transactions = BlockTransactions::Full(vec![tx; MAX_BLOCK_TRANSACTIONS + 1]);
+        let err =
+            try_build(many, vec![receipts[0].clone(); MAX_BLOCK_TRANSACTIONS + 1]).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    what: "transactions",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+
+        let err = try_build(
+            block.clone(),
+            vec![receipts[0].clone(); MAX_BLOCK_TRANSACTIONS + 1],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::BlockPayloadTooLarge {
+                    what: "receipts",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+
+        let mut heavy = receipts.clone();
+        heavy[1].inner.inner.inner.receipt.logs = vec![RpcLog::default(); MAX_BLOCK_LOGS + 1];
+        let err = try_build(block.clone(), heavy).unwrap_err();
+        assert!(
+            matches!(err, Error::BlockPayloadTooLarge { what: "logs", .. }),
+            "{err}"
+        );
+
+        // And the genuine block is still accepted.
+        try_build(block, receipts).unwrap();
+    }
+
+    #[test]
+    fn op_stack_family_verifies_roots_and_builds_leaves_for_base_block() {
+        let (block, receipts) = fixture();
+        let ordered = OrderedBlock::try_from_fetched_block(
+            chain_family::BASE_SEPOLIA_CHAIN_ID,
+            ChainFamily::OpStack,
+            block,
+            receipts,
+            BLOCK_NUMBER,
+            EncodingVersion::V1,
+        )
+        .expect("deposit-aware root recomputation matches the header");
+
+        assert_eq!(ordered.number(), BLOCK_NUMBER);
+        assert_eq!(ordered.items().len(), 11);
+        // Index 0 is the L1-attributes deposit; the rest are plain Ethereum types.
+        assert!(ordered.items()[0].deposit().is_some());
+        assert_eq!(ordered.items()[0].tx_type(), Some(0x7e));
+        assert!(ordered.items()[1..].iter().all(|i| i.eth_tx().is_some()));
+
+        // Every item yields a leaf and the block merkleizes.
+        let leaves: Vec<Vec<u8>> = ordered.items().iter().map(|i| i.to_bytes()).collect();
+        assert!(leaves.iter().all(|l| !l.is_empty()));
+        let _root = simple_merkle_tree(&ordered).root();
+    }
+
+    #[test]
+    fn ethereum_family_rejects_base_block_with_a_clear_error() {
+        let (block, receipts) = fixture();
+        let err = OrderedBlock::try_from_fetched_block(
+            chain_family::BASE_SEPOLIA_CHAIN_ID,
+            ChainFamily::Ethereum,
+            block,
+            receipts,
+            BLOCK_NUMBER,
+            EncodingVersion::V1,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::UnsupportedTransactionType {
+                    block: BLOCK_NUMBER,
+                    ty: 0x7e,
+                    family: ChainFamily::Ethereum,
+                }
+            ),
+            "{err}"
+        );
+        // Not a per-peer inconsistency: switching RPC endpoints would not help.
+        assert!(!err.inconsistent_block_payload_for_fallback());
+    }
+
+    /// A synthetic Lagoon post-exec transaction and receipt, shaped like the draft spec's
+    /// JSON-RPC form. Not chain data: the hash is a placeholder and the roots do not reproduce,
+    /// which is fine because the code under test refuses the type before any root check.
+    fn post_exec_pair(index: u64) -> (serde_json::Value, serde_json::Value) {
+        let block: serde_json::Value = serde_json::from_str(BLOCK_JSON).unwrap();
+        let receipts: serde_json::Value = serde_json::from_str(RECEIPTS_JSON).unwrap();
+        let last_tx = block["transactions"].as_array().unwrap().last().unwrap();
+        let mut receipt = receipts.as_array().unwrap().last().unwrap().clone();
+
+        let tx = serde_json::json!({
+            "type": "0x7d",
+            "hash": last_tx["hash"],
+            "from": "0x0000000000000000000000000000000000000000",
+            "gas": "0x0",
+            "value": "0x0",
+            "input": "0xcc018402c3d335c5c401825208",
+            "blockHash": last_tx["blockHash"],
+            "blockNumber": last_tx["blockNumber"],
+            "blockTimestamp": last_tx["blockTimestamp"],
+            "transactionIndex": format!("{index:#x}"),
+        });
+        let fields = receipt.as_object_mut().unwrap();
+        for (key, value) in [
+            ("type", serde_json::json!("0x7d")),
+            ("transactionIndex", serde_json::json!(format!("{index:#x}"))),
+            ("status", serde_json::json!("0x1")),
+            ("logs", serde_json::json!([])),
+            ("gasUsed", serde_json::json!("0x0")),
+            ("effectiveGasPrice", serde_json::json!("0x0")),
+        ] {
+            fields.insert(key.to_owned(), value);
+        }
+        (tx, receipt)
+    }
+
+    /// The fixture with its last transaction and receipt replaced by [`post_exec_pair`]; the
+    /// real deposit and user transactions in front of it parse as usual.
+    fn fixture_with_post_exec_last() -> (AnyRpcBlock, Vec<AnyTransactionReceipt>) {
+        let mut block: serde_json::Value = serde_json::from_str(BLOCK_JSON).unwrap();
+        let mut receipts: serde_json::Value = serde_json::from_str(RECEIPTS_JSON).unwrap();
+        let last = block["transactions"].as_array().unwrap().len() as u64 - 1;
+        let (tx, receipt) = post_exec_pair(last);
+        *block["transactions"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap() = tx;
+        *receipts.as_array_mut().unwrap().last_mut().unwrap() = receipt;
+        (
+            serde_json::from_value(block).expect("block parses as AnyRpcBlock"),
+            serde_json::from_value(receipts).expect("receipts parse"),
+        )
+    }
+
+    #[test]
+    fn op_stack_family_names_the_post_exec_transaction() {
+        let (block, receipts) = fixture_with_post_exec_last();
+        let err = OrderedBlock::try_from_fetched_block(
+            chain_family::BASE_SEPOLIA_CHAIN_ID,
+            ChainFamily::OpStack,
+            block,
+            receipts,
+            BLOCK_NUMBER,
+            EncodingVersion::V1,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::PostExecTransactionUnsupported {
+                    block: BLOCK_NUMBER
+                }
+            ),
+            "{err}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("Lagoon") && message.contains("0x7d"),
+            "{message}"
+        );
+        // Every endpoint serves the same block, so trying another one would not help, and
+        // refetching it never succeeds: the stream must end instead of reconnecting forever.
+        assert!(!err.inconsistent_block_payload_for_fallback());
+        assert!(err.is_unrecoverable() && err.is_block_level());
+    }
+
+    #[test]
+    fn ethereum_family_keeps_the_generic_error_for_type_0x7d() {
+        // A lone post-exec pair, so the deposit at index 0 of a real block cannot raise first.
+        let (tx, receipt) = post_exec_pair(0);
+        let mut block: serde_json::Value = serde_json::from_str(BLOCK_JSON).unwrap();
+        block["transactions"] = serde_json::json!([tx]);
+        let err = OrderedBlock::try_from_fetched_block(
+            chain_family::BASE_SEPOLIA_CHAIN_ID,
+            ChainFamily::Ethereum,
+            serde_json::from_value(block).expect("block parses as AnyRpcBlock"),
+            vec![serde_json::from_value(receipt).expect("receipt parses")],
+            BLOCK_NUMBER,
+            EncodingVersion::V1,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::UnsupportedTransactionType {
+                    block: BLOCK_NUMBER,
+                    ty: 0x7d,
+                    family: ChainFamily::Ethereum,
+                }
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn tampered_deposit_receipt_fails_the_receipt_root_check() {
+        let (block, mut receipts) = fixture();
+        // Flip cumulative gas on the deposit receipt: the tx root still matches, the receipt
+        // root must not.
+        receipts[0].inner.inner.inner.receipt.cumulative_gas_used += 1;
+        let err = OrderedBlock::try_from_fetched_block(
+            chain_family::BASE_SEPOLIA_CHAIN_ID,
+            ChainFamily::OpStack,
+            block,
+            receipts,
+            BLOCK_NUMBER,
+            EncodingVersion::V1,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::BlockHeaderRootsMismatch(BLOCK_NUMBER)),
+            "{err}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod error_classification_tests {
     use super::*;
 
@@ -3310,6 +4224,7 @@ mod error_classification_tests {
         assert!(Error::RawBlockDecode(7, "unexpected end".into()).is_unrecoverable());
         assert!(Error::RawReceiptDecode(7, 0, "unexpected end".into()).is_unrecoverable());
         assert!(Error::SenderRecovery(7, 0, "bad signature".into()).is_unrecoverable());
+        assert!(Error::PostExecTransactionUnsupported { block: 7 }.is_unrecoverable());
         assert!(Error::PreByzantiumStatusMissing(7).is_unrecoverable());
     }
 
@@ -3356,10 +4271,10 @@ mod same_endpoint_tests {
 #[cfg(test)]
 mod raw_rlp_tests {
     use super::*;
+    use alloy::consensus::proofs::{calculate_receipt_root, calculate_transaction_root};
     use alloy::{
         consensus::{
-            BlockBody, Header as ConsensusHeader, Receipt, SignableTransaction, Signed, TxEip1559,
-            TxLegacy,
+            BlockBody, Header as ConsensusHeader, Receipt, SignableTransaction, TxEip1559, TxLegacy,
         },
         eips::eip2718::Encodable2718,
         primitives::{address, Log as PrimitiveLog, LogData, Signature, TxKind, B256, U256},
@@ -3636,8 +4551,17 @@ mod raw_rlp_tests {
 
         let via_json = OrderedBlock::try_from_fetched_block(
             CHAIN_ID,
-            json_block,
-            json_receipts,
+            ChainFamily::Ethereum,
+            json_block.into(),
+            json_receipts
+                .into_iter()
+                .map(|r| {
+                    alloy::serde::WithOtherFields::new(r.map_inner(|inner| AnyReceiptEnvelope {
+                        r#type: inner.tx_type() as u8,
+                        inner: inner.as_receipt_with_bloom().unwrap().clone(),
+                    }))
+                })
+                .collect(),
             number,
             EncodingVersion::V1,
         )
@@ -3646,8 +4570,17 @@ mod raw_rlp_tests {
             rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
         let via_raw = OrderedBlock::try_from_fetched_block(
             CHAIN_ID,
-            rpc_block,
-            rpc_receipts,
+            ChainFamily::Ethereum,
+            rpc_block.into(),
+            rpc_receipts
+                .into_iter()
+                .map(|r| {
+                    alloy::serde::WithOtherFields::new(r.map_inner(|inner| AnyReceiptEnvelope {
+                        r#type: inner.tx_type() as u8,
+                        inner: inner.as_receipt_with_bloom().unwrap().clone(),
+                    }))
+                })
+                .collect(),
             number,
             EncodingVersion::V1,
         )
@@ -3659,165 +4592,6 @@ mod raw_rlp_tests {
             simple_merkle_tree(&via_raw).root(),
             simple_merkle_tree(&via_json).root()
         );
-    }
-
-    /// The fixture as a node would serve it over JSON, plus a way to build it in a given mode.
-    fn json_fixture() -> (u64, Block, Vec<TransactionReceipt>) {
-        let (_, block, receipts) = fixture();
-        let number = block.header.number;
-        let (raw_block, raw_receipts) = raw(&block, &receipts);
-        let (rpc_block, rpc_receipts) =
-            rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
-        (number, rpc_block, rpc_receipts)
-    }
-
-    fn build(
-        mode: BlockFetchMode,
-        block: Block,
-        receipts: &[TransactionReceipt],
-        number: u64,
-    ) -> Result<OrderedBlock, Error> {
-        build_ordered_block(
-            CHAIN_ID,
-            mode,
-            block,
-            receipts.to_vec(),
-            number,
-            EncodingVersion::V1,
-        )
-    }
-
-    fn with_transaction(block: &Block, index: usize, tx: Transaction) -> Block {
-        let mut txs: Vec<Transaction> = block.transactions.clone().into_transactions().collect();
-        txs[index] = tx;
-        Block {
-            transactions: BlockTransactions::Full(txs),
-            ..block.clone()
-        }
-    }
-
-    #[test]
-    fn json_sender_check_accepts_genuine_senders_and_rejects_forged_ones() {
-        let (number, rpc_block, receipts) = json_fixture();
-        build(BlockFetchMode::Json, rpc_block.clone(), &receipts, number).unwrap();
-
-        let forged = Address::repeat_byte(0xaa);
-        let mut tx = rpc_block
-            .transactions
-            .clone()
-            .into_transactions()
-            .nth(1)
-            .unwrap();
-        let genuine = tx.inner.signer();
-        tx.inner = Recovered::new_unchecked(tx.inner.inner().clone(), forged);
-        let tampered = with_transaction(&rpc_block, 1, tx);
-
-        // The header roots do not cover `from`, so only the sender check can reject this.
-        let err = build(BlockFetchMode::Json, tampered.clone(), &receipts, number).unwrap_err();
-        assert!(matches!(
-            err,
-            Error::SenderMismatch { number: n, index: 1, claimed, recovered }
-                if n == number && claimed == forged && recovered == genuine
-        ));
-        assert!(err.inconsistent_block_payload_for_fallback());
-        assert_eq!(err.inconsistent_block_number_hint(), Some(number));
-
-        // Raw-RLP payloads carry no `from` to trust, so the check is not run for them.
-        build(BlockFetchMode::RawRlp, tampered, &receipts, number).unwrap();
-    }
-
-    #[test]
-    fn json_gas_used_is_derived_from_the_cumulative_counters() {
-        let (number, rpc_block, receipts) = json_fixture();
-        let genuine = build(BlockFetchMode::Json, rpc_block.clone(), &receipts, number).unwrap();
-
-        // The receipts root commits to the cumulative counter only, so a changed per-receipt
-        // `gas_used` passes every root check. It is overwritten, so the leaves, and with them the
-        // root, are the same as for an honest provider (and as in raw-RLP mode).
-        let mut forged_receipts = receipts.clone();
-        forged_receipts[1].gas_used += 1;
-        forged_receipts[0].gas_used = 0;
-        let canonical = build(BlockFetchMode::Json, rpc_block, &forged_receipts, number).unwrap();
-        assert_eq!(
-            simple_merkle_tree(&canonical).root(),
-            simple_merkle_tree(&genuine).root()
-        );
-
-        // Cumulative gas can only grow; a decrease is not a valid block.
-        let mut decreasing = receipts;
-        let (ReceiptEnvelope::Legacy(r)
-        | ReceiptEnvelope::Eip2930(r)
-        | ReceiptEnvelope::Eip1559(r)
-        | ReceiptEnvelope::Eip4844(r)
-        | ReceiptEnvelope::Eip7702(r)) = &mut decreasing[1].inner;
-        r.receipt.cumulative_gas_used = 1;
-        let err = canonicalize_gas_used(number, &mut decreasing).unwrap_err();
-        assert!(matches!(
-            err,
-            Error::DecreasingCumulativeGas { number: n, index: 1, previous: 21_000, cumulative: 1 }
-                if n == number
-        ));
-        assert!(err.inconsistent_block_payload_for_fallback());
-        assert_eq!(err.inconsistent_block_number_hint(), Some(number));
-    }
-
-    #[test]
-    fn reported_tx_hash_must_match_the_block() {
-        let (number, rpc_block, receipts) = json_fixture();
-        build(BlockFetchMode::Json, rpc_block.clone(), &receipts, number).unwrap();
-
-        // The transactions root never reads the hash stored with the transaction. Forge it in the
-        // JSON, which is how a provider would, so the real deserialization path is exercised.
-        let genuine = *rpc_block
-            .transactions
-            .clone()
-            .into_transactions()
-            .next()
-            .unwrap()
-            .inner
-            .inner()
-            .tx_hash();
-        let forged = B256::repeat_byte(0xbb);
-        let mut json = serde_json::to_value(&rpc_block).unwrap();
-        json["transactions"][0]["hash"] = serde_json::json!(forged);
-        let tampered: Block = serde_json::from_value(json).unwrap();
-        let err = build(BlockFetchMode::Json, tampered, &receipts, number).unwrap_err();
-        assert!(matches!(
-            err,
-            Error::TransactionHashMismatch { number: n, index: 0, reported, derived }
-                if n == number && reported == forged && derived == genuine
-        ));
-        assert!(err.inconsistent_block_payload_for_fallback());
-        assert_eq!(err.inconsistent_block_number_hint(), Some(number));
-    }
-
-    #[test]
-    fn a_corrupted_json_signature_fails_the_root_check_and_falls_back() {
-        let (number, rpc_block, receipts) = json_fixture();
-        let mut tx = rpc_block
-            .transactions
-            .clone()
-            .into_transactions()
-            .next()
-            .unwrap();
-        let claimed = tx.inner.signer();
-        let TxEnvelope::Legacy(signed) = tx.inner.inner().clone() else {
-            panic!("the first fixture transaction is legacy");
-        };
-        let (legacy, _, hash) = signed.into_parts();
-        let broken = Signature::new(U256::ZERO, U256::ZERO, false);
-        tx.inner = Recovered::new_unchecked(
-            TxEnvelope::Legacy(Signed::new_unchecked(legacy, broken, hash)),
-            claimed,
-        );
-        let tampered = with_transaction(&rpc_block, 0, tx);
-
-        // Sender recovery would fail for good on this signature, but it only runs once the roots
-        // verified, so a tampered payload is a per-peer inconsistency, not an unrecoverable block.
-        let err = build(BlockFetchMode::Json, tampered, &receipts, number).unwrap_err();
-        assert!(matches!(err, Error::BlockHeaderRootsMismatch(n) if n == number));
-        assert!(err.inconsistent_block_payload_for_fallback());
-        assert!(!err.is_unrecoverable());
     }
 
     #[test]
@@ -3847,31 +4621,6 @@ mod raw_rlp_tests {
     }
 
     #[test]
-    fn raw_path_rejects_decreasing_cumulative_gas_like_json_mode() {
-        let (_, block, mut receipts) = fixture();
-        let number = block.header.number;
-        let previous = receipts[0].cumulative_gas_used();
-        let (ReceiptEnvelope::Legacy(r)
-        | ReceiptEnvelope::Eip2930(r)
-        | ReceiptEnvelope::Eip1559(r)
-        | ReceiptEnvelope::Eip4844(r)
-        | ReceiptEnvelope::Eip7702(r)) = &mut receipts[1];
-        r.receipt.cumulative_gas_used = previous - 1;
-        let (raw_block, raw_receipts) = raw(&block, &receipts);
-
-        let err = rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::DecreasingCumulativeGas { number: n, index: 1, previous: p, cumulative: c }
-                    if n == number && p == previous && c == previous - 1
-            ),
-            "{err:?}"
-        );
-        assert!(err.inconsistent_block_payload_for_fallback());
-    }
-
-    #[test]
     fn raw_path_rejects_an_empty_body_under_a_non_empty_header() {
         // The header of the fixture block commits to two transactions; drop them and their receipts.
         let (_, mut block, _) = fixture();
@@ -3884,7 +4633,8 @@ mod raw_rlp_tests {
 
         let err = OrderedBlock::try_from_fetched_block(
             CHAIN_ID,
-            rpc_block.clone(),
+            ChainFamily::Ethereum,
+            rpc_block.clone().into(),
             vec![],
             number,
             EncodingVersion::V1,
@@ -3907,7 +4657,8 @@ mod raw_rlp_tests {
 
         let ordered = OrderedBlock::try_from_fetched_block(
             CHAIN_ID,
-            rpc_block,
+            ChainFamily::Ethereum,
+            rpc_block.into(),
             vec![],
             number,
             EncodingVersion::V1,
@@ -4089,158 +4840,6 @@ mod raw_rlp_tests {
             ),
             "{err}"
         );
-    }
-
-    #[test]
-    fn json_block_over_the_count_limits_is_refused_before_any_work() {
-        let (number, block, receipts) = json_fixture();
-        let tx = block
-            .transactions
-            .clone()
-            .into_transactions()
-            .next()
-            .unwrap();
-
-        // Counts that agree with each other, so nothing but the limit can reject this.
-        let many = Block {
-            transactions: BlockTransactions::Full(vec![tx; MAX_BLOCK_TRANSACTIONS + 1]),
-            ..block.clone()
-        };
-        let err = build(
-            BlockFetchMode::Json,
-            many,
-            &vec![receipts[0].clone(); MAX_BLOCK_TRANSACTIONS + 1],
-            number,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::BlockPayloadTooLarge {
-                    what: "transactions",
-                    ..
-                }
-            ),
-            "{err}"
-        );
-
-        let err = build(
-            BlockFetchMode::Json,
-            block.clone(),
-            &vec![receipts[0].clone(); MAX_BLOCK_TRANSACTIONS + 1],
-            number,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::BlockPayloadTooLarge {
-                    what: "receipts",
-                    ..
-                }
-            ),
-            "{err}"
-        );
-
-        let mut heavy = receipts.clone();
-        let ReceiptEnvelope::Eip1559(with_bloom) = &mut heavy[1].inner else {
-            unreachable!("the fixture's second receipt is EIP-1559")
-        };
-        let log = with_bloom.receipt.logs[0].clone();
-        with_bloom.receipt.logs = vec![log; MAX_BLOCK_LOGS + 1];
-        let err = build(BlockFetchMode::Json, block.clone(), &heavy, number).unwrap_err();
-        assert!(
-            matches!(err, Error::BlockPayloadTooLarge { what: "logs", .. }),
-            "{err}"
-        );
-
-        // And the genuine block is still accepted.
-        build(BlockFetchMode::Json, block, &receipts, number).unwrap();
-    }
-
-    /// Limits exactly at the fixture's own counts, so one less refuses it.
-    fn fixture_limits(block: &Block, receipts: &[TransactionReceipt]) -> BlockLimits {
-        BlockLimits {
-            max_transactions: block.transactions.len(),
-            max_logs: log_count(receipts.iter().map(|receipt| &receipt.inner)),
-            ..BlockLimits::default()
-        }
-    }
-
-    #[test]
-    fn json_block_is_checked_against_the_limits_it_is_given() {
-        let (number, block, receipts) = json_fixture();
-        let exact = fixture_limits(&block, &receipts);
-        assert!(exact.max_transactions > 1 && exact.max_logs > 1);
-        let fetched = |limits| {
-            OrderedBlock::try_from_fetched_block_within(
-                CHAIN_ID,
-                block.clone(),
-                receipts.clone(),
-                number,
-                EncodingVersion::V1,
-                limits,
-            )
-        };
-
-        fetched(exact).unwrap();
-        for (what, limits) in [
-            (
-                "transactions",
-                BlockLimits {
-                    max_transactions: exact.max_transactions - 1,
-                    ..exact
-                },
-            ),
-            (
-                "logs",
-                BlockLimits {
-                    max_logs: exact.max_logs - 1,
-                    ..exact
-                },
-            ),
-        ] {
-            let err = fetched(limits).unwrap_err();
-            assert!(
-                matches!(err, Error::BlockPayloadTooLarge { what: w, .. } if w == what),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
-    fn raw_block_is_checked_against_the_limits_it_is_given() {
-        let (_, block, receipts) = fixture();
-        let number = block.header.number;
-        let (raw_block, raw_receipts) = raw(&block, &receipts);
-        let (rpc_block, rpc_receipts) =
-            rpc_block_from_raw(number, &raw_block, &raw_receipts).unwrap();
-        let exact = fixture_limits(&rpc_block, &rpc_receipts);
-
-        rpc_block_from_raw_within(number, &raw_block, &raw_receipts, exact).unwrap();
-        for (what, limits) in [
-            (
-                "receipts",
-                BlockLimits {
-                    max_transactions: exact.max_transactions - 1,
-                    ..exact
-                },
-            ),
-            (
-                "logs",
-                BlockLimits {
-                    max_logs: exact.max_logs - 1,
-                    ..exact
-                },
-            ),
-        ] {
-            let err =
-                rpc_block_from_raw_within(number, &raw_block, &raw_receipts, limits).unwrap_err();
-            assert!(
-                matches!(err, Error::BlockPayloadTooLarge { what: w, .. } if w == what),
-                "{err}"
-            );
-        }
     }
 
     #[test]

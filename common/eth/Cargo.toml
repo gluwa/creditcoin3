@@ -17,10 +17,11 @@ attestcoin-abi-encoding = { workspace = true }
 futures = "0.3.30"
 futures-util = { workspace = true }
 hex = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 sp-core = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["signal", "time"] }
+tokio = { workspace = true, features = ["signal", "time", "macros"] }
 tower = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }

@@ -1,13 +1,19 @@
-use crate::{self as pallet, mock, mock::SupportedChain, mock::*, Error, SupportedChains};
+use crate::{
+    self as pallet, migrations::IndexWriteAbilityChainKeys, mock, mock::SupportedChain, mock::*,
+    CoreFees, Error, OutboxDiscoveries, OutboxFactories, SupportedChains,
+    WriteAbilityChainKeyOwners, WriteAbilityConfigs,
+};
 use attestor_primitives::ChainEncodingVersion;
-use frame_support::{assert_noop, assert_ok};
+use frame_support::{assert_noop, assert_ok, traits::OnRuntimeUpgrade};
 use rstest::rstest;
-use sp_runtime::traits::BadOrigin;
+use sp_core::{H160, U256};
+use sp_runtime::{traits::BadOrigin, BuildStorage};
 use supported_chains_primitives::{
     provider::SupportedChainsProvider, MATURITY_EVM_FINALIZED, MATURITY_EVM_LATEST,
     MATURITY_EVM_SAFE, MATURITY_FIXED_DELAY, MATURITY_FIXED_DELAY_10, MATURITY_RPC_FINALIZED,
     MATURITY_RPC_SAFE,
 };
+use supported_chains_primitives::{CoreFeeConfig, WriteAbilityConfig};
 
 #[test]
 fn register_chain_works() {
@@ -93,10 +99,10 @@ fn register_chain_should_error_when_not_signed() {
 }
 
 #[test]
-fn register_chain_should_error_when_not_signed_by_alice() {
+fn register_chain_should_error_when_not_signed_by_operator() {
     ExtBuilder.build_and_execute(|| {
         System::set_block_number(1);
-        // This should fail because account 2 is not ALICE (1)
+        // This should fail because account 2 is not OPERATOR_ACCOUNT (1)
         assert_noop!(
             SupportedChain::register_chain(
                 RuntimeOrigin::signed(2),
@@ -114,9 +120,9 @@ fn register_chain_should_error_when_not_signed_by_alice() {
             BadOrigin
         );
 
-        // This should succeed because ALICE is allowed in our MockOperators EnsureOrigin
+        // This should succeed because OPERATOR_ACCOUNT is allowed in our MockOperators EnsureOrigin
         assert_ok!(SupportedChain::register_chain(
-            RuntimeOrigin::signed(ALICE),
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
             201,
             "Ethereum_1".to_owned(),
             None,
@@ -296,7 +302,36 @@ fn register_chain_should_error_when_chain_key_index_exceeded() {
 fn remove_chain_works() {
     ExtBuilder.build_and_execute(|| {
         System::set_block_number(1);
-        let chain_key = 1;
+        let chain_key = SUPPORTED_CHAIN_KEY;
+
+        // Seed every piece of per-chain state so one test proves removal clears all of it (folds the
+        // former remove_chain_clears_write_ability_config / remove_chain_clears_core_fee tests and
+        // adds the OutboxFactories/OutboxDiscoveries assertions).
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            chain_key,
+            [0x33u8; 32],
+            true,
+        ));
+        assert_ok!(SupportedChain::set_core_fee(
+            RuntimeOrigin::root(),
+            chain_key,
+            U256::from(7u64),
+        ));
+        assert_ok!(SupportedChain::set_outbox_factory_addr(
+            RuntimeOrigin::root(),
+            chain_key,
+            H160::repeat_byte(0x55),
+        ));
+        assert_ok!(SupportedChain::set_outbox_discovery_addr(
+            RuntimeOrigin::root(),
+            chain_key,
+            H160::repeat_byte(0x66),
+        ));
+        assert!(WriteAbilityConfigs::<Test>::get(chain_key).is_some());
+        assert!(CoreFees::<Test>::get(chain_key).is_some());
+        assert!(OutboxFactories::<Test>::get(chain_key).is_some());
+        assert!(OutboxDiscoveries::<Test>::get(chain_key).is_some());
 
         // chain has already been added therefore index is now 2
         assert_eq!(SupportedChain::chain_key_value(), 2);
@@ -305,7 +340,13 @@ fn remove_chain_works() {
             chain_key,
             false
         ));
+
+        // The chain and every associated record are gone.
         assert_eq!(SupportedChains::<Test>::get(chain_key), None);
+        assert_eq!(WriteAbilityConfigs::<Test>::get(chain_key), None);
+        assert_eq!(CoreFees::<Test>::get(chain_key), None);
+        assert_eq!(OutboxFactories::<Test>::get(chain_key), None);
+        assert_eq!(OutboxDiscoveries::<Test>::get(chain_key), None);
 
         // internal index should not change
         assert_eq!(SupportedChain::chain_key_value(), 2);
@@ -339,20 +380,20 @@ fn remove_chain_should_error_when_not_signed() {
 }
 
 #[test]
-fn remove_chain_should_error_when_not_signed_by_alice() {
+fn remove_chain_should_error_when_not_signed_by_operator() {
     ExtBuilder.build_and_execute(|| {
         System::set_block_number(1);
         let chain_key = 1;
 
-        // This should fail because account 2 is not ALICE (1)
+        // This should fail because account 2 is not OPERATOR_ACCOUNT (1)
         assert_noop!(
             SupportedChain::remove_chain(RuntimeOrigin::signed(2), chain_key, false),
             BadOrigin
         );
 
-        // This should succeed because ALICE is allowed in our MockOperators EnsureOrigin
+        // This should succeed because OPERATOR_ACCOUNT is allowed in our MockOperators EnsureOrigin
         assert_ok!(SupportedChain::remove_chain(
-            RuntimeOrigin::signed(ALICE),
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
             chain_key,
             false
         ));
@@ -555,6 +596,879 @@ fn register_chain_rejects_invalid_maturity_strategy(#[case] strategy: String) {
     });
 }
 
+#[test]
+fn set_outbox_factory_addr_works() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_eq!(OutboxFactories::<Test>::get(chain_key), None);
+
+        assert_ok!(SupportedChain::set_outbox_factory_addr(
+            RuntimeOrigin::root(),
+            chain_key,
+            address,
+        ));
+
+        assert_eq!(OutboxFactories::<Test>::get(chain_key), Some(address));
+
+        System::assert_last_event(
+            crate::Event::OutboxFactoryRegistered {
+                chain_key,
+                outbox_factory_addr: address,
+            }
+            .into(),
+        );
+    });
+}
+
+#[test]
+fn set_outbox_factory_addr_should_error_when_not_signed() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_noop!(
+            SupportedChain::set_outbox_factory_addr(RuntimeOrigin::none(), chain_key, address,),
+            BadOrigin
+        );
+    });
+}
+
+#[test]
+fn set_outbox_factory_addr_should_error_when_not_signed_by_operator() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_noop!(
+            SupportedChain::set_outbox_factory_addr(RuntimeOrigin::signed(2), chain_key, address,),
+            BadOrigin
+        );
+
+        assert_ok!(SupportedChain::set_outbox_factory_addr(
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
+            chain_key,
+            address,
+        ));
+
+        assert_eq!(OutboxFactories::<Test>::get(chain_key), Some(address));
+    });
+}
+
+#[test]
+fn set_outbox_factory_addr_should_error_when_chain_is_not_supported() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_noop!(
+            SupportedChain::set_outbox_factory_addr(RuntimeOrigin::root(), chain_key, address,),
+            Error::<Test>::ChainNotSupported
+        );
+
+        assert_eq!(OutboxFactories::<Test>::get(chain_key), None);
+    });
+}
+
+#[test]
+fn set_outbox_factory_addr_should_error_when_zero_address() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+
+        assert_noop!(
+            SupportedChain::set_outbox_factory_addr(
+                RuntimeOrigin::root(),
+                chain_key,
+                H160::zero(),
+            ),
+            Error::<Test>::ZeroOutboxFactoryAddress
+        );
+
+        assert_eq!(OutboxFactories::<Test>::get(chain_key), None);
+    });
+}
+
+#[test]
+fn set_outbox_discovery_addr_works() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_eq!(OutboxDiscoveries::<Test>::get(chain_key), None);
+
+        assert_ok!(SupportedChain::set_outbox_discovery_addr(
+            RuntimeOrigin::root(),
+            chain_key,
+            address,
+        ));
+
+        assert_eq!(OutboxDiscoveries::<Test>::get(chain_key), Some(address));
+
+        System::assert_last_event(
+            crate::Event::OutboxDiscoveryRegistered {
+                chain_key,
+                outbox_discovery_addr: address,
+            }
+            .into(),
+        );
+    });
+}
+
+#[test]
+fn set_outbox_discovery_addr_should_error_when_not_signed() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_noop!(
+            SupportedChain::set_outbox_discovery_addr(RuntimeOrigin::none(), chain_key, address,),
+            BadOrigin
+        );
+    });
+}
+
+#[test]
+fn set_outbox_discovery_addr_should_error_when_not_signed_by_operator() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_noop!(
+            SupportedChain::set_outbox_discovery_addr(
+                RuntimeOrigin::signed(2),
+                chain_key,
+                address,
+            ),
+            BadOrigin
+        );
+
+        assert_ok!(SupportedChain::set_outbox_discovery_addr(
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
+            chain_key,
+            address,
+        ));
+
+        assert_eq!(OutboxDiscoveries::<Test>::get(chain_key), Some(address));
+    });
+}
+
+#[test]
+fn set_outbox_discovery_addr_should_error_when_chain_is_not_supported() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+        let address = H160::repeat_byte(0x11);
+
+        assert_noop!(
+            SupportedChain::set_outbox_discovery_addr(RuntimeOrigin::root(), chain_key, address,),
+            Error::<Test>::ChainNotSupported
+        );
+
+        assert_eq!(OutboxDiscoveries::<Test>::get(chain_key), None);
+    });
+}
+
+#[test]
+fn set_outbox_discovery_addr_should_error_when_zero_address() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+
+        assert_noop!(
+            SupportedChain::set_outbox_discovery_addr(
+                RuntimeOrigin::root(),
+                chain_key,
+                H160::zero(),
+            ),
+            Error::<Test>::ZeroOutboxDiscoveryAddress
+        );
+
+        assert_eq!(OutboxDiscoveries::<Test>::get(chain_key), None);
+    });
+}
+
+#[test]
+fn set_write_ability_config_works() {
+    // Parametrized over both accepted origins: root and an Operators member.
+    for origin in [
+        RuntimeOrigin::root(),
+        RuntimeOrigin::signed(OPERATOR_ACCOUNT),
+    ] {
+        ExtBuilder.build_and_execute(|| {
+            System::set_block_number(1);
+
+            let chain_key = SUPPORTED_CHAIN_KEY;
+            let write_ability_chain_key = [0x22u8; 32];
+
+            assert_eq!(WriteAbilityConfigs::<Test>::get(chain_key), None);
+
+            assert_ok!(SupportedChain::set_write_ability_config(
+                origin,
+                chain_key,
+                write_ability_chain_key,
+                true,
+            ));
+
+            assert_eq!(
+                WriteAbilityConfigs::<Test>::get(chain_key),
+                Some(WriteAbilityConfig {
+                    write_ability_chain_key,
+                    message_attestation_enabled: true,
+                })
+            );
+
+            // Provider getter returns the stored config.
+            assert_eq!(
+                <SupportedChain as SupportedChainsProvider>::get_write_ability_config(chain_key),
+                Some(WriteAbilityConfig {
+                    write_ability_chain_key,
+                    message_attestation_enabled: true,
+                })
+            );
+
+            System::assert_last_event(
+                crate::Event::WriteAbilityConfigSet {
+                    chain_key,
+                    write_ability_chain_key,
+                    message_attestation_enabled: true,
+                }
+                .into(),
+            );
+        });
+    }
+}
+
+#[test]
+fn set_write_ability_config_should_error_when_not_signed() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = 1;
+
+        assert_noop!(
+            SupportedChain::set_write_ability_config(
+                RuntimeOrigin::none(),
+                chain_key,
+                [0u8; 32],
+                true,
+            ),
+            BadOrigin
+        );
+    });
+}
+
+#[test]
+fn set_write_ability_config_should_error_when_not_signed_by_operator() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = SUPPORTED_CHAIN_KEY;
+
+        assert_noop!(
+            SupportedChain::set_write_ability_config(
+                RuntimeOrigin::signed(2),
+                chain_key,
+                [0u8; 32],
+                true,
+            ),
+            BadOrigin
+        );
+        // Operator-origin success is covered by set_write_ability_config_works (parametrized over
+        // root + operator); this test only rejects a non-operator signer.
+    });
+}
+
+#[test]
+fn set_write_ability_config_should_error_when_chain_is_not_supported() {
+    // `new_test_ext()` seeds no chains (unlike `ExtBuilder`, which registers one at
+    // SUPPORTED_CHAIN_KEY), so this chain_key is deliberately unregistered here.
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+
+        let chain_key = 1;
+
+        assert_noop!(
+            SupportedChain::set_write_ability_config(
+                RuntimeOrigin::root(),
+                chain_key,
+                [0u8; 32],
+                true,
+            ),
+            Error::<Test>::ChainNotSupported
+        );
+
+        assert_eq!(WriteAbilityConfigs::<Test>::get(chain_key), None);
+    });
+}
+
+#[test]
+fn set_write_ability_config_should_error_when_write_ability_key_is_zero() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        // Chain is supported (ExtBuilder seeds it), so the guard that fires is the zero
+        // write-ability-key check — not ChainNotSupported. The zeroed argument is the
+        // write_ability_chain_key ([0u8; 32]), not the chain_key.
+        let chain_key = SUPPORTED_CHAIN_KEY;
+
+        assert_noop!(
+            SupportedChain::set_write_ability_config(
+                RuntimeOrigin::root(),
+                chain_key,
+                [0u8; 32],
+                true,
+            ),
+            Error::<Test>::ZeroWriteAbilityChainKey
+        );
+
+        assert_eq!(WriteAbilityConfigs::<Test>::get(chain_key), None);
+    });
+}
+
+/// Registers a second chain next to the one `ExtBuilder` seeds and returns its chain key.
+fn register_second_chain() -> u64 {
+    assert_ok!(SupportedChain::register_chain(
+        RuntimeOrigin::root(),
+        201,
+        "Other".to_string(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        ChainEncodingVersion::V1,
+        None,
+    ));
+    SupportedChain::chain_key_value() - 1
+}
+
+#[test]
+fn set_write_ability_config_should_error_when_key_is_used_by_another_chain() {
+    ExtBuilder.build_and_execute(|| {
+        let first = SUPPORTED_CHAIN_KEY;
+        let second = register_second_chain();
+        let key = [0x22u8; 32];
+
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            first,
+            key,
+            false,
+        ));
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(key), Some(first));
+
+        assert_noop!(
+            SupportedChain::set_write_ability_config(RuntimeOrigin::root(), second, key, true),
+            Error::<Test>::WriteAbilityChainKeyInUse
+        );
+        assert_eq!(WriteAbilityConfigs::<Test>::get(second), None);
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(key), Some(first));
+    });
+}
+
+#[test]
+fn set_write_ability_config_can_resubmit_the_current_key_while_enabled() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = SUPPORTED_CHAIN_KEY;
+        let key = [0x22u8; 32];
+
+        for enabled in [true, true, false, true] {
+            assert_ok!(SupportedChain::set_write_ability_config(
+                RuntimeOrigin::root(),
+                chain_key,
+                key,
+                enabled,
+            ));
+            assert_eq!(
+                WriteAbilityChainKeyOwners::<Test>::get(key),
+                Some(chain_key)
+            );
+        }
+    });
+}
+
+#[test]
+fn set_write_ability_config_should_error_when_changing_key_while_enabled() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = SUPPORTED_CHAIN_KEY;
+        let (old_key, new_key) = ([0x22u8; 32], [0x23u8; 32]);
+
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            chain_key,
+            old_key,
+            true,
+        ));
+
+        // Rejected even when the same call disables attestation.
+        for enabled in [true, false] {
+            assert_noop!(
+                SupportedChain::set_write_ability_config(
+                    RuntimeOrigin::root(),
+                    chain_key,
+                    new_key,
+                    enabled,
+                ),
+                Error::<Test>::WriteAbilityChainKeyLocked
+            );
+        }
+        assert_eq!(
+            WriteAbilityConfigs::<Test>::get(chain_key),
+            Some(WriteAbilityConfig {
+                write_ability_chain_key: old_key,
+                message_attestation_enabled: true,
+            })
+        );
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(new_key), None);
+    });
+}
+
+/// A key stays bound to the chain that first used it, so re-keying does not hand the old key to
+/// anyone else; the same chain may still take it back.
+#[test]
+fn set_write_ability_config_retires_the_old_key_when_the_key_changes() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+        let first = SUPPORTED_CHAIN_KEY;
+        let second = register_second_chain();
+        let (old_key, new_key) = ([0x22u8; 32], [0x23u8; 32]);
+
+        for (key, enabled) in [(old_key, true), (old_key, false), (new_key, true)] {
+            assert_ok!(SupportedChain::set_write_ability_config(
+                RuntimeOrigin::root(),
+                first,
+                key,
+                enabled,
+            ));
+        }
+        System::assert_last_event(
+            crate::Event::WriteAbilityConfigSet {
+                chain_key: first,
+                write_ability_chain_key: new_key,
+                message_attestation_enabled: true,
+            }
+            .into(),
+        );
+
+        assert_eq!(
+            WriteAbilityChainKeyOwners::<Test>::get(old_key),
+            Some(first)
+        );
+        assert_eq!(
+            WriteAbilityChainKeyOwners::<Test>::get(new_key),
+            Some(first)
+        );
+        assert_noop!(
+            SupportedChain::set_write_ability_config(RuntimeOrigin::root(), second, old_key, true),
+            Error::<Test>::WriteAbilityChainKeyInUse
+        );
+
+        // Back to the old key: allowed for the chain that owns it, once disabled.
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            first,
+            new_key,
+            false,
+        ));
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            first,
+            old_key,
+            true,
+        ));
+    });
+}
+
+#[test]
+fn remove_chain_retires_its_write_ability_chain_key() {
+    ExtBuilder.build_and_execute(|| {
+        let first = SUPPORTED_CHAIN_KEY;
+        let second = register_second_chain();
+        let key = [0x22u8; 32];
+
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            first,
+            key,
+            true,
+        ));
+        assert_ok!(SupportedChain::remove_chain(
+            RuntimeOrigin::root(),
+            first,
+            false
+        ));
+        assert_eq!(WriteAbilityConfigs::<Test>::get(first), None);
+
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(key), Some(first));
+        assert_noop!(
+            SupportedChain::set_write_ability_config(RuntimeOrigin::root(), second, key, true),
+            Error::<Test>::WriteAbilityChainKeyInUse
+        );
+    });
+}
+
+#[test]
+fn remove_chain_without_a_write_ability_config_leaves_the_index_alone() {
+    ExtBuilder.build_and_execute(|| {
+        let first = SUPPORTED_CHAIN_KEY;
+        let second = register_second_chain();
+        let key = [0x22u8; 32];
+
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            first,
+            key,
+            true,
+        ));
+        assert_ok!(SupportedChain::remove_chain(
+            RuntimeOrigin::root(),
+            second,
+            false
+        ));
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::iter().count(), 1);
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(key), Some(first));
+    });
+}
+
+/// A chain without a config runs on `bytes32(chain_key)`, so that key belongs to it alone.
+#[test]
+fn set_write_ability_config_reserves_the_default_key_of_every_chain() {
+    ExtBuilder.build_and_execute(|| {
+        let first = SUPPORTED_CHAIN_KEY;
+        let second = register_second_chain();
+        let default_of = |chain_key| crate::default_write_ability_chain_key(chain_key);
+
+        assert_eq!(default_of(1)[24..], 1u64.to_be_bytes());
+        assert!(default_of(1)[..24].iter().all(|byte| *byte == 0));
+
+        // Another chain's default key is rejected whether or not that chain has a config, and
+        // also for a chain key that is not registered at all.
+        for key in [default_of(second), default_of(first), default_of(99)] {
+            let target = if key == default_of(first) {
+                second
+            } else {
+                first
+            };
+            assert_noop!(
+                SupportedChain::set_write_ability_config(RuntimeOrigin::root(), target, key, true),
+                Error::<Test>::WriteAbilityChainKeyReserved
+            );
+        }
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::iter().count(), 0);
+
+        // A chain may use its own default, and anything outside the range.
+        for (chain_key, key) in [(first, default_of(first)), (second, default_of(second))] {
+            assert_ok!(SupportedChain::set_write_ability_config(
+                RuntimeOrigin::root(),
+                chain_key,
+                key,
+                false,
+            ));
+        }
+        let mut outside = default_of(1);
+        outside[23] = 1;
+        assert_ok!(SupportedChain::set_write_ability_config(
+            RuntimeOrigin::root(),
+            first,
+            outside,
+            false,
+        ));
+    });
+}
+
+#[test]
+fn index_write_ability_chain_keys_is_idempotent_and_lowest_chain_key_wins() {
+    ExtBuilder.build_and_execute(|| {
+        let first = SUPPORTED_CHAIN_KEY;
+        let second = register_second_chain();
+        let (shared, unique) = ([0x22u8; 32], [0x24u8; 32]);
+        let config = |write_ability_chain_key| WriteAbilityConfig {
+            write_ability_chain_key,
+            message_attestation_enabled: true,
+        };
+        // Insert the higher chain key first: the winner must not depend on insertion order.
+        WriteAbilityConfigs::<Test>::insert(second, config(shared));
+        WriteAbilityConfigs::<Test>::insert(first, config(shared));
+        WriteAbilityConfigs::<Test>::insert(3, config(unique));
+        // A key in another chain's default range is logged, not indexed away or rejected.
+        WriteAbilityConfigs::<Test>::insert(4, config(crate::default_write_ability_chain_key(1)));
+
+        IndexWriteAbilityChainKeys::<Test>::on_runtime_upgrade();
+        IndexWriteAbilityChainKeys::<Test>::on_runtime_upgrade();
+
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(shared), Some(first));
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::get(unique), Some(3));
+        assert_eq!(WriteAbilityChainKeyOwners::<Test>::iter().count(), 3);
+        // The conflicting config is left as it was.
+        assert_eq!(
+            WriteAbilityConfigs::<Test>::get(second),
+            Some(config(shared))
+        );
+    });
+}
+
+#[test]
+fn genesis_seeds_write_ability_configs() {
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+
+    let write_ability_chain_key = [0x44u8; 32];
+    let pallet_genesis = crate::pallet::GenesisConfig::<Test> {
+        supported_chains: vec![(
+            200,
+            "Ethereum".as_bytes().to_vec(),
+            ChainEncodingVersion::V1,
+            MATURITY_FIXED_DELAY_10.to_string(),
+        )],
+        write_ability_configs: vec![(1, write_ability_chain_key, true)],
+        outbox_factories: Default::default(),
+        outbox_discoveries: Default::default(),
+        _phantom: Default::default(),
+    };
+    pallet_genesis.assimilate_storage(&mut storage).unwrap();
+
+    let mut ext: sp_io::TestExternalities = storage.into();
+    ext.execute_with(|| {
+        assert_eq!(
+            WriteAbilityConfigs::<Test>::get(1),
+            Some(WriteAbilityConfig {
+                write_ability_chain_key,
+                message_attestation_enabled: true,
+            })
+        );
+        assert_eq!(
+            WriteAbilityChainKeyOwners::<Test>::get(write_ability_chain_key),
+            Some(1)
+        );
+    });
+}
+
+#[test]
+#[should_panic(expected = "default key of another chain")]
+fn genesis_rejects_the_default_key_of_another_chain() {
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+
+    let pallet_genesis = crate::pallet::GenesisConfig::<Test> {
+        supported_chains: vec![(
+            200,
+            "Ethereum".as_bytes().to_vec(),
+            ChainEncodingVersion::V1,
+            MATURITY_FIXED_DELAY_10.to_string(),
+        )],
+        write_ability_configs: vec![(1, crate::default_write_ability_chain_key(2), true)],
+        outbox_factories: Default::default(),
+        outbox_discoveries: Default::default(),
+        _phantom: Default::default(),
+    };
+    let _ = pallet_genesis.assimilate_storage(&mut storage);
+}
+
+#[test]
+#[should_panic(expected = "repeats a write_ability_chain_key")]
+fn genesis_rejects_a_write_ability_chain_key_shared_by_two_chains() {
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+
+    let pallet_genesis = crate::pallet::GenesisConfig::<Test> {
+        supported_chains: vec![
+            (
+                200,
+                "Ethereum".as_bytes().to_vec(),
+                ChainEncodingVersion::V1,
+                MATURITY_FIXED_DELAY_10.to_string(),
+            ),
+            (
+                201,
+                "Other".as_bytes().to_vec(),
+                ChainEncodingVersion::V1,
+                MATURITY_FIXED_DELAY_10.to_string(),
+            ),
+        ],
+        write_ability_configs: vec![(1, [0x44u8; 32], true), (2, [0x44u8; 32], true)],
+        outbox_factories: Default::default(),
+        outbox_discoveries: Default::default(),
+        _phantom: Default::default(),
+    };
+    let _ = pallet_genesis.assimilate_storage(&mut storage);
+}
+
+#[test]
+fn genesis_seeds_outbox_factories() {
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+
+    let address = H160::repeat_byte(0x44);
+    let pallet_genesis = crate::pallet::GenesisConfig::<Test> {
+        supported_chains: vec![(
+            200,
+            "Ethereum".as_bytes().to_vec(),
+            ChainEncodingVersion::V1,
+            MATURITY_FIXED_DELAY_10.to_string(),
+        )],
+        write_ability_configs: Default::default(),
+        outbox_factories: vec![(1, address)],
+        outbox_discoveries: Default::default(),
+        _phantom: Default::default(),
+    };
+    pallet_genesis.assimilate_storage(&mut storage).unwrap();
+
+    let mut ext: sp_io::TestExternalities = storage.into();
+    ext.execute_with(|| {
+        assert_eq!(OutboxFactories::<Test>::get(1), Some(address));
+        // The provider method backing the runtime API returns the same value.
+        assert_eq!(
+            <SupportedChain as SupportedChainsProvider>::get_outbox_factory_address(1),
+            Some(address)
+        );
+    });
+}
+
+#[test]
+fn genesis_seeds_outbox_discoveries() {
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+
+    let address = H160::repeat_byte(0x55);
+    let pallet_genesis = crate::pallet::GenesisConfig::<Test> {
+        supported_chains: vec![(
+            200,
+            "Ethereum".as_bytes().to_vec(),
+            ChainEncodingVersion::V1,
+            MATURITY_FIXED_DELAY_10.to_string(),
+        )],
+        write_ability_configs: Default::default(),
+        outbox_factories: Default::default(),
+        outbox_discoveries: vec![(1, address)],
+        _phantom: Default::default(),
+    };
+    pallet_genesis.assimilate_storage(&mut storage).unwrap();
+
+    let mut ext: sp_io::TestExternalities = storage.into();
+    ext.execute_with(|| {
+        assert_eq!(OutboxDiscoveries::<Test>::get(1), Some(address));
+        // The provider method backing the runtime API returns the same value.
+        assert_eq!(
+            <SupportedChain as SupportedChainsProvider>::get_outbox_discovery_address(1),
+            Some(address)
+        );
+    });
+}
+
+#[test]
+fn set_core_fee_works() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        let chain_key = SUPPORTED_CHAIN_KEY;
+        let amount = U256::from(1_000_000_000_000_000_000u128); // 1 ATTEST
+
+        assert_eq!(CoreFees::<Test>::get(chain_key), None);
+
+        assert_ok!(SupportedChain::set_core_fee(
+            RuntimeOrigin::root(),
+            chain_key,
+            amount,
+        ));
+
+        assert_eq!(
+            CoreFees::<Test>::get(chain_key),
+            Some(CoreFeeConfig { amount })
+        );
+
+        System::assert_last_event(crate::Event::CoreFeeSet { chain_key, amount }.into());
+    });
+}
+
+#[test]
+fn set_core_fee_overwrites() {
+    ExtBuilder.build_and_execute(|| {
+        System::set_block_number(1);
+
+        let chain_key = SUPPORTED_CHAIN_KEY;
+        let amount = U256::from(5u64);
+
+        assert_ok!(SupportedChain::set_core_fee(
+            RuntimeOrigin::root(),
+            chain_key,
+            U256::from(1u64),
+        ));
+        // A governance fee change is a single call with no migration — the Outbox reads the new
+        // value on its next publish.
+        assert_ok!(SupportedChain::set_core_fee(
+            RuntimeOrigin::root(),
+            chain_key,
+            amount,
+        ));
+
+        assert_eq!(
+            CoreFees::<Test>::get(chain_key),
+            Some(CoreFeeConfig { amount })
+        );
+    });
+}
+
+#[test]
+fn set_core_fee_should_error_when_not_signed() {
+    ExtBuilder.build_and_execute(|| {
+        assert_noop!(
+            SupportedChain::set_core_fee(RuntimeOrigin::none(), 1, U256::from(1u64)),
+            BadOrigin
+        );
+    });
+}
+
+#[test]
+fn set_core_fee_should_error_when_not_signed_by_operator() {
+    ExtBuilder.build_and_execute(|| {
+        let chain_key = SUPPORTED_CHAIN_KEY;
+        let amount = U256::from(1u64);
+
+        assert_noop!(
+            SupportedChain::set_core_fee(RuntimeOrigin::signed(2), chain_key, amount),
+            BadOrigin
+        );
+
+        assert_ok!(SupportedChain::set_core_fee(
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
+            chain_key,
+            amount,
+        ));
+
+        assert_eq!(
+            CoreFees::<Test>::get(chain_key),
+            Some(CoreFeeConfig { amount })
+        );
+    });
+}
+
+#[test]
+fn set_core_fee_should_error_when_chain_is_not_supported() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(1);
+
+        assert_noop!(
+            SupportedChain::set_core_fee(RuntimeOrigin::root(), 1, U256::from(1u64)),
+            Error::<Test>::ChainNotSupported
+        );
+
+        assert_eq!(CoreFees::<Test>::get(1), None);
+    });
+}
+
 // ------------------------------- [ set_maturity_strategy ] ---------------------------------- //
 //
 // The genesis chain from `ExtBuilder` is chain key 1 (chain id 200, "Ethereum") registered with
@@ -605,7 +1519,7 @@ fn set_maturity_strategy_works_for_an_operator() {
         System::set_block_number(1);
 
         assert_ok!(SupportedChain::set_maturity_strategy(
-            RuntimeOrigin::signed(ALICE),
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
             TEST_CHAIN_KEY,
             MATURITY_EVM_FINALIZED.to_string(),
         ));
@@ -844,7 +1758,7 @@ fn set_chain_name_works_for_an_operator() {
         System::set_block_number(1);
 
         assert_ok!(SupportedChain::set_chain_name(
-            RuntimeOrigin::signed(ALICE),
+            RuntimeOrigin::signed(OPERATOR_ACCOUNT),
             TEST_CHAIN_KEY,
             "Ethereum Mainnet".to_string(),
         ));

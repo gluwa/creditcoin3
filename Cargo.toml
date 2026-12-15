@@ -25,6 +25,7 @@ members = [
     "common/merkle",
     "common/utils",
     "common/builder",
+    "common/write-ability",
     "common/streams/eth",
     "common/streams/cc3",
     "common/streams/attestation",
@@ -60,7 +61,7 @@ license = "Unlicense"
 publish = false
 repository = "https://github.com/gluwa/creditcoin3-next/"
 rust-version = "1.88"
-version = "3.152.0"
+version = "3.153.0"
 
 [workspace.dependencies]
 arc-swap = "1.9.1"
@@ -360,6 +361,7 @@ stream_eth = { path = "common/streams/eth" }
 stream_util = { path = "common/streams/util" }
 sysinfo = { version = "0.37.2" }
 utils = { path = "common/utils", default-features = false }
+write-ability = { path = "common/write-ability" }
 
 [profile.release]
 # Substrate runtime requires unwinding.

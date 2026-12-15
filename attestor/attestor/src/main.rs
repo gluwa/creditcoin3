@@ -20,6 +20,7 @@ struct Config {
     boot_nodes: Vec<libp2p::Multiaddr>,
     reserved_peers: Vec<libp2p::PeerId>,
     p2p_port: u16, // Defaults to 9000 if not specified
+    eth_chain_family: Option<eth::ChainFamily>,
     eth_rps: Option<std::num::NonZeroU32>,
     eth_max_concurrency: Option<std::num::NonZeroUsize>,
     eth_head_poll_secs: Option<std::num::NonZeroU64>,
@@ -28,6 +29,7 @@ struct Config {
     start_height: Option<attestor_primitives::Height>,
     attestation_interval: Option<std::num::NonZero<attestor_primitives::Height>>,
     no_mdns: bool,
+    write_ability: attestor::tasks::write_ability::Config,
 }
 
 enum RunMode {
@@ -51,6 +53,8 @@ struct ConfigFile {
     cc3: ConfigFileCC3,
     #[serde(default)]
     attestation: ConfigAttestation,
+    #[serde(default)]
+    write_ability: ConfigFileWriteAbility,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -86,6 +90,8 @@ struct ConfigFileP2P {
 #[derive(Debug, Default, serde::Deserialize)]
 struct ConfigFileEth {
     url: Option<url::Url>,
+    /// `ethereum` or `op-stack`. Optional; defaults to `ethereum` for every chain ID.
+    chain_family: Option<eth::ChainFamily>,
     rps: Option<std::num::NonZeroU32>,
     max_concurrency: Option<std::num::NonZeroUsize>,
     head_poll_secs: Option<std::num::NonZeroU64>,
@@ -103,6 +109,39 @@ struct ConfigFileCC3 {
 struct ConfigAttestation {
     start_height: Option<attestor_primitives::Height>,
     interval: Option<std::num::NonZero<attestor_primitives::Height>>,
+}
+
+/// `write_ability:` section — USC cross-chain message attestation. Disabled unless `enabled: true`
+/// (or `--writeability`). When on, the attestor watches the Creditcoin L1 Outbox over the
+/// EVM RPC and gossips message votes on the existing p2p swarm.
+#[derive(Debug, Default, serde::Deserialize)]
+struct ConfigFileWriteAbility {
+    #[serde(default)]
+    enabled: bool,
+    /// Legacy setting retained for configuration compatibility. Signing always requires the
+    /// source finalized head, regardless of this value.
+    block_confirmation_depth: Option<u64>,
+    /// First Creditcoin L1 EVM block to scan on startup. When unset, starts at current head. Only
+    /// used on a fresh start with no persisted cursor; once `state_dir` holds a cursor, it wins.
+    start_block: Option<u64>,
+    /// Directory for durable write-ability state (the Outbox scan cursor). Defaults to
+    /// `DEFAULT_STATE_DIR` (`/data`, the mounted PVC) when unset. Must be a persistent, writable
+    /// volume — the boot fails if it isn't — so the cursor survives pod restarts.
+    state_dir: Option<std::path::PathBuf>,
+    /// Anti-abuse cap on distinct tracked message hashes.
+    max_tracked_messages: Option<usize>,
+    /// TTL (seconds) for incomplete vote aggregates.
+    vote_ttl_secs: Option<u64>,
+    /// On-chain `IVoteValidator` (EOAValidator) address on the destination chain. Required when
+    /// enabled: the authorized attestor set and threshold are read from it via the `eth` URL and
+    /// hot-reloaded by the attestor-set watcher while running.
+    validator_address: Option<alloy::primitives::Address>,
+    /// Destination Inbox address. Required when enabled: message votes are EIP-712 signed for this
+    /// Inbox and the validator, and the attestor checks the two are wired together.
+    inbox_address: Option<alloy::primitives::Address>,
+    /// EVM chain ID of the destination chain. Required when enabled: votes are EIP-712 bound to
+    /// it, so the attestor refuses to sign if the destination RPC reports a different chain.
+    destination_chain_id: Option<u64>,
 }
 
 impl Config {
@@ -135,9 +174,14 @@ impl Config {
                 .unwrap_or(Ok(ConfigFile::default()))?,
         };
 
+        let matches = Self::command(&config_file).get_matches();
+        Self::from_matches(config_file, matches)
+    }
+
+    fn command(config_file: &ConfigFile) -> clap::Command {
         // -------------------------------* Read config from cli/env *-----------------------------
 
-        let matches = clap::command!()
+        clap::command!()
             .arg(
                 clap::arg!(-n --name <NAME>)
                     .help("Local attestors name")
@@ -278,6 +322,19 @@ impl Config {
                     .value_parser(clap::value_parser!(url::Url)),
             )
             .arg(
+                clap::arg!(--"eth-chain-family" <FAMILY>)
+                    .help("Source chain family: `ethereum` or `op-stack`")
+                    .long_help(
+                        "Source chain family: `ethereum` (L1 and L1-shaped chains) or \
+                        `op-stack` (Base, OP Mainnet and other OP-Stack rollups, which carry \
+                        0x7e deposit transactions). Optional; defaults to ethereum for every \
+                        chain id. Set op-stack explicitly for all OP-Stack chains.",
+                    )
+                    .env("ATTESTOR_ETH_CHAIN_FAMILY")
+                    .required(false)
+                    .value_parser(clap::value_parser!(eth::ChainFamily)),
+            )
+            .arg(
                 clap::arg!(--"eth-rps" <RPS>)
                     .help("Max Eth RPC requests per second")
                     .long_help(
@@ -368,6 +425,19 @@ impl Config {
                     .value_parser(clap::value_parser!(url::Url)),
             )
             .arg(
+                clap::arg!(--"writeability")
+                    .help("Enable USC write-ability message attestation")
+                    .long_help(
+                        "Enable USC write-ability message attestation. \
+                        When set, the attestor watches the Creditcoin L1 Outbox for this chain_key \
+                        and gossips ECDSA message votes on the existing p2p swarm. \
+                        Uses the cc3 RPC endpoint and a configured attestor set (write_ability section)."
+                    )
+                    .env("ATTESTOR_WRITEABILITY")
+                    .required(false)
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .arg(
                 clap::arg!(--"expose-urls-in-logs")
                     .help("Expose full RPC urls in the logs")
                     .long_help(
@@ -422,11 +492,10 @@ impl Config {
                     .env("ATTESTOR_CONFIG")
                     .value_parser(clap::value_parser!(std::path::PathBuf)),
             )
-            .get_matches();
+    }
 
+    fn from_matches(config_file: ConfigFile, matches: clap::ArgMatches) -> anyhow::Result<Self> {
         // ---------------------------------* Merge Configurations *-------------------------------
-
-        // TODO: add some unit tests for this!
 
         let name = match matches.get_one::<String>("name") {
             Some(name) => name.to_string(),
@@ -506,14 +575,14 @@ impl Config {
 
         let expose_url = matches.get_flag("expose-urls-in-logs");
 
-        let eth_url = matches
+        let eth_url_raw = matches
             .get_one::<url::Url>("eth-url")
             .cloned()
             .or(config_file.eth.url);
         let mode = if register_peer_key_only {
             RunMode::RegisterPeerKeyOnly
         } else {
-            let url = eth_url.ok_or_else(|| {
+            let url = eth_url_raw.clone().ok_or_else(|| {
                 anyhow::anyhow!(
                     "--eth-url / ATTESTOR_ETH_URL / eth.url is required when running the attestor"
                 )
@@ -525,6 +594,11 @@ impl Config {
             };
             RunMode::Attest { eth_url }
         };
+
+        let eth_chain_family = matches
+            .get_one::<eth::ChainFamily>("eth-chain-family")
+            .copied()
+            .or(config_file.eth.chain_family);
 
         let eth_rps = matches
             .get_one::<std::num::NonZeroU32>("eth-rps")
@@ -566,7 +640,7 @@ impl Config {
             ),
         };
 
-        let cc3_url = match matches.get_one::<url::Url>("cc3-url") {
+        let cc3_url_raw = match matches.get_one::<url::Url>("cc3-url") {
             Some(url) => url.clone(),
             None => config_file
                 .cc3
@@ -574,9 +648,9 @@ impl Config {
                 .expect("CC3 url is set either in config or by clap"),
         };
         let cc3_url = if expose_url {
-            attestor::secret::RpcSecret::new_exposed(cc3_url)
+            attestor::secret::RpcSecret::new_exposed(cc3_url_raw.clone())
         } else {
-            attestor::secret::RpcSecret::new_opaque(cc3_url)
+            attestor::secret::RpcSecret::new_opaque(cc3_url_raw.clone())
         };
 
         let start_height = matches
@@ -591,6 +665,18 @@ impl Config {
 
         let no_mdns = matches.get_flag("no-mdns") || config_file.p2p.no_mdns;
 
+        // Registration-only runs never start the write-ability task and may omit the eth url.
+        let write_ability = match (&mode, &eth_url_raw) {
+            (RunMode::Attest { .. }, Some(eth_url)) => Self::build_write_ability(
+                &matches,
+                config_file.write_ability,
+                chain_key,
+                &cc3_url_raw,
+                eth_url,
+            )?,
+            _ => attestor::tasks::write_ability::Config::disabled(),
+        };
+
         Ok(Config {
             name,
             logs,
@@ -604,6 +690,7 @@ impl Config {
             public_addr,
             api_port,
             p2p_port,
+            eth_chain_family,
             eth_rps,
             eth_max_concurrency,
             eth_head_poll_secs,
@@ -612,7 +699,58 @@ impl Config {
             start_height,
             attestation_interval,
             no_mdns,
+            write_ability,
         })
+    }
+
+    /// Assemble the write-ability config from the `--writeability` flag and the `write_ability:`
+    /// config-file section, reusing already-resolved top-level config to avoid redundant and
+    /// error-prone duplication: the Creditcoin EVM RPC endpoint is derived from the top-level
+    /// `cc3` url, and the `bytes32` write-ability chain key from the top-level `chain_key`. Outbox
+    /// addresses are not configurable — they are resolved on-chain from `chain_key` at runtime.
+    fn build_write_ability(
+        matches: &clap::ArgMatches,
+        file: ConfigFileWriteAbility,
+        chain_key: attestor_primitives::ChainKey,
+        cc3_url: &url::Url,
+        eth_url: &url::Url,
+    ) -> anyhow::Result<attestor::tasks::write_ability::Config> {
+        use attestor::tasks::write_ability::{config, Config as WaConfig};
+
+        let enabled = matches.get_flag("writeability") || file.enabled;
+
+        let cfg = WaConfig {
+            enabled,
+            cc3_eth_rpc_url: Some(cc3_url.clone()),
+            // The destination chain (where the Inbox + EOAValidator live) is the same chain this
+            // attestor set attests block heights for — its `eth` URL. Used to read the on-chain
+            // attestor set, threshold and message-vote domain from the validator.
+            destination_eth_rpc_url: Some(eth_url.clone()),
+            write_ability_chain_key: chain_key,
+            block_confirmation_depth: file
+                .block_confirmation_depth
+                .unwrap_or(config::DEFAULT_BLOCK_CONFIRMATION_DEPTH),
+            start_block: file.start_block,
+            state_dir: file
+                .state_dir
+                .unwrap_or_else(|| config::DEFAULT_STATE_DIR.into()),
+            max_tracked_messages: file
+                .max_tracked_messages
+                .unwrap_or(config::DEFAULT_MAX_TRACKED_MESSAGES),
+            vote_ttl: file
+                .vote_ttl_secs
+                .map_or(config::DEFAULT_VOTE_TTL, std::time::Duration::from_secs),
+            vote_validator: file.validator_address,
+            destination_inbox: file.inbox_address,
+            destination_chain_id: file.destination_chain_id,
+        };
+
+        // Fail the boot on a config that would silently weaken safety or prevent quorum, rather
+        // than coming up subtly mis-secured (audit P2-7).
+        cfg.validate()
+            .map_err(|e| anyhow::anyhow!("invalid write_ability config: {e}"))?;
+
+        Ok(cfg)
     }
 }
 
@@ -790,6 +928,7 @@ async fn main() -> anyhow::Result<()> {
         .with_stream(
             attestor::secret::ConfigBuilder::new()
                 .with_url_eth(eth_url)
+                .with_eth_chain_family(args.eth_chain_family)
                 .with_url_cc3(args.cc3_url)
                 .with_secret(args.secret)
                 .with_eth_rps(args.eth_rps)
@@ -823,6 +962,7 @@ async fn main() -> anyhow::Result<()> {
                 .with_port(args.api_port)
                 .build(),
         )
+        .with_write_ability(args.write_ability)
         .build();
 
     // ----------------------------------------* Main loop *---------------------------------------
@@ -834,7 +974,38 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ConfigFile;
+    use super::*;
+
+    #[test]
+    fn family_is_optional_and_cli_overrides_yaml() {
+        for yaml_family in [
+            "",
+            "  chain_family: null",
+            "  chain_family: ethereum",
+            "  chain_family: op-stack",
+        ] {
+            for cli_family in [None, Some("ethereum"), Some("op-stack")] {
+                let yaml = format!(
+                    "attestor:\n  name: test\n  chain_key: 2\n  secret: '0x{}'\neth:\n  url: ws://localhost:8545\n{}\ncc3:\n  url: ws://localhost:9944\n",
+                    "11".repeat(32), yaml_family,
+                );
+                let file: ConfigFile = serde_yaml::from_str(&yaml).unwrap();
+                let expected = cli_family
+                    .map(|v| v.parse().unwrap())
+                    .or(file.eth.chain_family);
+                let mut args = vec!["attestor"];
+                if let Some(family) = cli_family {
+                    args.extend(["--eth-chain-family", family]);
+                }
+                let matches = Config::command(&file).try_get_matches_from(args).unwrap();
+                let config = Config::from_matches(file, matches).unwrap();
+                assert_eq!(config.eth_chain_family, expected);
+            }
+        }
+        let omitted: ConfigFile = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(omitted.eth.chain_family, None);
+        assert!(serde_yaml::from_str::<ConfigFile>("eth: {chain_family: unsupported}").is_err());
+    }
 
     #[test]
     fn reserved_peer_ids_are_read_from_yaml() {

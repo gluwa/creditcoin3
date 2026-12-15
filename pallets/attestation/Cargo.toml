@@ -65,6 +65,7 @@ runtime-benchmarks = [
     "sp-staking/runtime-benchmarks",
     "pallet-staking/runtime-benchmarks",
     "pallet-membership/runtime-benchmarks",
+    "pallet-staking/runtime-benchmarks",
 ]
 std = [
     "frame-support/std",
