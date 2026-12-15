@@ -13,13 +13,13 @@ import type {
     AttestorPrimitivesBlockContinuityProof,
     AttestorPrimitivesChainEncodingVersion,
     AttestorPrimitivesSignedAttestation,
+    Creditcoin3RuntimeCheckSender,
     Creditcoin3RuntimeOpaqueSessionKeys,
     Creditcoin3RuntimeOriginCaller,
     Creditcoin3RuntimeProxyFilter,
     Creditcoin3RuntimeRuntime,
     Creditcoin3RuntimeRuntimeFreezeReason,
     Creditcoin3RuntimeRuntimeHoldReason,
-    Creditcoin3RuntimeSignerChecksCheckSignerKey,
     EthbloomBloom,
     EthereumBlock,
     EthereumHeader,
@@ -70,7 +70,6 @@ import type {
     FrameSystemEvent,
     FrameSystemEventRecord,
     FrameSystemExtensionsCheckGenesis,
-    FrameSystemExtensionsCheckNonZeroSender,
     FrameSystemExtensionsCheckNonce,
     FrameSystemExtensionsCheckSpecVersion,
     FrameSystemExtensionsCheckTxVersion,
@@ -155,6 +154,11 @@ import type {
     PalletMigrationsEvent,
     PalletMigrationsHistoricCleanupSelector,
     PalletMigrationsMigrationCursor,
+    PalletMultisigCall,
+    PalletMultisigError,
+    PalletMultisigEvent,
+    PalletMultisigMultisig,
+    PalletMultisigTimepoint,
     PalletNominationPoolsBondExtra,
     PalletNominationPoolsBondedPoolInner,
     PalletNominationPoolsCall,
@@ -186,6 +190,11 @@ import type {
     PalletRandomnessCall,
     PalletRandomnessError,
     PalletRandomnessEvent,
+    PalletSafeModeCall,
+    PalletSafeModeError,
+    PalletSafeModeEvent,
+    PalletSafeModeExitReason,
+    PalletSafeModeHoldReason,
     PalletSessionCall,
     PalletSessionError,
     PalletSessionEvent,
@@ -220,6 +229,9 @@ import type {
     PalletTransactionPaymentChargeTransactionPayment,
     PalletTransactionPaymentEvent,
     PalletTransactionPaymentReleases,
+    PalletTxPauseCall,
+    PalletTxPauseError,
+    PalletTxPauseEvent,
     PalletUtilityCall,
     PalletUtilityError,
     PalletUtilityEvent,
@@ -271,13 +283,13 @@ declare module '@polkadot/types/types/registry' {
         AttestorPrimitivesBlockContinuityProof: AttestorPrimitivesBlockContinuityProof;
         AttestorPrimitivesChainEncodingVersion: AttestorPrimitivesChainEncodingVersion;
         AttestorPrimitivesSignedAttestation: AttestorPrimitivesSignedAttestation;
+        Creditcoin3RuntimeCheckSender: Creditcoin3RuntimeCheckSender;
         Creditcoin3RuntimeOpaqueSessionKeys: Creditcoin3RuntimeOpaqueSessionKeys;
         Creditcoin3RuntimeOriginCaller: Creditcoin3RuntimeOriginCaller;
         Creditcoin3RuntimeProxyFilter: Creditcoin3RuntimeProxyFilter;
         Creditcoin3RuntimeRuntime: Creditcoin3RuntimeRuntime;
         Creditcoin3RuntimeRuntimeFreezeReason: Creditcoin3RuntimeRuntimeFreezeReason;
         Creditcoin3RuntimeRuntimeHoldReason: Creditcoin3RuntimeRuntimeHoldReason;
-        Creditcoin3RuntimeSignerChecksCheckSignerKey: Creditcoin3RuntimeSignerChecksCheckSignerKey;
         EthbloomBloom: EthbloomBloom;
         EthereumBlock: EthereumBlock;
         EthereumHeader: EthereumHeader;
@@ -328,7 +340,6 @@ declare module '@polkadot/types/types/registry' {
         FrameSystemEvent: FrameSystemEvent;
         FrameSystemEventRecord: FrameSystemEventRecord;
         FrameSystemExtensionsCheckGenesis: FrameSystemExtensionsCheckGenesis;
-        FrameSystemExtensionsCheckNonZeroSender: FrameSystemExtensionsCheckNonZeroSender;
         FrameSystemExtensionsCheckNonce: FrameSystemExtensionsCheckNonce;
         FrameSystemExtensionsCheckSpecVersion: FrameSystemExtensionsCheckSpecVersion;
         FrameSystemExtensionsCheckTxVersion: FrameSystemExtensionsCheckTxVersion;
@@ -413,6 +424,11 @@ declare module '@polkadot/types/types/registry' {
         PalletMigrationsEvent: PalletMigrationsEvent;
         PalletMigrationsHistoricCleanupSelector: PalletMigrationsHistoricCleanupSelector;
         PalletMigrationsMigrationCursor: PalletMigrationsMigrationCursor;
+        PalletMultisigCall: PalletMultisigCall;
+        PalletMultisigError: PalletMultisigError;
+        PalletMultisigEvent: PalletMultisigEvent;
+        PalletMultisigMultisig: PalletMultisigMultisig;
+        PalletMultisigTimepoint: PalletMultisigTimepoint;
         PalletNominationPoolsBondExtra: PalletNominationPoolsBondExtra;
         PalletNominationPoolsBondedPoolInner: PalletNominationPoolsBondedPoolInner;
         PalletNominationPoolsCall: PalletNominationPoolsCall;
@@ -444,6 +460,11 @@ declare module '@polkadot/types/types/registry' {
         PalletRandomnessCall: PalletRandomnessCall;
         PalletRandomnessError: PalletRandomnessError;
         PalletRandomnessEvent: PalletRandomnessEvent;
+        PalletSafeModeCall: PalletSafeModeCall;
+        PalletSafeModeError: PalletSafeModeError;
+        PalletSafeModeEvent: PalletSafeModeEvent;
+        PalletSafeModeExitReason: PalletSafeModeExitReason;
+        PalletSafeModeHoldReason: PalletSafeModeHoldReason;
         PalletSessionCall: PalletSessionCall;
         PalletSessionError: PalletSessionError;
         PalletSessionEvent: PalletSessionEvent;
@@ -478,6 +499,9 @@ declare module '@polkadot/types/types/registry' {
         PalletTransactionPaymentChargeTransactionPayment: PalletTransactionPaymentChargeTransactionPayment;
         PalletTransactionPaymentEvent: PalletTransactionPaymentEvent;
         PalletTransactionPaymentReleases: PalletTransactionPaymentReleases;
+        PalletTxPauseCall: PalletTxPauseCall;
+        PalletTxPauseError: PalletTxPauseError;
+        PalletTxPauseEvent: PalletTxPauseEvent;
         PalletUtilityCall: PalletUtilityCall;
         PalletUtilityError: PalletUtilityError;
         PalletUtilityEvent: PalletUtilityEvent;

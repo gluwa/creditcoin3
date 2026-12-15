@@ -54,7 +54,6 @@ const CHAIN_ID_TO_KEY = {
     11155111: 3, // Sepolia
     31338: 4, // Anvil2
     31339: 5, // Anvil3
-    80002: 6, // Polygon amoy testnet
 };
 
 const ABI_PATH = path.join(__dirname, '..', 'precompiles', 'metadata', 'abi', 'block_prover.json');

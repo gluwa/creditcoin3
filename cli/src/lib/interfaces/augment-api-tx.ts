@@ -54,6 +54,7 @@ import type {
     PalletImOnlineSr25519AppSr25519Signature,
     PalletMigrationsHistoricCleanupSelector,
     PalletMigrationsMigrationCursor,
+    PalletMultisigTimepoint,
     PalletNominationPoolsBondExtra,
     PalletNominationPoolsClaimPermission,
     PalletNominationPoolsCommissionChangeRate,
@@ -1510,6 +1511,136 @@ declare module '@polkadot/api-base/types/submittable' {
              **/
             [key: string]: SubmittableExtrinsicFunction<ApiType>;
         };
+        maintenanceOperators: {
+            /**
+             * Add a member `who` to the set.
+             *
+             * May only be called from `T::AddOrigin`.
+             **/
+            addMember: AugmentedSubmittable<
+                (
+                    who:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Swap out the sending member for some other key `new`.
+             *
+             * May only be called from `Signed` origin of a current member.
+             *
+             * Prime membership is passed from the origin account to `new`, if extant.
+             **/
+            changeKey: AugmentedSubmittable<
+                (
+                    updated:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Remove the prime member if it exists.
+             *
+             * May only be called from `T::PrimeOrigin`.
+             **/
+            clearPrime: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Remove a member `who` from the set.
+             *
+             * May only be called from `T::RemoveOrigin`.
+             **/
+            removeMember: AugmentedSubmittable<
+                (
+                    who:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Change the membership to a new set, disregarding the existing membership. Be nice and
+             * pass `members` pre-sorted.
+             *
+             * May only be called from `T::ResetOrigin`.
+             **/
+            resetMembers: AugmentedSubmittable<
+                (members: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[]) => SubmittableExtrinsic<ApiType>,
+                [Vec<AccountId32>]
+            >;
+            /**
+             * Set the prime member. Must be a current member.
+             *
+             * May only be called from `T::PrimeOrigin`.
+             **/
+            setPrime: AugmentedSubmittable<
+                (
+                    who:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress]
+            >;
+            /**
+             * Swap out one member `remove` for another `add`.
+             *
+             * May only be called from `T::SwapOrigin`.
+             *
+             * Prime membership is *not* passed from `remove` to `add`, if extant.
+             **/
+            swapMember: AugmentedSubmittable<
+                (
+                    remove:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                    add:
+                        | MultiAddress
+                        | { Id: any }
+                        | { Index: any }
+                        | { Raw: any }
+                        | { Address32: any }
+                        | { Address20: any }
+                        | string
+                        | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [MultiAddress, MultiAddress]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
         multiBlockMigrations: {
             /**
              * Clears the `Historic` set.
@@ -1571,6 +1702,193 @@ declare module '@polkadot/api-base/types/submittable' {
                         | string,
                 ) => SubmittableExtrinsic<ApiType>,
                 [Option<PalletMigrationsMigrationCursor>]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
+        multisig: {
+            /**
+             * Register approval for a dispatch to be made from a deterministic composite account if
+             * approved by a total of `threshold - 1` of `other_signatories`.
+             *
+             * Payment: `DepositBase` will be reserved if this is the first approval, plus
+             * `threshold` times `DepositFactor`. It is returned once this dispatch happens or
+             * is cancelled.
+             *
+             * The dispatch origin for this call must be _Signed_.
+             *
+             * - `threshold`: The total number of approvals for this dispatch before it is executed.
+             * - `other_signatories`: The accounts (other than the sender) who can approve this
+             * dispatch. May not be empty.
+             * - `maybe_timepoint`: If this is the first approval, then this must be `None`. If it is
+             * not the first approval, then it must be `Some`, with the timepoint (block number and
+             * transaction index) of the first approval transaction.
+             * - `call_hash`: The hash of the call to be executed.
+             *
+             * NOTE: If this is the final approval, you will want to use `as_multi` instead.
+             *
+             * ## Complexity
+             * - `O(S)`.
+             * - Up to one balance-reserve or unreserve operation.
+             * - One passthrough operation, one insert, both `O(S)` where `S` is the number of
+             * signatories. `S` is capped by `MaxSignatories`, with weight being proportional.
+             * - One encode & hash, both of complexity `O(S)`.
+             * - Up to one binary search and insert (`O(logS + S)`).
+             * - I/O: 1 read `O(S)`, up to 1 mutate `O(S)`. Up to one remove.
+             * - One event.
+             * - Storage: inserts one item, value size bounded by `MaxSignatories`, with a deposit
+             * taken for its lifetime of `DepositBase + threshold * DepositFactor`.
+             **/
+            approveAsMulti: AugmentedSubmittable<
+                (
+                    threshold: u16 | AnyNumber | Uint8Array,
+                    otherSignatories: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[],
+                    maybeTimepoint:
+                        | Option<PalletMultisigTimepoint>
+                        | null
+                        | Uint8Array
+                        | PalletMultisigTimepoint
+                        | { height?: any; index?: any }
+                        | string,
+                    callHash: U8aFixed | string | Uint8Array,
+                    maxWeight: SpWeightsWeightV2Weight | { refTime?: any; proofSize?: any } | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u16, Vec<AccountId32>, Option<PalletMultisigTimepoint>, U8aFixed, SpWeightsWeightV2Weight]
+            >;
+            /**
+             * Register approval for a dispatch to be made from a deterministic composite account if
+             * approved by a total of `threshold - 1` of `other_signatories`.
+             *
+             * If there are enough, then dispatch the call.
+             *
+             * Payment: `DepositBase` will be reserved if this is the first approval, plus
+             * `threshold` times `DepositFactor`. It is returned once this dispatch happens or
+             * is cancelled.
+             *
+             * The dispatch origin for this call must be _Signed_.
+             *
+             * - `threshold`: The total number of approvals for this dispatch before it is executed.
+             * - `other_signatories`: The accounts (other than the sender) who can approve this
+             * dispatch. May not be empty.
+             * - `maybe_timepoint`: If this is the first approval, then this must be `None`. If it is
+             * not the first approval, then it must be `Some`, with the timepoint (block number and
+             * transaction index) of the first approval transaction.
+             * - `call`: The call to be executed.
+             *
+             * NOTE: Unless this is the final approval, you will generally want to use
+             * `approve_as_multi` instead, since it only requires a hash of the call.
+             *
+             * Result is equivalent to the dispatched result if `threshold` is exactly `1`. Otherwise
+             * on success, result is `Ok` and the result from the interior call, if it was executed,
+             * may be found in the deposited `MultisigExecuted` event.
+             *
+             * ## Complexity
+             * - `O(S + Z + Call)`.
+             * - Up to one balance-reserve or unreserve operation.
+             * - One passthrough operation, one insert, both `O(S)` where `S` is the number of
+             * signatories. `S` is capped by `MaxSignatories`, with weight being proportional.
+             * - One call encode & hash, both of complexity `O(Z)` where `Z` is tx-len.
+             * - One encode & hash, both of complexity `O(S)`.
+             * - Up to one binary search and insert (`O(logS + S)`).
+             * - I/O: 1 read `O(S)`, up to 1 mutate `O(S)`. Up to one remove.
+             * - One event.
+             * - The weight of the `call`.
+             * - Storage: inserts one item, value size bounded by `MaxSignatories`, with a deposit
+             * taken for its lifetime of `DepositBase + threshold * DepositFactor`.
+             **/
+            asMulti: AugmentedSubmittable<
+                (
+                    threshold: u16 | AnyNumber | Uint8Array,
+                    otherSignatories: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[],
+                    maybeTimepoint:
+                        | Option<PalletMultisigTimepoint>
+                        | null
+                        | Uint8Array
+                        | PalletMultisigTimepoint
+                        | { height?: any; index?: any }
+                        | string,
+                    call: Call | IMethod | string | Uint8Array,
+                    maxWeight: SpWeightsWeightV2Weight | { refTime?: any; proofSize?: any } | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u16, Vec<AccountId32>, Option<PalletMultisigTimepoint>, Call, SpWeightsWeightV2Weight]
+            >;
+            /**
+             * Immediately dispatch a multi-signature call using a single approval from the caller.
+             *
+             * The dispatch origin for this call must be _Signed_.
+             *
+             * - `other_signatories`: The accounts (other than the sender) who are part of the
+             * multi-signature, but do not participate in the approval process.
+             * - `call`: The call to be executed.
+             *
+             * Result is equivalent to the dispatched result.
+             *
+             * ## Complexity
+             * O(Z + C) where Z is the length of the call and C its execution weight.
+             **/
+            asMultiThreshold1: AugmentedSubmittable<
+                (
+                    otherSignatories: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[],
+                    call: Call | IMethod | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [Vec<AccountId32>, Call]
+            >;
+            /**
+             * Cancel a pre-existing, on-going multisig transaction. Any deposit reserved previously
+             * for this operation will be unreserved on success.
+             *
+             * The dispatch origin for this call must be _Signed_.
+             *
+             * - `threshold`: The total number of approvals for this dispatch before it is executed.
+             * - `other_signatories`: The accounts (other than the sender) who can approve this
+             * dispatch. May not be empty.
+             * - `timepoint`: The timepoint (block number and transaction index) of the first approval
+             * transaction for this dispatch.
+             * - `call_hash`: The hash of the call to be executed.
+             *
+             * ## Complexity
+             * - `O(S)`.
+             * - Up to one balance-reserve or unreserve operation.
+             * - One passthrough operation, one insert, both `O(S)` where `S` is the number of
+             * signatories. `S` is capped by `MaxSignatories`, with weight being proportional.
+             * - One encode & hash, both of complexity `O(S)`.
+             * - One event.
+             * - I/O: 1 read `O(S)`, one remove.
+             * - Storage: removes one item.
+             **/
+            cancelAsMulti: AugmentedSubmittable<
+                (
+                    threshold: u16 | AnyNumber | Uint8Array,
+                    otherSignatories: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[],
+                    timepoint: PalletMultisigTimepoint | { height?: any; index?: any } | string | Uint8Array,
+                    callHash: U8aFixed | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u16, Vec<AccountId32>, PalletMultisigTimepoint, U8aFixed]
+            >;
+            /**
+             * Poke the deposit reserved for an existing multisig operation.
+             *
+             * The dispatch origin for this call must be _Signed_ and must be the original depositor of
+             * the multisig operation.
+             *
+             * The transaction fee is waived if the deposit amount has changed.
+             *
+             * - `threshold`: The total number of approvals needed for this multisig.
+             * - `other_signatories`: The accounts (other than the sender) who are part of the
+             * multisig.
+             * - `call_hash`: The hash of the call this deposit is reserved for.
+             *
+             * Emits `DepositPoked` if successful.
+             **/
+            pokeDeposit: AugmentedSubmittable<
+                (
+                    threshold: u16 | AnyNumber | Uint8Array,
+                    otherSignatories: Vec<AccountId32> | (AccountId32 | string | Uint8Array)[],
+                    callHash: U8aFixed | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u16, Vec<AccountId32>, U8aFixed]
             >;
             /**
              * Generic tx
@@ -2686,6 +3004,124 @@ declare module '@polkadot/api-base/types/submittable' {
              **/
             [key: string]: SubmittableExtrinsicFunction<ApiType>;
         };
+        safeMode: {
+            /**
+             * Enter safe-mode permissionlessly for [`Config::EnterDuration`] blocks.
+             *
+             * Reserves [`Config::EnterDepositAmount`] from the caller's account.
+             * Emits an [`Event::Entered`] event on success.
+             * Errors with [`Error::Entered`] if the safe-mode is already entered.
+             * Errors with [`Error::NotConfigured`] if the deposit amount is `None`.
+             **/
+            enter: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Extend the safe-mode permissionlessly for [`Config::ExtendDuration`] blocks.
+             *
+             * This accumulates on top of the current remaining duration.
+             * Reserves [`Config::ExtendDepositAmount`] from the caller's account.
+             * Emits an [`Event::Extended`] event on success.
+             * Errors with [`Error::Exited`] if the safe-mode is entered.
+             * Errors with [`Error::NotConfigured`] if the deposit amount is `None`.
+             *
+             * This may be called by any signed origin with [`Config::ExtendDepositAmount`] free
+             * currency to reserve. This call can be disabled for all origins by configuring
+             * [`Config::ExtendDepositAmount`] to `None`.
+             **/
+            extend: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Enter safe-mode by force for a per-origin configured number of blocks.
+             *
+             * Emits an [`Event::Entered`] event on success.
+             * Errors with [`Error::Entered`] if the safe-mode is already entered.
+             *
+             * Can only be called by the [`Config::ForceEnterOrigin`] origin.
+             **/
+            forceEnter: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Exit safe-mode by force.
+             *
+             * Emits an [`Event::Exited`] with [`ExitReason::Force`] event on success.
+             * Errors with [`Error::Exited`] if the safe-mode is inactive.
+             *
+             * Note: `safe-mode` will be automatically deactivated by [`Pallet::on_initialize`] hook
+             * after the block height is greater than the [`EnteredUntil`] storage item.
+             * Emits an [`Event::Exited`] with [`ExitReason::Timeout`] event when deactivated in the
+             * hook.
+             **/
+            forceExit: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Extend the safe-mode by force for a per-origin configured number of blocks.
+             *
+             * Emits an [`Event::Extended`] event on success.
+             * Errors with [`Error::Exited`] if the safe-mode is inactive.
+             *
+             * Can only be called by the [`Config::ForceExtendOrigin`] origin.
+             **/
+            forceExtend: AugmentedSubmittable<() => SubmittableExtrinsic<ApiType>, []>;
+            /**
+             * Force to release a deposit for an account that entered safe-mode at a given
+             * historical block.
+             *
+             * This can be called while safe-mode is still entered.
+             *
+             * Emits a [`Event::DepositReleased`] event on success.
+             * Errors with [`Error::Entered`] if safe-mode is entered.
+             * Errors with [`Error::NoDeposit`] if the payee has no reserved currency at the
+             * specified block.
+             *
+             * Can only be called by the [`Config::ForceDepositOrigin`] origin.
+             **/
+            forceReleaseDeposit: AugmentedSubmittable<
+                (
+                    account: AccountId32 | string | Uint8Array,
+                    block: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [AccountId32, u32]
+            >;
+            /**
+             * Slash a deposit for an account that entered or extended safe-mode at a given
+             * historical block.
+             *
+             * This can only be called while safe-mode is entered.
+             *
+             * Emits a [`Event::DepositSlashed`] event on success.
+             * Errors with [`Error::Entered`] if safe-mode is entered.
+             *
+             * Can only be called by the [`Config::ForceDepositOrigin`] origin.
+             **/
+            forceSlashDeposit: AugmentedSubmittable<
+                (
+                    account: AccountId32 | string | Uint8Array,
+                    block: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [AccountId32, u32]
+            >;
+            /**
+             * Permissionlessly release a deposit for an account that entered safe-mode at a
+             * given historical block.
+             *
+             * The call can be completely disabled by setting [`Config::ReleaseDelay`] to `None`.
+             * This cannot be called while safe-mode is entered and not until
+             * [`Config::ReleaseDelay`] blocks have passed since safe-mode was entered.
+             *
+             * Emits a [`Event::DepositReleased`] event on success.
+             * Errors with [`Error::Entered`] if the safe-mode is entered.
+             * Errors with [`Error::CannotReleaseYet`] if [`Config::ReleaseDelay`] block have not
+             * passed since safe-mode was entered. Errors with [`Error::NoDeposit`] if the payee has no
+             * reserved currency at the block specified.
+             **/
+            releaseDeposit: AugmentedSubmittable<
+                (
+                    account: AccountId32 | string | Uint8Array,
+                    block: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [AccountId32, u32]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
         session: {
             /**
              * Removes any session key(s) of the function caller.
@@ -3794,6 +4230,36 @@ declare module '@polkadot/api-base/types/submittable' {
             set: AugmentedSubmittable<
                 (now: Compact<u64> | AnyNumber | Uint8Array) => SubmittableExtrinsic<ApiType>,
                 [Compact<u64>]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
+        txPause: {
+            /**
+             * Pause a call.
+             *
+             * Can only be called by [`Config::PauseOrigin`].
+             * Emits an [`Event::CallPaused`] event on success.
+             **/
+            pause: AugmentedSubmittable<
+                (
+                    fullName: ITuple<[Bytes, Bytes]> | [Bytes | string | Uint8Array, Bytes | string | Uint8Array],
+                ) => SubmittableExtrinsic<ApiType>,
+                [ITuple<[Bytes, Bytes]>]
+            >;
+            /**
+             * Un-pause a call.
+             *
+             * Can only be called by [`Config::UnpauseOrigin`].
+             * Emits an [`Event::CallUnpaused`] event on success.
+             **/
+            unpause: AugmentedSubmittable<
+                (
+                    ident: ITuple<[Bytes, Bytes]> | [Bytes | string | Uint8Array, Bytes | string | Uint8Array],
+                ) => SubmittableExtrinsic<ApiType>,
+                [ITuple<[Bytes, Bytes]>]
             >;
             /**
              * Generic tx

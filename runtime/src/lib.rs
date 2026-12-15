@@ -10,6 +10,9 @@ extern crate alloc;
 #[cfg(feature = "std")]
 include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 
+mod check_sender;
+mod evm_origin;
+pub use check_sender::CheckSender;
 mod output;
 
 pub use frame_support::traits::EqualPrivilegeOnly;
@@ -23,7 +26,8 @@ use sp_runtime::{
         NumberFor, One, OpaqueKeys, PostDispatchInfoOf, StaticLookup, Verify,
     },
     transaction_validity::{
-        TransactionPriority, TransactionSource, TransactionValidity, TransactionValidityError,
+        InvalidTransaction, TransactionPriority, TransactionSource, TransactionValidity,
+        TransactionValidityError,
     },
     ApplyExtrinsicResult, ConsensusEngineId, MultiAddress, MultiSignature, Perbill, Permill,
     SaturatedConversion,
@@ -36,8 +40,8 @@ use frame_support::weights::{constants::ParityDbWeight as RuntimeDbWeight, Weigh
 use frame_support::{
     construct_runtime, parameter_types,
     traits::{
-        ConstU128, ConstU32, ConstU8, FindAuthor, InstanceFilter, KeyOwnerProofSystem, OnFinalize,
-        OnTimestampSet,
+        ConstU128, ConstU32, ConstU8, Contains, FindAuthor, GetCallMetadata, InsideBoth,
+        InstanceFilter, KeyOwnerProofSystem, OnFinalize, OnTimestampSet, PalletInfoAccess,
     },
     weights::{
         constants::WEIGHT_REF_TIME_PER_MILLIS, constants::WEIGHT_REF_TIME_PER_NANOS,
@@ -79,9 +83,6 @@ mod precompiles;
 pub use precompiles::{used_addresses, GluwaPrecompiles};
 
 mod migrations;
-
-mod signer_checks;
-pub use signer_checks::{CheckSignerKey, EnsureAddressTruncatedNonZero};
 
 /// Type of block number.
 pub type BlockNumber = u32;
@@ -285,8 +286,9 @@ impl frame_system::Config for Runtime {
     type PostInherents = ();
     type PostTransactions = ();
     type RuntimeTask = RuntimeTask;
-    /// The basic call filter to use in dispatchable.
-    type BaseCallFilter = frame_support::traits::Everything;
+    /// Calls are dispatchable unless safe mode is on (only exempt pallets pass) or the call is
+    /// paused with `TxPause`. Root calls bypass the filter.
+    type BaseCallFilter = InsideBoth<SafeMode, TxPause>;
     /// Block & extrinsics weights: base values and limits.
     type BlockWeights = BlockWeights;
     /// The maximum length of a block (in bytes).
@@ -450,12 +452,139 @@ impl pallet_sudo::Config for Runtime {
     type WeightInfo = pallet_sudo::weights::SubstrateWeight<Self>;
 }
 
+/// Whether a pallet stays callable during maintenance: neither safe mode nor `TxPause` blocks it.
+///
+/// These keep blocks produced and finalized and the admin path open. Inherent and unsigned calls
+/// go through the call filter like signed ones:
+/// - the mandatory inherents (`Timestamp`, `DynamicFee`): a filtered inherent halts the chain, and
+///   safe mode can then neither expire nor be exited;
+/// - `ImOnline` heartbeats, else validators look offline and get slashed;
+/// - `Babe` and `Grandpa` equivocation reports, and `Session` keys;
+/// - `System` (authorized upgrades), `Sudo` and the maintenance pallets themselves;
+/// - `Multisig`, which the sudo key signs through.
+///
+/// Maintenance operators can pause calls, and a pause never expires, so whatever the sudo key
+/// signs through must be listed here, or a rogue operator could lock root out. Add `Proxy` if
+/// the sudo key ever moves behind one.
+pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
+    [
+        <System as PalletInfoAccess>::name(),
+        <Timestamp as PalletInfoAccess>::name(),
+        <DynamicFee as PalletInfoAccess>::name(),
+        <Babe as PalletInfoAccess>::name(),
+        <Grandpa as PalletInfoAccess>::name(),
+        <ImOnline as PalletInfoAccess>::name(),
+        <Session as PalletInfoAccess>::name(),
+        <Sudo as PalletInfoAccess>::name(),
+        <Multisig as PalletInfoAccess>::name(),
+        <SafeMode as PalletInfoAccess>::name(),
+        <TxPause as PalletInfoAccess>::name(),
+        <MaintenanceOperators as PalletInfoAccess>::name(),
+    ]
+    .iter()
+    .any(|name| name.as_bytes() == pallet_name)
+}
+
+/// Calls safe mode lets through: the exempt pallets, plus attestation commits so attestation
+/// keeps up with the source chains while user transactions are stopped. `TxPause` can still
+/// pause the commits.
+pub struct SafeModeWhitelist;
+impl Contains<RuntimeCall> for SafeModeWhitelist {
+    fn contains(call: &RuntimeCall) -> bool {
+        matches!(
+            call,
+            RuntimeCall::Attestation(pallet_attestation::Call::commit_attestation { .. })
+        ) || is_maintenance_exempt(call.get_call_metadata().pallet_name.as_bytes())
+    }
+}
+
+/// Calls `TxPause` refuses to pause.
+pub struct TxPauseWhitelist;
+impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelist {
+    fn contains((pallet_name, _): &pallet_tx_pause::RuntimeCallNameOf<Runtime>) -> bool {
+        is_maintenance_exempt(pallet_name)
+    }
+}
+
+parameter_types! {
+    /// How long safe mode stays on after `force_enter`, and how much root's `force_extend` adds.
+    /// It lifts itself when the time runs out, so a halt an operator starts ends without root
+    /// unless the operator enters it again.
+    pub const SafeModeDuration: BlockNumber = DAYS;
+    pub const MaxMaintenanceOperators: u32 = 3;
+}
+
+/// Accounts that may run maintenance mode besides root. Root manages the list.
+///
+/// Kept apart from `Operators`: halting the network is a separate privilege from attestation
+/// admin, so holding an `Operators` key does not let anyone stop the chain.
+type MaintenanceOperatorsInstance = pallet_membership::Instance2;
+impl pallet_membership::Config<MaintenanceOperatorsInstance> for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type AddOrigin = frame_system::EnsureRoot<AccountId>;
+    type RemoveOrigin = frame_system::EnsureRoot<AccountId>;
+    type SwapOrigin = frame_system::EnsureRoot<AccountId>;
+    type ResetOrigin = frame_system::EnsureRoot<AccountId>;
+    type PrimeOrigin = frame_system::EnsureNever<AccountId>;
+    type MembershipInitialized = ();
+    type MembershipChanged = ();
+    type MaxMembers = MaxMaintenanceOperators;
+    type WeightInfo = pallet_membership::weights::SubstrateWeight<Self>;
+}
+
+/// Root or a `MaintenanceOperators` member: may enter safe mode and pause calls. Only root extends
+/// safe mode or lifts a halt (safe mode exit, tx-pause unpause), so an operator can stop the
+/// network but never reopen it or keep it stopped past `SafeModeDuration` in one go.
+type EnsureRootOrMaintenanceOperator = frame_support::traits::EitherOfDiverse<
+    frame_system::EnsureRoot<AccountId>,
+    frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
+>;
+
+/// [`EnsureRootOrMaintenanceOperator`] for safe mode's `force_enter`, which takes the duration as
+/// the origin's success value.
+type EnsureRootOrMaintenanceOperatorForSafeMode = frame_support::traits::EitherOf<
+    frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>,
+    frame_support::traits::MapSuccess<
+        frame_system::EnsureSignedBy<MaintenanceOperators, AccountId>,
+        sp_runtime::traits::Replace<SafeModeDuration>,
+    >,
+>;
+
+impl pallet_safe_mode::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type Currency = Balances;
+    type RuntimeHoldReason = RuntimeHoldReason;
+    type WhitelistedCalls = SafeModeWhitelist;
+    type EnterDuration = SafeModeDuration;
+    type ExtendDuration = SafeModeDuration;
+    // No deposits: nobody outside root and the maintenance operators can enter or extend.
+    type EnterDepositAmount = ();
+    type ExtendDepositAmount = ();
+    type ReleaseDelay = ();
+    type ForceEnterOrigin = EnsureRootOrMaintenanceOperatorForSafeMode;
+    type ForceExtendOrigin = frame_system::EnsureRootWithSuccess<AccountId, SafeModeDuration>;
+    type ForceExitOrigin = frame_system::EnsureRoot<AccountId>;
+    type ForceDepositOrigin = frame_system::EnsureRoot<AccountId>;
+    type Notify = ();
+    type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_tx_pause::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type RuntimeCall = RuntimeCall;
+    type PauseOrigin = EnsureRootOrMaintenanceOperator;
+    type UnpauseOrigin = frame_system::EnsureRoot<AccountId>;
+    type WhitelistedCalls = TxPauseWhitelist;
+    type MaxNameLen = ConstU32<256>;
+    type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
+}
+
 impl pallet_evm_chain_id::Config for Runtime {}
 
 /// Block author as seen by the EVM (COINBASE, block beneficiary, priority-fee recipient).
 ///
 /// The BABE author index is resolved to the validator's stash, and the stash's first 20 bytes are
-/// used as the address. That is the address `EnsureAddressTruncatedNonZero` lets the stash
+/// used as the address. That is the address `EnsureAddressTruncatedRestricted` lets the stash
 /// withdraw from with `pallet_evm::withdraw`, so priority fees and value sent to COINBASE stay
 /// with the validator. It does not depend on session keys, so it is unchanged across key rotation.
 pub struct FindAuthorTruncated<F>(PhantomData<F>);
@@ -524,8 +653,11 @@ impl pallet_evm::Config for Runtime {
     type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
     type WeightPerGas = WeightPerGas;
     type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
-    type CallOrigin = EnsureAddressTruncatedNonZero;
-    type WithdrawOrigin = EnsureAddressTruncatedNonZero;
+    /// `EVM.call`, `EVM.create` and `EVM.create2` are Root only: the EVM is reached by signed
+    /// accounts only through Ethereum transactions, so only an Ethereum signature acts as an
+    /// EVM address.
+    type CallOrigin = pallet_evm::EnsureAddressRoot<AccountId>;
+    type WithdrawOrigin = evm_origin::EnsureAddressTruncatedRestricted;
     type AddressMapping = AddressMapping;
     type Currency = Balances;
     type PrecompilesType = GluwaPrecompiles<Self>;
@@ -845,6 +977,24 @@ impl pallet_utility::Config for Runtime {
     type RuntimeCall = RuntimeCall;
     type RuntimeEvent = RuntimeEvent;
     type WeightInfo = ();
+}
+
+parameter_types! {
+    // Reserved from the account that opens a multisig operation, refunded on execution/cancel.
+    pub const MultisigDepositBase: Balance = 10 * CENTS;
+    pub const MultisigDepositFactor: Balance = CENTS;
+    pub const MaxSignatories: u32 = 20;
+}
+
+impl pallet_multisig::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type RuntimeCall = RuntimeCall;
+    type Currency = Balances;
+    type DepositBase = MultisigDepositBase;
+    type DepositFactor = MultisigDepositFactor;
+    type MaxSignatories = MaxSignatories;
+    type WeightInfo = pallet_multisig::weights::SubstrateWeight<Runtime>;
+    type BlockNumberProvider = frame_system::Pallet<Runtime>;
 }
 
 parameter_types! {
@@ -1223,6 +1373,12 @@ construct_runtime!(
         Operators: pallet_membership::<Instance1>,
 
         MultiBlockMigrations: pallet_migrations,
+
+        // Keep new pallets at the end: indices are implicit, inserting earlier shifts them.
+        Multisig: pallet_multisig,
+        SafeMode: pallet_safe_mode,
+        TxPause: pallet_tx_pause,
+        MaintenanceOperators: pallet_membership::<Instance2>,
     }
 );
 
@@ -1263,8 +1419,7 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 /// The SignedExtension to the basic transaction logic.
 pub type SignedExtra = (
-    frame_system::CheckNonZeroSender<Runtime>,
-    CheckSignerKey<Runtime>,
+    CheckSender<Runtime>,
     frame_system::CheckSpecVersion<Runtime>,
     frame_system::CheckTxVersion<Runtime>,
     frame_system::CheckGenesis<Runtime>,
@@ -1329,6 +1484,11 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         len: usize,
     ) -> Option<TransactionValidity> {
         match self {
+            RuntimeCall::Ethereum(_)
+                if !<Runtime as frame_system::Config>::BaseCallFilter::contains(self) =>
+            {
+                Some(Err(InvalidTransaction::Call.into()))
+            }
             RuntimeCall::Ethereum(call) => call.validate_self_contained(info, dispatch_info, len),
             _ => None,
         }
@@ -1341,6 +1501,11 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
         len: usize,
     ) -> Option<Result<(), TransactionValidityError>> {
         match self {
+            RuntimeCall::Ethereum(_)
+                if !<Runtime as frame_system::Config>::BaseCallFilter::contains(self) =>
+            {
+                Some(Err(InvalidTransaction::Call.into()))
+            }
             RuntimeCall::Ethereum(call) => {
                 call.pre_dispatch_self_contained(info, dispatch_info, len)
             }
@@ -2246,7 +2411,7 @@ mod tests {
             AuthorityId, BABE_ENGINE_ID,
         };
         use sp_core::{sr25519, H160, U256};
-        use sp_runtime::{AccountId32, BuildStorage, DigestItem, DispatchError};
+        use sp_runtime::{AccountId32, BuildStorage, DigestItem};
 
         const GWEI: u128 = 1_000_000_000;
         const INITIAL: u128 = 10 * 1_000_000_000_000_000_000;
@@ -2269,7 +2434,7 @@ mod tests {
             AuthorityId::from(sr25519::Public::from_raw([seed; 32]))
         }
 
-        /// The stash's truncated EVM address, which `EnsureAddressTruncatedNonZero` lets it withdraw from.
+        /// The stash's truncated EVM address, which `EnsureAddressTruncatedRestricted` lets it withdraw from.
         fn stash_evm_address() -> H160 {
             H160::from_slice(&AsRef::<[u8; 32]>::as_ref(&stash())[0..20])
         }
@@ -2456,33 +2621,6 @@ mod tests {
                 assert!(result.is_err());
                 assert_eq!(Balances::balance(&zero_account), GWEI);
                 assert_eq!(Balances::balance(&zero_prefixed()), 0);
-            });
-        }
-
-        #[test]
-        fn zero_address_cannot_call() {
-            new_test_ext().execute_with(|| {
-                let call = |origin: AccountId32, source: H160| {
-                    EVM::call(
-                        RuntimeOrigin::signed(origin),
-                        source,
-                        H160::repeat_byte(0xBB),
-                        vec![],
-                        U256::zero(),
-                        TRANSFER_GAS,
-                        U256::from(base_fee()),
-                        None,
-                        None,
-                        vec![],
-                        vec![],
-                    )
-                };
-
-                let refused = call(zero_prefixed(), H160::zero()).unwrap_err();
-                assert_eq!(refused.error, DispatchError::BadOrigin);
-                // Control: a matching non-zero origin gets past the origin check.
-                let control = call(stash(), stash_evm_address());
-                assert!(!matches!(control, Err(e) if e.error == DispatchError::BadOrigin));
             });
         }
     }
@@ -3015,6 +3153,725 @@ mod grandpa_equivocation_tests {
 
             assert_eq!(grandpa_offences(), 0);
             assert!(Session::disabled_validators().is_empty());
+        });
+    }
+}
+
+#[cfg(test)]
+mod multisig_tests {
+    use super::{
+        Balances, MultiBlockMigrations, Multisig, MultisigDepositBase, MultisigDepositFactor,
+        Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin, Sudo, System,
+    };
+    use frame_support::{
+        assert_noop, assert_ok,
+        dispatch::{GetDispatchInfo, Pays},
+        traits::PalletInfoAccess,
+    };
+    use parity_scale_codec::Encode;
+    use sp_core::{storage::well_known_keys, H256};
+    use sp_runtime::{
+        traits::{Hash, ValidateUnsigned},
+        transaction_validity::TransactionSource,
+        AccountId32, BuildStorage,
+    };
+
+    const THRESHOLD: u16 = 2;
+
+    fn alice() -> AccountId32 {
+        AccountId32::new([1; 32])
+    }
+    fn bob() -> AccountId32 {
+        AccountId32::new([2; 32])
+    }
+    fn charlie() -> AccountId32 {
+        AccountId32::new([3; 32])
+    }
+
+    fn signers() -> Vec<AccountId32> {
+        vec![alice(), bob(), charlie()]
+    }
+
+    /// The other signatories as `as_multi` wants them: sorted, without `who`.
+    fn others(who: &AccountId32) -> Vec<AccountId32> {
+        let mut others: Vec<_> = signers().into_iter().filter(|s| s != who).collect();
+        others.sort();
+        others
+    }
+
+    fn multisig() -> AccountId32 {
+        Multisig::multi_account_id(&signers(), THRESHOLD)
+    }
+
+    /// Alice, Bob and Charlie are funded; the sudo key is their 2-of-3 multisig, which has no
+    /// balance of its own.
+    fn new_test_ext() -> sp_io::TestExternalities {
+        let mut storage = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap();
+        pallet_balances::GenesisConfig::<Runtime> {
+            balances: signers()
+                .into_iter()
+                .map(|s| (s, 1_000 * super::CTC))
+                .collect(),
+            ..Default::default()
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        pallet_sudo::GenesisConfig::<Runtime> {
+            key: Some(multisig()),
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        let mut ext = sp_io::TestExternalities::new(storage);
+        ext.execute_with(|| System::set_block_number(1));
+        ext
+    }
+
+    fn authorize_upgrade_as_root(code_hash: H256) -> RuntimeCall {
+        RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(RuntimeCall::System(frame_system::Call::authorize_upgrade {
+                code_hash,
+            })),
+        })
+    }
+
+    /// Alice opens the operation and Bob's approval executes it. Returns the call hash.
+    fn execute_as_multisig(call: RuntimeCall) -> [u8; 32] {
+        let call_hash = sp_core::blake2_256(&call.encode());
+        let max_weight = call.get_dispatch_info().call_weight;
+        assert_ok!(Multisig::as_multi(
+            RuntimeOrigin::signed(alice()),
+            THRESHOLD,
+            others(&alice()),
+            None,
+            Box::new(call.clone()),
+            max_weight,
+        ));
+        let timepoint = pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash)
+            .expect("operation is pending")
+            .when;
+        assert_ok!(Multisig::as_multi(
+            RuntimeOrigin::signed(bob()),
+            THRESHOLD,
+            others(&bob()),
+            Some(timepoint),
+            Box::new(call),
+            max_weight,
+        ));
+        call_hash
+    }
+
+    fn upgrade_authorized(code_hash: H256) -> bool {
+        System::events().iter().any(|r| {
+            r.event
+                == RuntimeEvent::System(frame_system::Event::UpgradeAuthorized {
+                    code_hash,
+                    check_version: true,
+                })
+        })
+    }
+
+    /// Safe mode and `TxPause` must never cut root off: the multisig that holds the sudo key
+    /// stays callable while safe mode is on, and nobody can pause it.
+    #[test]
+    fn sudo_via_multisig_survives_safe_mode_and_tx_pause() {
+        use frame_support::{dispatch::DispatchInfo, traits::Contains};
+        use sp_runtime::traits::DispatchTransaction;
+
+        new_test_ext().execute_with(|| {
+            assert_ok!(super::SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(super::SafeMode::is_entered());
+
+            // The pool accepts the signatories' `as_multi` instead of refusing it as filtered.
+            let code_hash = H256::repeat_byte(0x55);
+            let inner = authorize_upgrade_as_root(code_hash);
+            let open = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+                threshold: THRESHOLD,
+                other_signatories: others(&alice()),
+                maybe_timepoint: None,
+                call: Box::new(inner.clone()),
+                max_weight: inner.get_dispatch_info().call_weight,
+            });
+            assert!(<Runtime as frame_system::Config>::BaseCallFilter::contains(
+                &open
+            ));
+            assert_ok!(super::CheckSender::<Runtime>::new().validate_only(
+                RuntimeOrigin::signed(alice()),
+                &open,
+                &DispatchInfo::default(),
+                0,
+                TransactionSource::External,
+                0,
+            ));
+
+            // And the operation goes all the way through to root.
+            execute_as_multisig(inner);
+            assert!(upgrade_authorized(code_hash));
+
+            for call in ["as_multi", "approve_as_multi", "cancel_as_multi"] {
+                let name = (
+                    b"Multisig".to_vec().try_into().unwrap(),
+                    call.as_bytes().to_vec().try_into().unwrap(),
+                );
+                assert_noop!(
+                    super::TxPause::pause(RuntimeOrigin::root(), name),
+                    pallet_tx_pause::Error::<Runtime>::Unpausable
+                );
+            }
+        });
+    }
+
+    /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
+    /// shift every later pallet and break the encoded calls and events clients rely on.
+    /// `MultiBlockMigrations` is the last pallet live chains already have: pinning it catches an
+    /// insertion anywhere before it, and new pallets are checked relative to it.
+    #[test]
+    fn multisig_is_appended_after_existing_pallets() {
+        assert_eq!(<MultiBlockMigrations as PalletInfoAccess>::index(), 29);
+        assert_eq!(
+            <Multisig as PalletInfoAccess>::index(),
+            <MultiBlockMigrations as PalletInfoAccess>::index() + 1
+        );
+    }
+
+    #[test]
+    fn two_of_three_multisig_dispatches_sudo_calls() {
+        new_test_ext().execute_with(|| {
+            let code_hash = H256::repeat_byte(0xC0);
+            let call = authorize_upgrade_as_root(code_hash);
+            let call_hash = sp_core::blake2_256(&call.encode());
+            let max_weight = call.get_dispatch_info().call_weight;
+
+            // First approval: opens the operation and reserves the deposit, executes nothing.
+            assert_ok!(Multisig::as_multi(
+                RuntimeOrigin::signed(alice()),
+                THRESHOLD,
+                others(&alice()),
+                None,
+                Box::new(call.clone()),
+                max_weight,
+            ));
+            assert!(!upgrade_authorized(code_hash));
+            assert_eq!(
+                Balances::reserved_balance(alice()),
+                MultisigDepositBase::get() + MultisigDepositFactor::get() * u128::from(THRESHOLD),
+            );
+
+            // Second approval reaches the threshold and dispatches the call as the sudo key.
+            let timepoint = pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash)
+                .expect("operation is pending")
+                .when;
+            assert_ok!(Multisig::as_multi(
+                RuntimeOrigin::signed(bob()),
+                THRESHOLD,
+                others(&bob()),
+                Some(timepoint),
+                Box::new(call),
+                max_weight,
+            ));
+
+            System::assert_has_event(RuntimeEvent::Multisig(
+                pallet_multisig::Event::MultisigExecuted {
+                    approving: bob(),
+                    timepoint,
+                    multisig: multisig(),
+                    call_hash,
+                    result: Ok(()),
+                },
+            ));
+            System::assert_has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+                sudo_result: Ok(()),
+            }));
+            assert!(upgrade_authorized(code_hash));
+            assert!(pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash).is_none());
+            assert_eq!(Balances::reserved_balance(alice()), 0);
+        });
+    }
+
+    /// The recommended upgrade flow: the multisig authorizes a code hash through sudo, then anyone
+    /// supplies the code, unsigned or signed, without paying a fee. The hash is authorized without
+    /// version checks because a unit test has no wasm with a higher spec version; the
+    /// runtime-upgrade workflow covers the checked path.
+    #[test]
+    fn multisig_authorized_upgrade_is_applied_without_a_fee() {
+        new_test_ext().execute_with(|| {
+            let code = b"not a real runtime".to_vec();
+            let code_hash = <Runtime as frame_system::Config>::Hashing::hash(&code);
+            let apply = frame_system::Call::apply_authorized_upgrade { code: code.clone() };
+
+            execute_as_multisig(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(RuntimeCall::System(
+                    frame_system::Call::authorize_upgrade_without_checks { code_hash },
+                )),
+            }));
+            System::assert_has_event(RuntimeEvent::System(
+                frame_system::Event::UpgradeAuthorized {
+                    code_hash,
+                    check_version: false,
+                },
+            ));
+
+            // The pool accepts the code from an unsigned extrinsic.
+            assert_ok!(System::validate_unsigned(
+                TransactionSource::External,
+                &apply
+            ));
+
+            // A signed submitter, who is not a signer, pays nothing.
+            let dave = AccountId32::new([4; 32]);
+            let applied =
+                System::apply_authorized_upgrade(RuntimeOrigin::signed(dave), code.clone())
+                    .expect("authorized code is applied");
+            assert_eq!(applied.pays_fee, Pays::No);
+            System::assert_has_event(RuntimeEvent::System(frame_system::Event::CodeUpdated));
+            assert_eq!(
+                frame_support::storage::unhashed::get_raw(well_known_keys::CODE),
+                Some(code)
+            );
+
+            // The authorization is used up.
+            assert!(System::validate_unsigned(TransactionSource::External, &apply).is_err());
+        });
+    }
+
+    /// A sudo call that fails still completes the multisig operation: it is cleared and the
+    /// deposit is returned, and the failure shows in `Sudid`.
+    #[test]
+    fn a_failing_sudo_call_clears_the_operation_and_refunds_the_deposit() {
+        new_test_ext().execute_with(|| {
+            // Dave holds nothing, so moving his funds fails even with root.
+            let failing = RuntimeCall::Balances(pallet_balances::Call::force_transfer {
+                source: AccountId32::new([4; 32]).into(),
+                dest: alice().into(),
+                value: super::CTC,
+            });
+            let call_hash = execute_as_multisig(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(failing),
+            }));
+
+            assert!(System::events().iter().any(|r| matches!(
+                r.event,
+                RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+                    sudo_result: Err(_)
+                })
+            )));
+            assert!(pallet_multisig::Multisigs::<Runtime>::get(multisig(), call_hash).is_none());
+            assert_eq!(Balances::reserved_balance(alice()), 0);
+        });
+    }
+
+    #[test]
+    fn a_single_signer_is_not_the_sudo_key() {
+        new_test_ext().execute_with(|| {
+            let remark = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+            assert_noop!(
+                Sudo::sudo(RuntimeOrigin::signed(alice()), Box::new(remark)),
+                pallet_sudo::Error::<Runtime>::RequireSudo,
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::{
+        Attestation, CheckSender, MaintenanceOperators, Multisig, Runtime, RuntimeCall,
+        RuntimeOrigin, SafeMode, SafeModeDuration, System, TxPause, CTC,
+    };
+    use fp_self_contained::SelfContainedCall;
+    use frame_support::{
+        assert_noop, assert_ok,
+        dispatch::{DispatchInfo, GetDispatchInfo},
+        traits::{Contains, Hooks, PalletInfoAccess},
+    };
+    use parity_scale_codec::Decode;
+    use sp_core::{H160, H256, U256};
+    use sp_runtime::{
+        traits::{DispatchTransaction, Dispatchable},
+        transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
+        AccountId32, BuildStorage, DispatchError,
+    };
+
+    type Filter = <Runtime as frame_system::Config>::BaseCallFilter;
+
+    fn alice() -> AccountId32 {
+        AccountId32::new([1; 32])
+    }
+
+    fn new_test_ext() -> sp_io::TestExternalities {
+        let mut storage = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap();
+        pallet_balances::GenesisConfig::<Runtime> {
+            balances: vec![(alice(), 1_000 * CTC)],
+            ..Default::default()
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        let mut ext = sp_io::TestExternalities::new(storage);
+        ext.execute_with(|| System::set_block_number(1));
+        ext
+    }
+
+    fn transfer() -> RuntimeCall {
+        RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+            dest: AccountId32::new([2; 32]).into(),
+            value: CTC,
+        })
+    }
+
+    fn name(pallet: &str, call: &str) -> pallet_tx_pause::RuntimeCallNameOf<Runtime> {
+        (
+            pallet.as_bytes().to_vec().try_into().unwrap(),
+            call.as_bytes().to_vec().try_into().unwrap(),
+        )
+    }
+
+    /// An Ethereum transaction with a well-formed but meaningless signature: the filter guard
+    /// runs before the signature is used.
+    fn eth_transact() -> RuntimeCall {
+        let signature = ethereum::legacy::TransactionSignature::new(
+            27,
+            H256::repeat_byte(1),
+            H256::repeat_byte(1),
+        )
+        .unwrap();
+        let transaction = ethereum::TransactionV3::Legacy(ethereum::LegacyTransaction {
+            nonce: U256::zero(),
+            gas_price: U256::from(1_000_000_000u64),
+            gas_limit: U256::from(21_000u64),
+            action: ethereum::TransactionAction::Call(H160::repeat_byte(0xBB)),
+            value: U256::zero(),
+            input: vec![],
+            signature,
+        });
+        RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction })
+    }
+
+    fn eth_rejected_as_filtered(call: &RuntimeCall) -> bool {
+        let info = call.get_dispatch_info();
+        let filtered = Some(Err(TransactionValidityError::Invalid(
+            InvalidTransaction::Call,
+        )));
+        let validate = call
+            .validate_self_contained(&H160::repeat_byte(0xAA), &info, 0)
+            .map(|v| v.map(|_| ()));
+        let pre_dispatch = call.pre_dispatch_self_contained(&H160::repeat_byte(0xAA), &info, 0);
+        assert_eq!(validate == filtered, pre_dispatch == filtered);
+        pre_dispatch == filtered
+    }
+
+    /// Indices are implicit in `construct_runtime!`, so a pallet inserted before the end would
+    /// shift every later pallet and break the encoded calls and events clients rely on.
+    /// `multisig_is_appended_after_existing_pallets` pins `Multisig`; these follow it.
+    #[test]
+    fn maintenance_pallets_are_appended_after_existing_pallets() {
+        let last = <Multisig as PalletInfoAccess>::index();
+        assert_eq!(<SafeMode as PalletInfoAccess>::index(), last + 1);
+        assert_eq!(<TxPause as PalletInfoAccess>::index(), last + 2);
+        assert_eq!(
+            <MaintenanceOperators as PalletInfoAccess>::index(),
+            last + 3
+        );
+    }
+
+    #[test]
+    fn outsiders_cannot_enter_safe_mode() {
+        new_test_ext().execute_with(|| {
+            let alice = RuntimeOrigin::signed(alice());
+            assert_noop!(
+                SafeMode::force_enter(alice.clone()),
+                DispatchError::BadOrigin
+            );
+            // No deposit is configured, so nobody can enter by bonding funds.
+            assert_noop!(
+                SafeMode::enter(alice),
+                pallet_safe_mode::Error::<Runtime>::NotConfigured
+            );
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(SafeMode::is_entered());
+        });
+    }
+
+    #[test]
+    fn safe_mode_blocks_user_calls_but_keeps_consensus_and_admin_calls() {
+        new_test_ext().execute_with(|| {
+            assert!(Filter::contains(&transfer()));
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+            assert!(!Filter::contains(&transfer()));
+            assert_noop!(
+                transfer().dispatch(RuntimeOrigin::signed(alice())),
+                frame_system::Error::<Runtime>::CallFiltered
+            );
+            for exempt in [
+                RuntimeCall::Timestamp(pallet_timestamp::Call::set { now: 1 }),
+                RuntimeCall::DynamicFee(pallet_dynamic_fee::Call::note_min_gas_price_target {
+                    target: U256::one(),
+                }),
+                RuntimeCall::System(frame_system::Call::remark { remark: vec![] }),
+                RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                    call: Box::new(transfer()),
+                }),
+            ] {
+                assert!(Filter::contains(&exempt), "{exempt:?} must stay callable");
+            }
+            for pallet in ["ImOnline", "Babe", "Grandpa", "Session"] {
+                assert!(super::is_maintenance_exempt(pallet.as_bytes()));
+            }
+        });
+    }
+
+    #[test]
+    fn safe_mode_lifts_itself_when_the_duration_runs_out() {
+        new_test_ext().execute_with(|| {
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            let until = 1 + SafeModeDuration::get();
+
+            SafeMode::on_initialize(until);
+            assert!(SafeMode::is_entered());
+
+            SafeMode::on_initialize(until + 1);
+            assert!(!SafeMode::is_entered());
+            assert!(Filter::contains(&transfer()));
+        });
+    }
+
+    #[test]
+    fn tx_pause_blocks_one_call_and_refuses_exempt_pallets() {
+        new_test_ext().execute_with(|| {
+            assert_noop!(
+                TxPause::pause(
+                    RuntimeOrigin::signed(alice()),
+                    name("Balances", "transfer_keep_alive")
+                ),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(!Filter::contains(&transfer()));
+            assert!(Filter::contains(&RuntimeCall::Balances(
+                pallet_balances::Call::transfer_allow_death {
+                    dest: AccountId32::new([2; 32]).into(),
+                    value: CTC,
+                }
+            )));
+
+            for pallet in [
+                "Sudo",
+                "Multisig",
+                "Timestamp",
+                "DynamicFee",
+                "ImOnline",
+                "SafeMode",
+            ] {
+                assert_noop!(
+                    TxPause::pause(RuntimeOrigin::root(), name(pallet, "any")),
+                    pallet_tx_pause::Error::<Runtime>::Unpausable
+                );
+            }
+
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(Filter::contains(&transfer()));
+        });
+    }
+
+    /// Ethereum transactions pay their fee inside the dispatch, so one the filter refuses at
+    /// dispatch would be included for free. The pool and block builder must refuse it instead.
+    #[test]
+    fn filtered_ethereum_transactions_are_rejected_before_inclusion() {
+        new_test_ext().execute_with(|| {
+            let call = eth_transact();
+            assert!(!eth_rejected_as_filtered(&call));
+
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Ethereum", "transact")
+            ));
+            assert!(eth_rejected_as_filtered(&call));
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Ethereum", "transact")
+            ));
+            assert!(!eth_rejected_as_filtered(&call));
+
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(eth_rejected_as_filtered(&call));
+        });
+    }
+
+    fn operator() -> AccountId32 {
+        AccountId32::new([7; 32])
+    }
+
+    #[test]
+    fn only_root_manages_maintenance_operators() {
+        new_test_ext().execute_with(|| {
+            assert_noop!(
+                MaintenanceOperators::add_member(RuntimeOrigin::signed(alice()), operator().into()),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(MaintenanceOperators::add_member(
+                RuntimeOrigin::root(),
+                operator().into()
+            ));
+            assert!(MaintenanceOperators::contains(&operator()));
+        });
+    }
+
+    #[test]
+    fn maintenance_operators_run_safe_mode_and_tx_pause() {
+        new_test_ext().execute_with(|| {
+            let op = RuntimeOrigin::signed(operator());
+            // Not a member yet.
+            assert_noop!(SafeMode::force_enter(op.clone()), DispatchError::BadOrigin);
+            assert_noop!(
+                TxPause::pause(op.clone(), name("Balances", "transfer_keep_alive")),
+                DispatchError::BadOrigin
+            );
+
+            assert_ok!(MaintenanceOperators::add_member(
+                RuntimeOrigin::root(),
+                operator().into()
+            ));
+
+            assert_ok!(SafeMode::force_enter(op.clone()));
+            assert_eq!(
+                pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+                Some(1 + SafeModeDuration::get())
+            );
+            // Only root extends, so an operator cannot stretch a halt indefinitely.
+            assert_noop!(SafeMode::force_extend(op.clone()), DispatchError::BadOrigin);
+            assert_ok!(SafeMode::force_extend(RuntimeOrigin::root()));
+            assert_eq!(
+                pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+                Some(1 + 2 * SafeModeDuration::get())
+            );
+            // Only root ends safe mode early, so an operator cannot undo one root entered.
+            assert_noop!(SafeMode::force_exit(op.clone()), DispatchError::BadOrigin);
+            assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
+            assert!(!SafeMode::is_entered());
+
+            assert_ok!(TxPause::pause(
+                op.clone(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(!Filter::contains(&transfer()));
+            // Members cannot pause the admin path either.
+            assert_noop!(
+                TxPause::pause(op.clone(), name("Sudo", "sudo")),
+                pallet_tx_pause::Error::<Runtime>::Unpausable
+            );
+            assert_noop!(
+                TxPause::unpause(op.clone(), name("Balances", "transfer_keep_alive")),
+                DispatchError::BadOrigin
+            );
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert!(Filter::contains(&transfer()));
+
+            // Once removed, the account has no say.
+            assert_ok!(MaintenanceOperators::remove_member(
+                RuntimeOrigin::root(),
+                operator().into()
+            ));
+            assert_noop!(SafeMode::force_enter(op), DispatchError::BadOrigin);
+        });
+    }
+
+    #[test]
+    fn maintenance_operators_are_capped() {
+        new_test_ext().execute_with(|| {
+            for i in 0..super::MaxMaintenanceOperators::get() {
+                assert_ok!(MaintenanceOperators::add_member(
+                    RuntimeOrigin::root(),
+                    AccountId32::new([10 + i as u8; 32]).into()
+                ));
+            }
+            assert_noop!(
+                MaintenanceOperators::add_member(RuntimeOrigin::root(), operator().into()),
+                pallet_membership::Error::<Runtime, pallet_membership::Instance2>::TooManyMembers
+            );
+        });
+    }
+
+    /// A `commit_attestation` call. The contents do not matter to the filter, so it is decoded
+    /// from zeroes rather than built and signed.
+    fn commit_attestation() -> RuntimeCall {
+        let mut bytes = vec![<Attestation as PalletInfoAccess>::index() as u8, 9];
+        bytes.extend([0u8; 512]);
+        let call = RuntimeCall::decode(&mut &bytes[..]).unwrap();
+        assert!(matches!(
+            call,
+            RuntimeCall::Attestation(pallet_attestation::Call::commit_attestation { .. })
+        ));
+        call
+    }
+
+    #[test]
+    fn attestation_commits_pass_safe_mode_but_not_tx_pause() {
+        new_test_ext().execute_with(|| {
+            let commit = commit_attestation();
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert!(Filter::contains(&commit));
+            // Only the commit: other attestation calls stay blocked.
+            assert!(!Filter::contains(&RuntimeCall::Attestation(
+                pallet_attestation::Call::withdraw_unbonded {}
+            )));
+
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Attestation", "commit_attestation")
+            ));
+            assert!(!Filter::contains(&commit));
+        });
+    }
+
+    fn check_sender(call: &RuntimeCall) -> Result<(), TransactionValidityError> {
+        CheckSender::<Runtime>::new()
+            .validate_only(
+                RuntimeOrigin::signed(alice()),
+                call,
+                &DispatchInfo::default(),
+                0,
+                TransactionSource::External,
+                0,
+            )
+            .map(|_| ())
+    }
+
+    /// A signed call the filter refuses would be included and charged its fee only to fail with
+    /// `CallFiltered`. The pool and block builder refuse it instead.
+    #[test]
+    fn filtered_signed_calls_are_rejected_before_inclusion() {
+        new_test_ext().execute_with(|| {
+            let filtered = Err(InvalidTransaction::Call.into());
+            assert_ok!(check_sender(&transfer()));
+
+            assert_ok!(TxPause::pause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+            assert_eq!(check_sender(&transfer()), filtered);
+            assert_ok!(TxPause::unpause(
+                RuntimeOrigin::root(),
+                name("Balances", "transfer_keep_alive")
+            ));
+
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            assert_eq!(check_sender(&transfer()), filtered);
+            assert_ok!(check_sender(&RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+                call: Box::new(transfer()),
+            })));
+            assert_ok!(check_sender(&commit_attestation()));
         });
     }
 }

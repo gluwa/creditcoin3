@@ -3,8 +3,8 @@ use alloy::{
         constants::EMPTY_ROOT_HASH,
         proofs::ordered_trie_root_with_encoder,
         transaction::{Recovered, SignerRecoverable},
-        Block as ConsensusBlock, ReceiptEnvelope, Transaction as ConsensusTransaction, TxEnvelope,
-        TxReceipt,
+        Block as ConsensusBlock, Eip658Value, ReceiptEnvelope, Transaction as ConsensusTransaction,
+        TxEnvelope, TxReceipt,
     },
     eips::eip2718::{Decodable2718, Encodable2718 as _},
     hex::ToHexExt,
@@ -174,13 +174,23 @@ pub enum Error {
         block: BlockHash,
         receipts: BlockHash,
     },
-    #[error("Block {number} carries {count} {what}, above the limit of {limit}")]
+    #[error(
+        "Block {number} carries {count} {what}, above the limit of {limit}; if the source chain \
+         really produces blocks this large, raise this service's block limits"
+    )]
     BlockPayloadTooLarge {
         number: u64,
         what: &'static str,
         count: usize,
         limit: usize,
     },
+    #[error(
+        "Pre-Byzantium block {0}: the RPC peer served receipts with a post-state root and no \
+         execution status, so failed transactions cannot be told apart. The status has to come \
+         from a node that re-executed history (Erigon/Reth-style); a Geth-style node serves only \
+         the root, in both the JSON and the raw-RLP fetch modes"
+    )]
+    PreByzantiumStatusMissing(u64),
     #[error("Failed to get chain id, Error: {0}")]
     FailedToGetChainId(String),
     #[error("Ethereum RPC error {}", redact_bounded(&.0.to_string()))]
@@ -311,10 +321,11 @@ impl Error {
                 | Error::TransactionHashMismatch { .. }
                 | Error::DecreasingCumulativeGas { .. }
                 | Error::BlockPayloadTooLarge { .. }
+                | Error::PreByzantiumStatusMissing(_)
         )
     }
 
-    /// True when an HTTP reply was dropped for exceeding [`HTTP_MAX_RESPONSE_SIZE`]. The endpoint
+    /// True when an HTTP reply was dropped for exceeding [`BlockLimits::max_response_bytes`]. The endpoint
     /// answered, so another one may serve it. Not a block-payload inconsistency: the cap applies
     /// to every HTTP call, not only block fetches.
     pub fn is_oversized_response(&self) -> bool {
@@ -367,9 +378,10 @@ impl Error {
     /// without the `debug` namespace), it served bytes this client cannot decode, or the block
     /// holds a transaction this client cannot attest ([`Error::PostExecTransactionUnsupported`]).
     /// A node stores a block's bytes once, so a decode or sender-recovery failure repeats on every
-    /// attempt. A block fetch still tries the other endpoints, but stops once every endpoint
-    /// failed this way, and callers should fail rather than reconnect and fetch it again. The
-    /// post-exec error is raised while building the block, so the fetch gives up at the first
+    /// attempt. The same holds for [`Error::PreByzantiumStatusMissing`]: a node stores those
+    /// receipts one way. A block fetch still tries the other endpoints, but stops once every
+    /// endpoint failed this way, and callers should fail rather than reconnect and fetch it again.
+    /// The post-exec error is raised while building the block, so the fetch gives up at the first
     /// endpoint.
     pub fn is_unrecoverable(&self) -> bool {
         use alloy::transports::RpcError;
@@ -378,7 +390,8 @@ impl Error {
             | Error::RawReceiptDecode(..)
             | Error::SenderRecovery(..)
             | Error::FetchModeUnsupported { .. }
-            | Error::PostExecTransactionUnsupported { .. } => true,
+            | Error::PostExecTransactionUnsupported { .. }
+            | Error::PreByzantiumStatusMissing(_) => true,
             Error::EthError(RpcError::ErrorResp(payload)) => {
                 payload.code == JSON_RPC_METHOD_NOT_FOUND
             }
@@ -396,7 +409,8 @@ impl Error {
             | Error::SenderMismatch { number: n, .. }
             | Error::TransactionHashMismatch { number: n, .. }
             | Error::DecreasingCumulativeGas { number: n, .. }
-            | Error::BlockPayloadTooLarge { number: n, .. } => Some(*n),
+            | Error::BlockPayloadTooLarge { number: n, .. }
+            | Error::PreByzantiumStatusMissing(n) => Some(*n),
             Error::ReceiptTypeMismatch { block, .. } | Error::Deposit { block, .. } => Some(*block),
             _ => None,
         }
@@ -609,17 +623,60 @@ pub struct OrderedBlock {
 /// Ethereum mainnet chain id.
 const ETHEREUM_MAINNET_CHAIN_ID: u64 = 1;
 
-/// First block of the Byzantium hard fork on Ethereum mainnet. Before this height receipts carried
-/// a post-state root instead of a status byte; several RPC providers re-serialize these historical
-/// receipts in the modern (status) form, so a recomputed receipt root cannot match the canonical
-/// header root even when the data is otherwise sound.
+/// First block of the Byzantium hard fork on Ethereum mainnet. Before this height the consensus
+/// receipt carried a post-state root instead of a status byte (EIP-658), so whether a transaction
+/// failed is known only by executing it. Erigon/Reth-style nodes re-executed history and serve the
+/// real `status` (a failed transaction is `0x0`) without the root; Geth-style nodes serve only the
+/// root. The V1 leaf encodes the status, and alloy coerces a bare root to success, so a root-only
+/// payload would silently encode every failed transaction as successful.
 const ETHEREUM_BYZANTIUM_BLOCK: u64 = 4_370_000;
 
-/// Most transactions, and so receipts, accepted in one block. Real blocks hold a few thousand at
+/// Default for [`BlockLimits::max_transactions`]. Real blocks on Ethereum hold a few thousand at
 /// most; this only bounds the work one reply can cost (sender recovery, root computation).
 pub const MAX_BLOCK_TRANSACTIONS: usize = 50_000;
-/// Most logs accepted across the receipts of one block; bounds the same work.
+/// Default for [`BlockLimits::max_logs`]; bounds the same work.
 pub const MAX_BLOCK_LOGS: usize = 500_000;
+
+/// How large a source block, and an RPC reply carrying one, this process accepts.
+///
+/// A block over any limit is refused by every endpoint alike, so a real block over them can never
+/// be attested and the chain stops at it. The defaults fit Ethereum with wide margin; a chain with
+/// a much higher gas limit (where cheap logs can fill a block) needs them raised, deliberately,
+/// for every service that fetches its blocks: each limit is also a bound on the memory and CPU
+/// one reply can cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockLimits {
+    /// Most transactions, and so receipts, in one block.
+    pub max_transactions: usize,
+    /// Most logs across the receipts of one block.
+    pub max_logs: usize,
+    /// Largest RPC reply: an HTTP body, or a reassembled websocket message.
+    pub max_response_bytes: usize,
+}
+
+impl Default for BlockLimits {
+    fn default() -> Self {
+        Self {
+            max_transactions: MAX_BLOCK_TRANSACTIONS,
+            max_logs: MAX_BLOCK_LOGS,
+            max_response_bytes: HTTP_MAX_RESPONSE_SIZE,
+        }
+    }
+}
+
+static BLOCK_LIMITS: std::sync::OnceLock<BlockLimits> = std::sync::OnceLock::new();
+
+/// Set this process's [`BlockLimits`]. Call it once at startup, before any [`Client`] is built:
+/// connections take the reply cap when they are dialled. Fails if they were already set, or read.
+pub fn set_block_limits(limits: BlockLimits) -> Result<(), BlockLimits> {
+    BLOCK_LIMITS.set(limits).map_err(|_| block_limits())
+}
+
+/// This process's [`BlockLimits`]: as set by [`set_block_limits`], else the defaults. The first
+/// read fixes them.
+pub fn block_limits() -> BlockLimits {
+    *BLOCK_LIMITS.get_or_init(BlockLimits::default)
+}
 
 fn check_limit(number: u64, what: &'static str, count: usize, limit: usize) -> Result<(), Error> {
     if count > limit {
@@ -654,15 +711,35 @@ impl OrderedBlock {
     /// best-effort until real Lagoon blocks confirm their JSON-RPC shape; a node that omits the
     /// transaction's receipt fails the count check first.
     ///
-    /// A block carrying more than [`MAX_BLOCK_TRANSACTIONS`] transactions or receipts, or
-    /// [`MAX_BLOCK_LOGS`] logs, is refused before any of that work starts.
+    /// A block over this process's [`block_limits`] is refused before any of that work starts.
     pub fn try_from_fetched_block(
+        chain_id: u64,
+        family: ChainFamily,
+        block: AnyRpcBlock,
+        receipts: Vec<AnyTransactionReceipt>,
+        expected_number: u64,
+        encoding: EncodingVersion,
+    ) -> Result<Self, Error> {
+        Self::try_from_fetched_block_within(
+            chain_id,
+            family,
+            block,
+            receipts,
+            expected_number,
+            encoding,
+            block_limits(),
+        )
+    }
+
+    /// [`Self::try_from_fetched_block`] against explicit `limits`.
+    pub fn try_from_fetched_block_within(
         chain_id: u64,
         family: ChainFamily,
         block: AnyRpcBlock,
         mut receipts: Vec<AnyTransactionReceipt>,
         expected_number: u64,
         encoding: EncodingVersion,
+        limits: BlockLimits,
     ) -> Result<Self, Error> {
         if block.header.number != expected_number {
             return Err(Error::FailedToGetBlock(expected_number));
@@ -672,19 +749,19 @@ impl OrderedBlock {
             expected_number,
             "transactions",
             block.transactions.len(),
-            MAX_BLOCK_TRANSACTIONS,
+            limits.max_transactions,
         )?;
         check_limit(
             expected_number,
             "receipts",
             receipts.len(),
-            MAX_BLOCK_TRANSACTIONS,
+            limits.max_transactions,
         )?;
         check_limit(
             expected_number,
             "logs",
             log_count(receipts.iter().map(|receipt| &receipt.inner.inner)),
-            MAX_BLOCK_LOGS,
+            limits.max_logs,
         )?;
 
         let hash = block.header.hash;
@@ -748,6 +825,25 @@ impl OrderedBlock {
         txs.sort_by_key(|tx| tx.transaction_index);
         receipts.sort_by_key(|rx| rx.transaction_index);
 
+        // Pre-Byzantium Ethereum mainnet: the status the V1 leaf needs is not part of the consensus
+        // receipt (see [`ETHEREUM_BYZANTIUM_BLOCK`]). Providers that serve the real status drop the
+        // post-state root, so the recomputed receipt root cannot match the header; skip only that
+        // check for this range, the transaction-root check below still guards against
+        // reorg-induced cross-fetch mismatches. A peer that serves only the post-state root is
+        // rejected instead, so the fetch moves on to an endpoint that reports the real status
+        // rather than encoding every failed transaction as successful. Read before the receipts
+        // are moved into the items.
+        let pre_byzantium = family == ChainFamily::Ethereum
+            && chain_id == ETHEREUM_MAINNET_CHAIN_ID
+            && expected_number < ETHEREUM_BYZANTIUM_BLOCK;
+        let post_state_only = pre_byzantium
+            && receipts.iter().any(|r| {
+                matches!(
+                    r.inner.inner.status_or_post_state(),
+                    Eip658Value::PostState(_)
+                )
+            });
+
         let mut items = txs
             .into_iter()
             .zip(receipts)
@@ -763,16 +859,10 @@ impl OrderedBlock {
             return Err(Error::BlockHeaderRootsMismatch(expected_number));
         }
 
-        // Pre-Byzantium Ethereum mainnet receipts encode a post-state root rather than a status byte.
-        // Some RPC providers return these historical receipts re-serialized in the modern status form,
-        // so a recomputed receipt root will not match the canonical header root even though the body
-        // is consistent. Skip only the receipt-root check for that range; the transaction-root check
-        // above still guards against reorg-induced cross-fetch mismatches.
-        let skip_receipt_root = family == ChainFamily::Ethereum
-            && chain_id == ETHEREUM_MAINNET_CHAIN_ID
-            && expected_number < ETHEREUM_BYZANTIUM_BLOCK;
-
-        if skip_receipt_root {
+        if pre_byzantium {
+            if post_state_only {
+                return Err(Error::PreByzantiumStatusMissing(expected_number));
+            }
             trace!(
                 block_number = expected_number,
                 "Skipping receipt root check for pre-Byzantium Ethereum mainnet block"
@@ -1142,6 +1232,16 @@ pub fn rpc_block_from_raw(
     raw_block: &[u8],
     raw_receipts: &[Bytes],
 ) -> Result<(Block, Vec<TransactionReceipt>), Error> {
+    rpc_block_from_raw_within(number, raw_block, raw_receipts, block_limits())
+}
+
+/// [`rpc_block_from_raw`] against explicit `limits`.
+pub fn rpc_block_from_raw_within(
+    number: u64,
+    raw_block: &[u8],
+    raw_receipts: &[Bytes],
+    limits: BlockLimits,
+) -> Result<(Block, Vec<TransactionReceipt>), Error> {
     let hash = header_hash_from_raw_block(raw_block)
         .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
     // Bound the work before doing any of it. Both counts are cheap to read, and decoding the
@@ -1150,11 +1250,17 @@ pub fn rpc_block_from_raw(
         number,
         "receipts",
         raw_receipts.len(),
-        MAX_BLOCK_TRANSACTIONS,
+        limits.max_transactions,
     )?;
-    let transactions = raw_block_transaction_count(raw_block, MAX_BLOCK_TRANSACTIONS + 1)
-        .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
-    check_limit(number, "transactions", transactions, MAX_BLOCK_TRANSACTIONS)?;
+    let transactions =
+        raw_block_transaction_count(raw_block, limits.max_transactions.saturating_add(1))
+            .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
+    check_limit(
+        number,
+        "transactions",
+        transactions,
+        limits.max_transactions,
+    )?;
 
     let block: ConsensusBlock<TxEnvelope> = ConsensusBlock::decode(&mut &raw_block[..])
         .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
@@ -1175,7 +1281,7 @@ pub fn rpc_block_from_raw(
                 .map_err(|e| Error::RawReceiptDecode(number, index, e.to_string()))
         })
         .collect::<Result<_, _>>()?;
-    check_limit(number, "logs", log_count(decoded.iter()), MAX_BLOCK_LOGS)?;
+    check_limit(number, "logs", log_count(decoded.iter()), limits.max_logs)?;
 
     let base_fee = block.header.base_fee_per_gas;
     let timestamp = block.header.timestamp;
@@ -1413,22 +1519,38 @@ const WS_MAX_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 const WS_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn ws_connect(url: impl Into<String>) -> WsConnect {
+    let (max_frame, max_message) = ws_size_caps(block_limits().max_response_bytes);
     WsConnect::new(url)
         .with_keepalive_interval(WS_KEEPALIVE_INTERVAL)
         .with_config(
             WebSocketConfig::default()
-                .max_frame_size(Some(WS_MAX_FRAME_SIZE))
-                .max_message_size(Some(WS_MAX_MESSAGE_SIZE)),
+                .max_frame_size(Some(max_frame))
+                .max_message_size(Some(max_message)),
         )
 }
 
-/// Largest HTTP response body accepted from an RPC endpoint, the same ceiling as a websocket
-/// message.
+/// Websocket frame and message caps for a reply cap of `max_response_bytes`. Nodes send a reply as
+/// one frame, so a reply cap raised past the default raises the frame cap with it; otherwise the
+/// frame cap stays at [`WS_MAX_FRAME_SIZE`] (or the reply cap, if that is lower).
+fn ws_size_caps(max_response_bytes: usize) -> (usize, usize) {
+    let max_frame = if max_response_bytes > HTTP_MAX_RESPONSE_SIZE {
+        max_response_bytes
+    } else {
+        WS_MAX_FRAME_SIZE.min(max_response_bytes)
+    };
+    (max_frame, max_response_bytes)
+}
+
+/// Default for [`BlockLimits::max_response_bytes`]: the largest HTTP response body accepted from
+/// an RPC endpoint, the same ceiling as a websocket message.
 pub const HTTP_MAX_RESPONSE_SIZE: usize = WS_MAX_MESSAGE_SIZE;
 
 /// An HTTP reply passed the response-size cap and was abandoned there.
 #[derive(Debug, Error)]
-#[error("RPC response exceeds the {limit} byte limit")]
+#[error(
+    "RPC response exceeds the {limit} byte limit; if a source block really needs a reply this \
+     large, raise this service's block limits"
+)]
 struct ResponseTooLarge {
     limit: usize,
 }
@@ -1451,7 +1573,7 @@ impl CappedHttp {
             .headers(req.headers())
             .send()
             .await
-            .map_err(TransportErrorKind::custom)?;
+            .map_err(transport_err_without_url)?;
         let status = response.status();
         // Read the body whatever the status: an error object in it says more than the code.
         let body = read_capped(&mut response, self.max_response_size).await?;
@@ -1465,6 +1587,12 @@ impl CappedHttp {
         serde_json::from_slice(&body)
             .map_err(|err| TransportError::deser_err(err, body_text(&body)))
     }
+}
+
+/// A reqwest error as a transport error, without the request URL: an RPC URL can carry an API
+/// key in its path or query, and reqwest prints the URL in both `Display` and `Debug`.
+fn transport_err_without_url(err: reqwest::Error) -> TransportError {
+    TransportErrorKind::custom(err.without_url())
 }
 
 /// Longest error text rendered into a message or log line; the rest is cut. Text a provider
@@ -1520,7 +1648,7 @@ async fn read_capped(
     }
     // Not sized from the declared length: a server can promise the limit and send nothing.
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(TransportErrorKind::custom)? {
+    while let Some(chunk) = response.chunk().await.map_err(transport_err_without_url)? {
         if chunk.len() > limit - body.len() {
             return Err(too_large());
         }
@@ -1540,7 +1668,7 @@ fn capped_http_client(url: Url) -> Result<AlloyRpcClient, Error> {
     let transport = CappedHttp {
         client,
         url,
-        max_response_size: HTTP_MAX_RESPONSE_SIZE,
+        max_response_size: block_limits().max_response_bytes,
     };
     Ok(AlloyRpcClient::new(transport, is_local))
 }
@@ -2032,8 +2160,10 @@ impl Client {
         // the stream resets and health reporting sees it instead of the fetch waiting forever.
         //
         // A sweep in which every provider failed in a way no retry can fix
-        // ([`Error::is_unrecoverable`]: missing RPC method, undecodable payload) fails at once
-        // instead of backing off for the full retry budget.
+        // ([`Error::is_unrecoverable`]: missing RPC method, undecodable payload; or
+        // [`Error::PreByzantiumStatusMissing`]: a node stores those receipts one way, so it
+        // answers the same every time) fails at once instead of backing off for the full retry
+        // budget.
         const MAX_ATTEMPTS: usize = 5;
         const DELAY_BASE: u64 = 10;
         const DELAY_MAX: u64 = 60;
@@ -2090,6 +2220,18 @@ impl Client {
                                         );
                                     }
                                     for (err_label, err) in unrecoverable_errs.drain(..) {
+                                        if matches!(err, Error::PreByzantiumStatusMissing(_)) {
+                                            // Expected on every pre-Byzantium block for a
+                                            // root-only peer: millions of blocks, so not a warn.
+                                            tracing::debug!(
+                                                provider = %err_label,
+                                                served_by = %label,
+                                                block_number = number,
+                                                error = %err,
+                                                "block+receipts fetch: root-only provider skipped for a pre-Byzantium block"
+                                            );
+                                            continue;
+                                        }
                                         log_covered_failure!(
                                             err_label,
                                             label,
@@ -2100,6 +2242,19 @@ impl Client {
                                     }
                                 }
                                 return Ok(ob);
+                            }
+                            Err(e @ Error::PreByzantiumStatusMissing(_)) => {
+                                // Still a per-peer problem (the next endpoint may report the
+                                // status), but asking this peer again cannot change its answer.
+                                // Debug, not warn: a root-only peer hits this on every
+                                // pre-Byzantium block; the sweep's outcome is logged anyway.
+                                tracing::debug!(
+                                    provider = %label,
+                                    block_number = number,
+                                    error = %e,
+                                    "provider cannot serve this pre-Byzantium block; trying next endpoint"
+                                );
+                                unrecoverable_errs.push((label, e));
                             }
                             Err(e) if e.inconsistent_block_payload_for_fallback() => {
                                 tracing::warn!(
@@ -2209,11 +2364,21 @@ impl Client {
                 .or_else(|| transport_errs.pop().map(|(_, e)| e))
                 .unwrap_or(Error::FailedToGetBlock(number));
 
+            // Endpoints that can never serve this block are not the propagated error (another
+            // endpoint failed only transiently, so a retry may still work), but they are often
+            // the real reason the fetch keeps failing: name them in the final log.
+            let unservable = unrecoverable_errs
+                .iter()
+                .map(|(label, e)| format!("{label}: {e}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+
             if attempt >= MAX_ATTEMPTS {
                 tracing::error!(
                     attempt,
                     MAX_ATTEMPTS,
                     error = %err,
+                    unservable_by = %unservable,
                     "⛔ all RPC endpoints failed to return a consistent block+receipts pair after retries"
                 );
                 return Err(Interrupt::Cont(err));
@@ -2223,6 +2388,7 @@ impl Client {
                 attempt,
                 MAX_ATTEMPTS,
                 error = %err,
+                unservable_by = %unservable,
                 "all RPC endpoints failed to return block+receipts; backing off before retry"
             );
 
@@ -3469,6 +3635,7 @@ mod error_classifier_tests {
             limit: 1,
         }
         .inconsistent_block_payload_for_fallback());
+        assert!(Error::PreByzantiumStatusMissing(42).inconsistent_block_payload_for_fallback());
     }
 
     #[test]
@@ -4058,6 +4225,7 @@ mod error_classification_tests {
         assert!(Error::RawReceiptDecode(7, 0, "unexpected end".into()).is_unrecoverable());
         assert!(Error::SenderRecovery(7, 0, "bad signature".into()).is_unrecoverable());
         assert!(Error::PostExecTransactionUnsupported { block: 7 }.is_unrecoverable());
+        assert!(Error::PreByzantiumStatusMissing(7).is_unrecoverable());
     }
 
     #[test]
@@ -4675,6 +4843,32 @@ mod raw_rlp_tests {
     }
 
     #[test]
+    fn default_limits_are_the_documented_constants() {
+        assert_eq!(
+            BlockLimits::default(),
+            BlockLimits {
+                max_transactions: MAX_BLOCK_TRANSACTIONS,
+                max_logs: MAX_BLOCK_LOGS,
+                max_response_bytes: HTTP_MAX_RESPONSE_SIZE,
+            }
+        );
+    }
+
+    #[test]
+    fn websocket_caps_follow_the_reply_cap() {
+        // The default keeps the frame cap where it was.
+        assert_eq!(
+            ws_size_caps(HTTP_MAX_RESPONSE_SIZE),
+            (WS_MAX_FRAME_SIZE, WS_MAX_MESSAGE_SIZE)
+        );
+        // A raised reply cap raises the frame cap with it: a node sends a reply as one frame.
+        let raised = 4 * HTTP_MAX_RESPONSE_SIZE;
+        assert_eq!(ws_size_caps(raised), (raised, raised));
+        // A lowered one never lets a frame exceed the message.
+        assert_eq!(ws_size_caps(1024), (1024, 1024));
+    }
+
+    #[test]
     fn log_count_adds_up_logs_across_receipts() {
         let receipts = [
             receipt_with_logs(0),
@@ -4753,6 +4947,41 @@ mod raw_rlp_tests {
             format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n").into_bytes();
         reply.extend_from_slice(body);
         reply
+    }
+
+    #[tokio::test]
+    async fn http_transport_errors_do_not_carry_the_url() {
+        // Nothing listens on the port once the listener is dropped, so the request fails to
+        // connect and the error comes from reqwest.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let transport = CappedHttp {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            url: Url::parse(&format!(
+                "http://127.0.0.1:{port}/v2/secret-api-key?key=other-secret"
+            ))
+            .unwrap(),
+            max_response_size: TEST_RESPONSE_LIMIT,
+        };
+        let request = alloy::rpc::json_rpc::Request::new(
+            "eth_blockNumber",
+            alloy::rpc::json_rpc::Id::Number(1),
+            (),
+        )
+        .serialize()
+        .unwrap();
+        let err = transport
+            .request(RequestPacket::from(request))
+            .await
+            .unwrap_err();
+        for text in [format!("{err}"), format!("{err:?}"), format!("{err:#?}")] {
+            assert!(!text.contains("secret"), "URL leaked into {text}");
+        }
+        let err = Error::from(err);
+        for text in [format!("{err}"), format!("{err:?}"), format!("{err:#}")] {
+            assert!(!text.contains("secret"), "URL leaked into {text}");
+        }
     }
 
     #[tokio::test]

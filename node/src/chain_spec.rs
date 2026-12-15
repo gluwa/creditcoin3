@@ -218,13 +218,6 @@ pub fn usc_development_config(_enable_manual_seal: Option<bool>) -> ChainSpec {
                 target_sample_size: 3,
                 checkpoints: vec![],
             },
-            AttestationChainConfiguration {
-                chain_key: 6,
-                attestation_interval: 10,
-                attestations_per_checkpoint: 10,
-                target_sample_size: 3,
-                checkpoints: vec![],
-            },
         ],
     );
 
@@ -496,6 +489,8 @@ fn devnet_genesis(
         dynamic_fee: Default::default(),
         base_fee: Default::default(),
         nomination_pools: Default::default(),
+        safe_mode: Default::default(),
+        tx_pause: Default::default(),
         attestation: AttestationConfig {
             invulnerables: vec![],
             attestation_chain_configurations,
@@ -540,13 +535,6 @@ fn devnet_genesis(
                     ChainEncodingVersion::V1,
                     MATURITY_FIXED_DELAY_10.to_string(),
                 ),
-                // 6. Polygon amoy testnet
-                (
-                    80002,
-                    "Polygon amoy testnet".as_bytes().to_vec(),
-                    ChainEncodingVersion::V1,
-                    MATURITY_EVM_SAFE.to_string(),
-                ),
             ],
             write_ability_configs: vec![
                 (1, *chain_key_to_bytes32(1), true),
@@ -566,6 +554,7 @@ fn devnet_genesis(
             _phantom: Default::default(),
         },
         operators: Default::default(),
+        maintenance_operators: Default::default(),
         // prover: Default::default(),
     }
 }
@@ -696,6 +685,8 @@ fn testnet_genesis(
         dynamic_fee: Default::default(),
         base_fee: Default::default(),
         nomination_pools: Default::default(),
+        safe_mode: Default::default(),
+        tx_pause: Default::default(),
         attestation: AttestationConfig {
             invulnerables: vec![],
             attestation_chain_configurations,
@@ -716,6 +707,7 @@ fn testnet_genesis(
             _phantom: Default::default(),
         },
         operators: Default::default(),
+        maintenance_operators: Default::default(),
     }
 }
 

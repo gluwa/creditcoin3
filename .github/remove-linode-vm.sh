@@ -5,7 +5,7 @@ set -x
 # Install linode-cli
 python3 --version
 pipx install linode-cli
-export PATH="$PATH:~/.local/bin"
+export PATH="$PATH:$HOME/.local/bin"
 linode-cli --version
 
 # only VMs carrying this tag are ours to manage - anything else (e.g. manually

@@ -23,6 +23,17 @@ describe('EVM priority fee', (): void => {
         await provider.destroy();
     });
 
+    // Polls for the receipt instead of `tx.wait()`. `wait()` subscribes to new heads and, once the
+    // receipt arrives, sends `eth_unsubscribe` without awaiting it; when that is still in flight as
+    // `afterAll` destroys the provider, ethers rejects it unhandled and jest fails the whole suite.
+    const receiptOf = async (hash: string): Promise<ethers.TransactionReceipt> => {
+        for (;;) {
+            const receipt = await provider.getTransactionReceipt(hash);
+            if (receipt) return receipt;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+    };
+
     const sendWithTip = async (tip: bigint) => {
         const latest = (await provider.getBlock('latest'))!;
         const tx = await alith.sendTransaction({
@@ -32,7 +43,7 @@ describe('EVM priority fee', (): void => {
             maxFeePerGas: latest.baseFeePerGas! * 2n + tip,
             maxPriorityFeePerGas: tip,
         });
-        const receipt = (await tx.wait())!;
+        const receipt = await receiptOf(tx.hash);
         expect(receipt.status).toBe(1);
 
         const block = (await provider.getBlock(receipt.blockNumber))!;

@@ -1,3 +1,6 @@
 artifacts/
 coverage.json
 coverage/
+cache/
+typechain-types/
+ignition/deployments/

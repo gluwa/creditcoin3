@@ -44,6 +44,12 @@ pub fn get_last_attestation(chain_key: u64) -> Option<LastAttestation> {
 /// apply every update, and rebind when the stream ends or when another task's `reconnect()`
 /// swapped the connection under us (a cloned `OnlineClient` keeps the old backend alive, so the
 /// stale subscription would never end on its own).
+///
+/// `RuntimeUpdaterStream::next()` is not cancel-safe: it takes the new version off the
+/// subscription, then waits for a finalized block that carries it. Polled directly in the
+/// `select!` below, the 5s rebind check would drop it mid-wait on every upgrade whose block takes
+/// longer than 5s to finalize, and the node never announces that version again. Wrapping the
+/// stream in `unfold` keeps the in-flight `next()` alive across iterations.
 async fn run_runtime_updater(cc3: Arc<CcClient>) {
     const REBIND_CHECK: Duration = Duration::from_secs(5);
     const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -51,7 +57,7 @@ async fn run_runtime_updater(cc3: Arc<CcClient>) {
         let api = cc3.api();
         let updater = api.updater();
         let bound_conn = cc3.connection_id();
-        let mut stream = match updater.runtime_updates().await {
+        let stream = match updater.runtime_updates().await {
             Ok(stream) => stream,
             Err(err) => {
                 warn!("🔗 runtime updates subscription failed — retrying: {err}");
@@ -59,6 +65,10 @@ async fn run_runtime_updater(cc3: Arc<CcClient>) {
                 continue;
             }
         };
+        let stream = futures::stream::unfold(stream, |mut stream| async move {
+            stream.next().await.map(|item| (item, stream))
+        });
+        tokio::pin!(stream);
         loop {
             tokio::select! {
                 () = tokio::time::sleep(REBIND_CHECK) => {
