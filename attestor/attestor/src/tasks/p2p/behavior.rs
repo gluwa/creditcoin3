@@ -95,10 +95,12 @@ impl P2PBehavior {
 
         let admission = super::admission::Behaviour::new(super::admission::MAX_UNRESERVED_INCOMING);
 
-        let identify = libp2p::identify::Behaviour::new(libp2p::identify::Config::new(
-            super::protocols::IDENTIFY.to_string(),
-            key.public(),
-        ));
+        // No identify address cache: it would hand every announced address, unfiltered, to
+        // outbound dials. Kademlia holds the filtered set and supplies dial addresses.
+        let identify = libp2p::identify::Behaviour::new(
+            libp2p::identify::Config::new(super::protocols::IDENTIFY.to_string(), key.public())
+                .with_cache_size(0),
+        );
 
         let mdns = if enable_mdns {
             tracing::info!("🔍 mDNS local peer discovery enabled");

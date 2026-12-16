@@ -613,13 +613,10 @@ async fn handle_swarm(
                 evict_peer(swarm, peer_id);
                 return;
             }
-            let known = routing_addrs(&mut swarm.behaviour_mut().kad, &peer_id);
-            let (addrs, dropped) = identify_addrs::select(&peer_id, listen_addrs, &known);
+            let (known, dropped) =
+                add_identify_addrs(&mut swarm.behaviour_mut().kad, &peer_id, listen_addrs);
             if dropped > 0 {
-                tracing::debug!(%peer_id, known = known.len(), dropped, "skipping identify addresses");
-            }
-            for a in addrs {
-                swarm.behaviour_mut().kad.add_address(&peer_id, a);
+                tracing::debug!(%peer_id, known, dropped, "skipping identify addresses");
             }
         }
         SwarmEvent::Behaviour(P2PBehaviorEvent::Mdns(libp2p::mdns::Event::Discovered(peers))) => {
@@ -1070,24 +1067,46 @@ fn deny_decision<'a>(
     mapped
 }
 
-/// [`deny_decision`] wired to live state: "is this attestor active" is answered by `bls_store`,
-/// which the production task refreshes on every chill/kick/election, so this needs no separate
-/// deny-list state to keep in sync — it always reflects current on-chain status.
-/// The addresses the routing table holds for `peer`; empty when it is not in the table.
+/// The addresses a live routing-table entry holds for `peer`; `None` when `peer` has no live
+/// entry (absent, or waiting in a full bucket's pending slot, whose addresses are not readable).
 fn routing_addrs(
     kad: &mut libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     peer: &libp2p::PeerId,
-) -> Vec<libp2p::Multiaddr> {
-    kad.kbucket(*peer)
-        .and_then(|bucket| {
-            bucket
-                .iter()
-                .find(|entry| entry.node.key.preimage() == peer)
-                .map(|entry| entry.node.value.iter().cloned().collect())
-        })
-        .unwrap_or_default()
+) -> Option<Vec<libp2p::Multiaddr>> {
+    kad.kbucket(*peer).and_then(|bucket| {
+        bucket
+            .iter()
+            .find(|entry| entry.node.key.preimage() == peer)
+            .map(|entry| entry.node.value.iter().cloned().collect())
+    })
 }
 
+/// Adds the addresses `peer` announced over identify to the routing table, filtered and capped by
+/// [`identify_addrs::select`]. Returns how many addresses were already known and how many were
+/// dropped.
+///
+/// A peer without a live entry may still sit in a full bucket's pending slot, which keeps
+/// appending addresses. Its pending entry is dropped first, so it is rebuilt from this
+/// announcement alone and stays within the cap.
+fn add_identify_addrs(
+    kad: &mut libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
+    peer: &libp2p::PeerId,
+    listen_addrs: Vec<libp2p::Multiaddr>,
+) -> (usize, usize) {
+    let known = routing_addrs(kad, peer).unwrap_or_else(|| {
+        kad.remove_peer(peer);
+        Vec::new()
+    });
+    let (addrs, dropped) = identify_addrs::select(peer, listen_addrs, &known);
+    for a in addrs {
+        kad.add_address(peer, a);
+    }
+    (known.len(), dropped)
+}
+
+/// [`deny_decision`] wired to live state: "is this attestor active" is answered by `bls_store`,
+/// which the production task refreshes on every chill/kick/election, so this needs no separate
+/// deny-list state to keep in sync — it always reflects current on-chain status.
 fn is_peer_denied(
     shared: &Arc<Shared>,
     peers_by_attestor: &[(AttestorId, libp2p::PeerId)],
@@ -1507,6 +1526,80 @@ async fn retry_pending_vote(shared: &Arc<Shared>, vote: Vote) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pending_routing_entry_stays_within_the_address_cap() {
+        use libp2p::kad::{store::MemoryStore, Behaviour, Config, RoutingUpdate, K_VALUE};
+        use libp2p::swarm::{
+            behaviour::ConnectionEstablished, ConnectionId, FromSwarm, NetworkBehaviour,
+        };
+        use libp2p::{identity::Keypair, Multiaddr, PeerId};
+
+        let local = PeerId::random();
+        let mut kad = Behaviour::with_config(
+            local,
+            MemoryStore::new(local),
+            Config::new(libp2p::StreamProtocol::new("/test/kad/1")),
+        );
+        let addr = |n: u32| -> Multiaddr {
+            format!(
+                "/ip4/10.{}.{}.{}/tcp/30333",
+                n >> 16 & 255,
+                n >> 8 & 255,
+                n & 255
+            )
+            .parse()
+            .unwrap()
+        };
+        // Fill the first random peer's bucket with K disconnected peers. A further peer for that
+        // bucket can then only take the pending slot, and only while connected (identify only
+        // arrives over a connection).
+        let random_peer = || Keypair::generate_ed25519().public().to_peer_id();
+        let range = kad.kbucket(random_peer()).unwrap().range();
+        let mut same_bucket = std::iter::repeat_with(random_peer)
+            .filter(|peer| kad.kbucket(*peer).unwrap().range() == range);
+        let peers: Vec<PeerId> = same_bucket.by_ref().take(K_VALUE.get() + 1).collect();
+        let mut n = 0u32;
+        for peer in &peers[..K_VALUE.get()] {
+            n += 1;
+            assert!(matches!(
+                kad.add_address(peer, addr(n)),
+                RoutingUpdate::Success
+            ));
+        }
+        let pending_peer = peers[K_VALUE.get()];
+        n += 1;
+        let endpoint = libp2p::core::ConnectedPoint::Dialer {
+            address: addr(n),
+            role_override: libp2p::core::Endpoint::Dialer,
+            port_use: libp2p::core::transport::PortUse::New,
+        };
+        kad.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+            peer_id: pending_peer,
+            connection_id: ConnectionId::new_unchecked(0),
+            endpoint: &endpoint,
+            failed_addresses: &[],
+            other_established: 0,
+        }));
+        assert!(matches!(
+            kad.add_address(&pending_peer, addr(n)),
+            RoutingUpdate::Pending
+        ));
+        assert!(super::routing_addrs(&mut kad, &pending_peer).is_none());
+
+        for _ in 0..4 {
+            let announced = (0..super::identify_addrs::MAX_ADDRS_PER_PEER as u32)
+                .map(|_| {
+                    n += 1;
+                    addr(n)
+                })
+                .collect();
+            super::add_identify_addrs(&mut kad, &pending_peer, announced);
+        }
+
+        let entry = kad.remove_peer(&pending_peer).expect("still pending");
+        assert!(entry.node.value.len() <= super::identify_addrs::MAX_ADDRS_PER_PEER);
+    }
 
     #[test]
     fn insufficient_peers_is_expected_only_for_a_solo_attestor() {
