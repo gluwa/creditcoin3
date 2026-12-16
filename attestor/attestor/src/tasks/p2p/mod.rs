@@ -1723,6 +1723,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kademlia_does_not_store_records_sent_by_other_peers() {
+        use super::behavior::P2PBehaviorEvent;
+        use futures::StreamExt as _;
+        use libp2p::kad::{store::RecordStore as _, Event, InboundRequest, Quorum, Record};
+        use libp2p::swarm::SwarmEvent;
+
+        let mut server = swarm();
+        let mut sender = swarm();
+        server
+            .behaviour_mut()
+            .kad
+            .set_mode(Some(libp2p::kad::Mode::Server));
+        server
+            .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+            .unwrap();
+        let server_addr = loop {
+            if let SwarmEvent::NewListenAddr { address, .. } = server.select_next_some().await {
+                break address;
+            }
+        };
+        let server_id = *server.local_peer_id();
+        sender
+            .behaviour_mut()
+            .kad
+            .add_address(&server_id, server_addr);
+
+        let key = libp2p::kad::RecordKey::new(&b"record");
+        sender.behaviour_mut().kad.put_record_to(
+            Record::new(key.clone(), vec![7; 1024]),
+            std::iter::once(server_id),
+            Quorum::One,
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                tokio::select! {
+                    event = server.select_next_some() => {
+                        if let SwarmEvent::Behaviour(P2PBehaviorEvent::Kad(Event::InboundRequest {
+                            request: InboundRequest::PutRecord { .. },
+                        })) = event
+                        {
+                            break;
+                        }
+                    }
+                    _ = sender.select_next_some() => {}
+                }
+            }
+        })
+        .await
+        .expect("server receives the record");
+
+        // Provider announcements go through the same `StoreInserts::FilterBoth` setting.
+        let store = server.behaviour_mut().kad.store_mut();
+        assert!(store.get(&key).is_none());
+        assert_eq!(store.records().count(), 0);
+    }
+
+    #[tokio::test]
     async fn registered_identity_cannot_be_rebound_by_a_republished_valid_vote() {
         let mut swarm = swarm();
         let (registered, attacker) = (libp2p::PeerId::random(), libp2p::PeerId::random());

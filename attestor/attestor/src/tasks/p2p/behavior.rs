@@ -113,10 +113,14 @@ impl P2PBehavior {
             libp2p::swarm::behaviour::toggle::Toggle::from(None)
         };
 
+        // Kademlia is only used to find peers. Records and provider announcements that other
+        // peers send are reported as events and never stored, so no peer can fill the store.
+        let mut kad_config = libp2p::kad::Config::new(super::protocols::KADEMLIA);
+        kad_config.set_record_filtering(libp2p::kad::StoreInserts::FilterBoth);
         let kad = libp2p::kad::Behaviour::with_config(
             key.public().to_peer_id(),
             libp2p::kad::store::MemoryStore::new(key.public().to_peer_id()),
-            libp2p::kad::Config::new(super::protocols::KADEMLIA),
+            kad_config,
         );
 
         let mut gossipsub = libp2p::gossipsub::Behaviour::new_with_subscription_filter(
