@@ -86,6 +86,8 @@ cc3:
   # CC3 RPC url
   #   Used to listen to CC3 events and storage changes. Attestors are advised to
   #   run their own RPC server.
+  #   With write_ability enabled it must be https/wss unless the host is local
+  #   or in-cluster (loopback, private IP, dotless, .svc, .local, .internal).
   #
   url: "ws://localhost:9944"
 

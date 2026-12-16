@@ -130,6 +130,7 @@ impl Config {
             ));
         }
         validate_rpc_url("cc3_eth_rpc_url", self.cc3_eth_rpc_url.as_ref())?;
+        require_tls_unless_local("cc3_eth_rpc_url", self.cc3_eth_rpc_url.as_ref())?;
         validate_rpc_url(
             "destination_eth_rpc_url",
             self.destination_eth_rpc_url.as_ref(),
@@ -212,6 +213,40 @@ fn validate_rpc_url(field: &str, url: Option<&url::Url>) -> Result<(), String> {
     Ok(())
 }
 
+/// Reject plaintext (`http`/`ws`) to a host that may be remote: anyone on the path could feed the
+/// attestor forged logs or authorization results to sign. Plaintext stays allowed for loopback,
+/// private/link-local addresses and names that only resolve inside a cluster or private network
+/// (dotless, `.svc`, `.local`, `.internal`). Error messages name the field, never the URL, which
+/// may carry an API key.
+fn require_tls_unless_local(field: &str, url: Option<&url::Url>) -> Result<(), String> {
+    let Some(u) = url else { return Ok(()) };
+    if matches!(u.scheme(), "https" | "wss") {
+        return Ok(());
+    }
+    let local = match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            !name.contains('.')
+                || [".svc", ".local", ".internal"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+        None => false,
+    };
+    if local {
+        Ok(())
+    } else {
+        Err(format!(
+            "{field} uses plaintext {} to a non-local host; use https/wss",
+            u.scheme()
+        ))
+    }
+}
+
 /// Default anti-abuse bound on distinct tracked messages per chain key.
 pub const DEFAULT_MAX_TRACKED_MESSAGES: usize = 10_000;
 
@@ -276,6 +311,45 @@ mod tests {
         let mut c = enabled_base();
         c.destination_eth_rpc_url = Some("file:///etc/passwd".parse().unwrap());
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn plaintext_cc3_rpc_is_only_allowed_to_local_hosts() {
+        for ok in [
+            "ws://localhost:9944",
+            "ws://127.0.0.1:9944",
+            "http://10.1.2.3:9944",
+            "ws://[::1]:9944",
+            "ws://[fd00::1]:9944",
+            "ws://creditcoin-rpc:9944",
+            "ws://cc3-main-rpc-priv-creditcoin-rpc.usc.svc.cluster.local:9944",
+            "ws://rpc.creditcoin.svc:9944",
+            "ws://node.corp.internal:9944",
+            "wss://rpc.cc3-mainnet.creditcoin.network",
+            "https://8.8.8.8",
+        ] {
+            let mut c = enabled_base();
+            c.cc3_eth_rpc_url = Some(ok.parse().unwrap());
+            assert!(c.validate().is_ok(), "{ok} should be accepted");
+        }
+        for bad in [
+            "ws://rpc.cc3-mainnet.creditcoin.network",
+            "http://8.8.8.8:9944",
+            "ws://[2001:db8::1]:9944",
+            "ws://localhost.evil.com:9944",
+        ] {
+            let mut c = enabled_base();
+            c.cc3_eth_rpc_url = Some(bad.parse().unwrap());
+            assert!(c.validate().is_err(), "{bad} should be rejected");
+        }
+        // Destination RPC keeps its scheme-only check.
+        let mut c = enabled_base();
+        c.destination_eth_rpc_url = Some("http://8.8.8.8:8545".parse().unwrap());
+        assert!(c.validate().is_ok());
+        // A disabled config is not checked at all.
+        let mut c = Config::disabled();
+        c.cc3_eth_rpc_url = Some("ws://rpc.cc3-mainnet.creditcoin.network".parse().unwrap());
+        assert!(c.validate().is_ok());
     }
 
     #[test]
