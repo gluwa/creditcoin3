@@ -10,6 +10,7 @@
 
 pub(crate) mod admission;
 pub mod behavior;
+mod identify_addrs;
 pub mod protocols;
 
 use std::sync::Arc;
@@ -612,7 +613,13 @@ async fn handle_swarm(
                 evict_peer(swarm, peer_id);
                 return;
             }
-            for a in listen_addrs {
+            let known = routing_addr_count(&mut swarm.behaviour_mut().kad, &peer_id);
+            let room = identify_addrs::MAX_ADDRS_PER_PEER.saturating_sub(known);
+            let (addrs, dropped) = identify_addrs::select(listen_addrs, room);
+            if dropped > 0 {
+                tracing::debug!(%peer_id, known, dropped, "skipping identify addresses");
+            }
+            for a in addrs {
                 swarm.behaviour_mut().kad.add_address(&peer_id, a);
             }
         }
@@ -1067,6 +1074,21 @@ fn deny_decision<'a>(
 /// [`deny_decision`] wired to live state: "is this attestor active" is answered by `bls_store`,
 /// which the production task refreshes on every chill/kick/election, so this needs no separate
 /// deny-list state to keep in sync — it always reflects current on-chain status.
+/// How many addresses the routing table holds for `peer`; 0 when it is not in the table.
+fn routing_addr_count(
+    kad: &mut libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
+    peer: &libp2p::PeerId,
+) -> usize {
+    kad.kbucket(*peer)
+        .and_then(|bucket| {
+            bucket
+                .iter()
+                .find(|entry| entry.node.key.preimage() == peer)
+                .map(|entry| entry.node.value.len())
+        })
+        .unwrap_or(0)
+}
+
 fn is_peer_denied(
     shared: &Arc<Shared>,
     peers_by_attestor: &[(AttestorId, libp2p::PeerId)],
