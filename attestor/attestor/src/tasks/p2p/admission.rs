@@ -14,8 +14,9 @@ use std::{
 
 use libp2p::{
     core::{transport::PortUse, Endpoint},
+    multiaddr::Protocol,
     swarm::{
-        behaviour::{ConnectionClosed, ConnectionEstablished},
+        behaviour::{ConnectionClosed, ConnectionEstablished, ListenFailure},
         dummy, ConnectionDenied, ConnectionId, FromSwarm, NetworkBehaviour, THandler,
         THandlerInEvent, THandlerOutEvent, ToSwarm,
     },
@@ -24,6 +25,11 @@ use libp2p::{
 
 /// Inbound connections from non-reserved peers share this many slots.
 pub(crate) const MAX_UNRESERVED_INCOMING: usize = 64;
+
+/// Inbound connections from one IP that may be in setup (accepted, not yet established) at once.
+/// Each holds a file descriptor until its handshake completes or times out. Counted per IP, not
+/// globally, so one source cannot fill a shared limit and keep committee peers out.
+pub(crate) const MAX_PENDING_INCOMING_PER_IP: usize = 8;
 
 pub(crate) struct Behaviour {
     max_unreserved_incoming: usize,
@@ -37,6 +43,19 @@ pub(crate) struct Behaviour {
     /// Established inbound connections. Whether one counts against the shared pool is decided
     /// at admission time, so reserving or unreserving a peer moves its live connections too.
     incoming: HashMap<ConnectionId, PeerId>,
+    /// Inbound connections still in setup, by the IP they came from.
+    pending: HashMap<ConnectionId, std::net::IpAddr>,
+    /// Number of entries in `pending` per IP; an IP is removed when its count reaches 0.
+    pending_per_ip: HashMap<std::net::IpAddr, usize>,
+}
+
+/// The IP at the start of `addr`, if any.
+fn remote_ip(addr: &Multiaddr) -> Option<std::net::IpAddr> {
+    match addr.iter().next() {
+        Some(Protocol::Ip4(ip)) => Some(ip.into()),
+        Some(Protocol::Ip6(ip)) => Some(ip.into()),
+        _ => None,
+    }
 }
 
 impl Behaviour {
@@ -48,6 +67,43 @@ impl Behaviour {
             configured: HashSet::new(),
             committee: HashSet::new(),
             incoming: HashMap::new(),
+            pending: HashMap::new(),
+            pending_per_ip: HashMap::new(),
+        }
+    }
+
+    /// Count a new inbound connection in setup, refusing it when its IP is at the limit.
+    fn admit_pending(
+        &mut self,
+        connection_id: ConnectionId,
+        remote_addr: &Multiaddr,
+    ) -> Result<(), ConnectionDenied> {
+        let Some(ip) = remote_ip(remote_addr) else {
+            return Ok(());
+        };
+        let count = self.pending_per_ip.entry(ip).or_insert(0);
+        if *count >= MAX_PENDING_INCOMING_PER_IP {
+            return Err(ConnectionDenied::new(PendingPerIpExceeded {
+                limit: MAX_PENDING_INCOMING_PER_IP,
+            }));
+        }
+        *count += 1;
+        self.pending.insert(connection_id, ip);
+        Ok(())
+    }
+
+    /// Stop counting `connection_id` as in setup: it was established or it failed.
+    fn release_pending(&mut self, connection_id: &ConnectionId) {
+        let Some(ip) = self.pending.remove(connection_id) else {
+            return;
+        };
+        if let std::collections::hash_map::Entry::Occupied(mut count) =
+            self.pending_per_ip.entry(ip)
+        {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
         }
     }
 
@@ -148,9 +204,35 @@ impl std::fmt::Display for UnreservedCapacityExceeded {
 
 impl std::error::Error for UnreservedCapacityExceeded {}
 
+#[derive(Debug)]
+struct PendingPerIpExceeded {
+    limit: usize,
+}
+
+impl std::fmt::Display for PendingPerIpExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "inbound connections in setup from this IP reached ({})",
+            self.limit
+        )
+    }
+}
+
+impl std::error::Error for PendingPerIpExceeded {}
+
 impl NetworkBehaviour for Behaviour {
     type ConnectionHandler = dummy::ConnectionHandler;
     type ToSwarm = std::convert::Infallible;
+
+    fn handle_pending_inbound_connection(
+        &mut self,
+        connection_id: ConnectionId,
+        _local_addr: &Multiaddr,
+        remote_addr: &Multiaddr,
+    ) -> Result<(), ConnectionDenied> {
+        self.admit_pending(connection_id, remote_addr)
+    }
 
     fn handle_established_inbound_connection(
         &mut self,
@@ -182,11 +264,16 @@ impl NetworkBehaviour for Behaviour {
                 endpoint,
                 ..
             }) => {
+                self.release_pending(&connection_id);
                 if endpoint.is_listener() {
                     self.incoming.insert(connection_id, peer_id);
                 }
             }
+            FromSwarm::ListenFailure(ListenFailure { connection_id, .. }) => {
+                self.release_pending(&connection_id);
+            }
             FromSwarm::ConnectionClosed(ConnectionClosed { connection_id, .. }) => {
+                self.release_pending(&connection_id);
                 self.incoming.remove(&connection_id);
             }
             _ => {}
@@ -211,6 +298,62 @@ impl NetworkBehaviour for Behaviour {
 mod tests {
     use super::super::tests::registry;
     use super::*;
+
+    fn addr(s: &str) -> Multiaddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn connections_in_setup_are_capped_per_ip() {
+        let mut behaviour = Behaviour::new(MAX_UNRESERVED_INCOMING);
+        let from_a = addr("/ip4/203.0.113.1/tcp/40000");
+        for i in 0..MAX_PENDING_INCOMING_PER_IP {
+            assert!(behaviour
+                .admit_pending(ConnectionId::new_unchecked(i), &from_a)
+                .is_ok());
+        }
+        let over = ConnectionId::new_unchecked(MAX_PENDING_INCOMING_PER_IP);
+        assert!(behaviour.admit_pending(over, &from_a).is_err());
+        // Another IP is unaffected.
+        assert!(behaviour
+            .admit_pending(
+                ConnectionId::new_unchecked(1000),
+                &addr("/ip6/2001:db8::1/tcp/40000")
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn finished_setups_release_their_slot() {
+        let mut behaviour = Behaviour::new(MAX_UNRESERVED_INCOMING);
+        let from_a = addr("/ip4/203.0.113.1/tcp/40000");
+        for i in 0..MAX_PENDING_INCOMING_PER_IP {
+            behaviour
+                .admit_pending(ConnectionId::new_unchecked(i), &from_a)
+                .unwrap();
+        }
+        // One established, one failed: two slots free again.
+        behaviour.release_pending(&ConnectionId::new_unchecked(0));
+        behaviour.release_pending(&ConnectionId::new_unchecked(1));
+        behaviour.release_pending(&ConnectionId::new_unchecked(1));
+        for i in 100..102 {
+            assert!(behaviour
+                .admit_pending(ConnectionId::new_unchecked(i), &from_a)
+                .is_ok());
+        }
+        assert!(behaviour
+            .admit_pending(ConnectionId::new_unchecked(102), &from_a)
+            .is_err());
+
+        for i in (2..MAX_PENDING_INCOMING_PER_IP).chain(100..102) {
+            behaviour.release_pending(&ConnectionId::new_unchecked(i));
+        }
+        assert!(behaviour.pending.is_empty());
+        assert!(
+            behaviour.pending_per_ip.is_empty(),
+            "no IP entries left behind"
+        );
+    }
 
     #[test]
     fn finalized_committee_connects_before_any_vote_even_with_a_full_unknown_pool() {

@@ -737,6 +737,16 @@ async fn main() -> anyhow::Result<()> {
         .with(logfile)
         .try_init();
 
+    // Every p2p connection, RPC connection and open file takes a descriptor; the usual 1,024
+    // soft limit is low for that. Raise it to the hard limit, as the Substrate node does.
+    match fdlimit::raise_fd_limit() {
+        Ok(fdlimit::Outcome::LimitRaised { from, to }) => {
+            tracing::info!(from, to, "📂 raised the open-files limit");
+        }
+        Ok(fdlimit::Outcome::Unsupported) => {}
+        Err(err) => tracing::warn!(%err, "📂 could not raise the open-files limit"),
+    }
+
     // --------------------------------------* Configuration *-------------------------------------
 
     // Before any Eth client is built: connections take the reply cap when they are dialled.
