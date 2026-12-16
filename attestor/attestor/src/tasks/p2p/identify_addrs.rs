@@ -40,18 +40,32 @@ fn is_dialable_v4(ip: std::net::Ipv4Addr) -> bool {
         || ip.is_multicast())
 }
 
+/// `addr` without a trailing `/p2p/<peer id>`. Kademlia stores addresses with that suffix while
+/// identify usually sends them without it, so addresses are compared in this form.
+fn without_peer_id(addr: &Multiaddr) -> Multiaddr {
+    let mut addr = addr.clone();
+    if matches!(addr.iter().last(), Some(Protocol::P2p(_))) {
+        addr.pop();
+    }
+    addr
+}
+
 /// The dialable addresses from `listen_addrs` that are not already in `known`, without
 /// duplicates, so that `known` plus the result holds at most [`MAX_ADDRS_PER_PEER`] addresses.
-/// Also returns how many addresses were left out, not counting those already known.
+/// Addresses are compared without a `/p2p` suffix. Also returns how many addresses were left
+/// out, not counting those already known.
 pub(crate) fn select(listen_addrs: Vec<Multiaddr>, known: &[Multiaddr]) -> (Vec<Multiaddr>, usize) {
     let room = MAX_ADDRS_PER_PEER.saturating_sub(known.len());
+    let mut seen: Vec<Multiaddr> = known.iter().map(without_peer_id).collect();
     let mut kept: Vec<Multiaddr> = Vec::new();
     let mut dropped = 0;
     for addr in listen_addrs {
-        if known.contains(&addr) || kept.contains(&addr) {
+        let bare = without_peer_id(&addr);
+        if seen.contains(&bare) {
             continue;
         }
         if kept.len() < room && is_dialable(&addr) {
+            seen.push(bare);
             kept.push(addr);
         } else {
             dropped += 1;
@@ -157,6 +171,20 @@ mod tests {
         addrs.push(ma("/ip4/10.0.1.2/tcp/1"));
         let (kept, dropped) = select(addrs, &known);
         assert_eq!(kept, vec![ma("/ip4/10.0.1.2/tcp/1")]);
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn known_addresses_match_with_or_without_the_peer_id() {
+        let id = "12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp";
+        let known = vec![ma(&format!("/ip4/10.0.1.1/tcp/1/p2p/{id}"))];
+        let addrs = vec![
+            ma("/ip4/10.0.1.1/tcp/1"),
+            ma(&format!("/ip4/10.0.1.2/tcp/1/p2p/{id}")),
+            ma("/ip4/10.0.1.2/tcp/1"),
+        ];
+        let (kept, dropped) = select(addrs, &known);
+        assert_eq!(kept, vec![ma(&format!("/ip4/10.0.1.2/tcp/1/p2p/{id}"))]);
         assert_eq!(dropped, 0);
     }
 
