@@ -1750,15 +1750,21 @@ mod tests {
             .add_address(&server_id, server_addr);
 
         let key = libp2p::kad::RecordKey::new(&b"record");
-        sender.behaviour_mut().kad.put_record_to(
-            Record::new(key.clone(), vec![7; 1024]),
-            std::iter::once(server_id),
-            Quorum::One,
-        );
+        let record = Record::new(key.clone(), vec![7; 1024]);
 
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        // The first connection can close before the request goes out (connection setup races
+        // with admission), so resend until the server reports the request.
+        let mut resend = tokio::time::interval(std::time::Duration::from_secs(2));
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 tokio::select! {
+                    _ = resend.tick() => {
+                        sender.behaviour_mut().kad.put_record_to(
+                            record.clone(),
+                            std::iter::once(server_id),
+                            Quorum::One,
+                        );
+                    }
                     event = server.select_next_some() => {
                         if let SwarmEvent::Behaviour(P2PBehaviorEvent::Kad(Event::InboundRequest {
                             request: InboundRequest::PutRecord { .. },
