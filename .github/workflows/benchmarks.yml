@@ -267,6 +267,25 @@ jobs:
           name: pallet-ethereum-weights
           path: ${{ runner.temp }}/pallet-ethereum-weights/
 
+      # A re-run lands somewhere different each time (attestation runs at 2 steps / 2 repeats),
+      # so without this a PR can lower calls it never touched. Lowering a weight is done by hand.
+      - name: Keep the base branch's ref_time as a floor
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          git fetch --no-tags --depth=1 "${GITHUB_SERVER_URL}/${BASE_REPO}.git" "$BASE_REF"
+          for f in $(git diff --name-only -- 'pallets/*/src/weights.rs'); do
+              if git cat-file -e "FETCH_HEAD:$f" 2>/dev/null; then
+                  python3 .github/floor-weights.py "$f" <(git show "FETCH_HEAD:$f")
+              fi
+          done
+          # bench.sh checked the attestation weight invariants before the floor raised anything.
+          if ! git diff --quiet -- pallets/attestation/src/weights.rs; then
+              cargo test --locked --release -p pallet-attestation --lib
+          fi
+
       - name: git diff
         run: |
           sudo apt-get install colordiff
