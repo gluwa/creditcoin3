@@ -353,6 +353,13 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const WS_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 const WS_PING_INACTIVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
 
+/// Largest JSON-RPC answer the client accepts, in bytes. jsonrpsee's default is 10 MiB, but one
+/// finalized block's `System.Events` answer can be larger: EVM log data turns into up to about
+/// 0.25 answer bytes per gas, about 19 MB for a full 75M-gas block. 64 MiB leaves room above
+/// that. The node serving the client must allow answers this large too
+/// (`--rpc-max-response-size`, in MiB).
+pub const MAX_RPC_RESPONSE_SIZE: u32 = 64 * 1024 * 1024;
+
 /// Per-`Client` reconnect rate-limit. `next_attempt_at` advances every time a reconnect
 /// fails; it resets to "now" on success. All concurrent callers wait on the same `Mutex`
 /// guarding this struct, so the delay is observed once across the binary, not per-task.
@@ -458,6 +465,7 @@ impl Client {
         };
         let parsed = Url::parse(url).map_err(|_| Error::InvalidUrl)?;
         let (sender, receiver) = WsTransportClientBuilder::default()
+            .max_response_size(MAX_RPC_RESPONSE_SIZE)
             .build(parsed)
             .await
             .map_err(|e| {
