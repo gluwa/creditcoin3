@@ -334,7 +334,11 @@ pub async fn run(
                 );
             }
 
-            _ = redial_tick.tick() => redial_reserved_peers(&mut swarm, &boot_addrs),
+            _ = redial_tick.tick() => {
+                redial_reserved_peers(&mut swarm, &boot_addrs, |peer| {
+                    is_peer_denied(&shared, &peers_by_attestor, peer)
+                });
+            }
 
             // Incoming events from the swarm.
             event = swarm.select_next_some() => {
@@ -1117,27 +1121,27 @@ fn evict_peer(swarm: &mut libp2p::Swarm<behavior::P2PBehavior>, peer_id: libp2p:
     }
 }
 
-/// Records one transport-level dial failure for `peer_id` and reports whether the peer just
-/// crossed [`MAX_DIAL_FAILURES`] and should be evicted from the routing table. On eviction the
-/// counter is cleared so a later rediscovery of the same peer starts a fresh count instead of
-/// being evicted on its first failure. Boot nodes never evict — they are the rendezvous points
-/// the mesh reforms through, so their counter isn't even tracked. Split out from the swarm arm
-/// so the counting/threshold logic is unit-testable without a live swarm.
-/// Re-add the configured boot addresses, then dial every reserved peer that is not connected.
-/// Peers with no known address fail with `NoAddresses` and are left alone; unreachable ones are
-/// counted by `note_dial_failure`.
+/// Dial every reserved peer that is not connected and not denied (a chilled or kicked attestor
+/// stays out even when it is a configured boot peer). A boot peer whose routing entry has lost
+/// every address gets its configured address back first; one that still has an address is left
+/// alone, so an address removed because it answered as another peer is not put back. Peers with
+/// no known address fail with `NoAddresses`; unreachable ones are counted by
+/// `note_dial_failure`.
 fn redial_reserved_peers(
     swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
     boot_addrs: &[(libp2p::PeerId, libp2p::Multiaddr)],
+    is_denied: impl Fn(&libp2p::PeerId) -> bool,
 ) {
     use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
     for (peer, address) in boot_addrs {
-        swarm.behaviour_mut().kad.add_address(peer, address.clone());
+        if !is_denied(peer) && !has_routing_entry(&mut swarm.behaviour_mut().kad, peer) {
+            swarm.behaviour_mut().kad.add_address(peer, address.clone());
+        }
     }
     let local = *swarm.local_peer_id();
     let peers = swarm.behaviour().admission.reserved_peers();
     for peer in peers {
-        if peer == local || swarm.is_connected(&peer) {
+        if peer == local || swarm.is_connected(&peer) || is_denied(&peer) {
             continue;
         }
         let opts = DialOpts::peer_id(peer)
@@ -1147,6 +1151,15 @@ fn redial_reserved_peers(
             tracing::trace!(%peer, %err, "redial skipped");
         }
     }
+}
+
+/// Whether `peer` has an entry, with at least one address, in the routing table.
+fn has_routing_entry(
+    kad: &mut libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
+    peer: &libp2p::PeerId,
+) -> bool {
+    kad.kbucket(*peer)
+        .is_some_and(|bucket| bucket.iter().any(|entry| entry.node.key.preimage() == peer))
 }
 
 /// Remove `address` from `peer`'s routing entry. Kademlia matches it with the `/p2p` suffix
@@ -1166,6 +1179,12 @@ fn remove_routing_address(
     let _ = kad.remove_address(peer, &bare);
 }
 
+/// Records one transport-level dial failure for `peer_id` and reports whether the peer just
+/// crossed [`MAX_DIAL_FAILURES`] and should be evicted from the routing table. On eviction the
+/// counter is cleared so a later rediscovery of the same peer starts a fresh count instead of
+/// being evicted on its first failure. Boot nodes never evict — they are the rendezvous points
+/// the mesh reforms through, so their counter isn't even tracked. Split out from the swarm arm
+/// so the counting/threshold logic is unit-testable without a live swarm.
 fn note_dial_failure(
     dial_failures: &mut std::collections::HashMap<libp2p::PeerId, u32>,
     boot_peers: &std::collections::HashSet<libp2p::PeerId>,
@@ -1804,6 +1823,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_boot_address_is_restored_only_when_the_peer_has_none_left() {
+        let mut swarm = swarm();
+        let boot_peer = libp2p::PeerId::random();
+        let configured: libp2p::Multiaddr = "/ip4/10.0.0.9/tcp/1".parse().unwrap();
+        let learned: libp2p::Multiaddr = "/ip4/10.0.0.10/tcp/1".parse().unwrap();
+        let boot = vec![(boot_peer, configured.clone())];
+
+        // The configured address was dropped (it answered as another peer); a learned one
+        // remains, so the configured one is not put back.
+        swarm
+            .behaviour_mut()
+            .kad
+            .add_address(&boot_peer, learned.clone());
+        super::redial_reserved_peers(&mut swarm, &boot, |_| false);
+        assert_eq!(
+            routing_addrs_of(&mut swarm, &boot_peer),
+            vec![learned.clone().with_p2p(boot_peer).unwrap()]
+        );
+
+        // Every address gone: the configured one comes back.
+        swarm.behaviour_mut().kad.remove_peer(&boot_peer);
+        super::redial_reserved_peers(&mut swarm, &boot, |_| false);
+        assert_eq!(
+            routing_addrs_of(&mut swarm, &boot_peer),
+            vec![configured.with_p2p(boot_peer).unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denied_boot_peer_is_neither_restored_nor_dialed() {
+        let mut swarm = swarm();
+        let boot_peer = libp2p::PeerId::random();
+        swarm.behaviour_mut().admission.pin(boot_peer);
+        let boot = vec![(boot_peer, "/ip4/10.0.0.9/tcp/1".parse().unwrap())];
+        super::redial_reserved_peers(&mut swarm, &boot, |peer| *peer == boot_peer);
+        assert!(routing_addrs_of(&mut swarm, &boot_peer).is_empty());
+        assert!(!swarm.is_connected(&boot_peer));
+    }
+
+    #[tokio::test]
     async fn a_wrong_peer_address_is_removed_but_the_peer_stays() {
         let mut swarm = swarm();
         let peer = libp2p::PeerId::random();
@@ -1864,7 +1923,7 @@ mod tests {
         node.behaviour_mut().admission.pin(seed_id);
         let boot = vec![(seed_id, seed_addr.with_p2p(seed_id).unwrap())];
 
-        super::redial_reserved_peers(&mut node, &boot);
+        super::redial_reserved_peers(&mut node, &boot, |_| false);
         until_connected(&mut node, &mut seed, seed_id)
             .await
             .expect("first connection");
@@ -1887,7 +1946,7 @@ mod tests {
         .expect("link closed");
         assert!(!node.is_connected(&seed_id));
 
-        super::redial_reserved_peers(&mut node, &boot);
+        super::redial_reserved_peers(&mut node, &boot, |_| false);
         until_connected(&mut node, &mut seed, seed_id)
             .await
             .expect("the reserved peer is dialed again");
