@@ -53,8 +53,62 @@ struct Scenario {
     fail_history: bool,
     fail_history_at: Option<u64>,
     log_cap: Option<usize>,
+    /// Error text returned when `log_cap` is exceeded.
+    cap_message: &'static str,
+    /// Any log query whose answer would include a log from this contract is refused as too big.
+    oversized_emitter: Option<Address>,
+    /// Receipts the provider refuses as too big.
+    oversized_receipts: Vec<B256>,
     ignore_log_filter: bool,
     calls: Vec<Value>,
+}
+
+const FRONTIER_CAP: &str = "query returned more than 10000 results";
+const TOO_BIG: &str = "Response is too big";
+
+fn too_big(request: &Value) -> Json<Value> {
+    Json(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32008,"message":TOO_BIG}}))
+}
+
+/// A is registered at 100, removed at 120 and re-registered at 125 in `REGISTRY`. B was registered
+/// before the scanned history and stays active in both registries. Governance replaces `REGISTRY`
+/// with `REPLACEMENT` at block 130, which registers only B (at 130).
+fn active(outbox: Address, block: u64) -> bool {
+    outbox == B || (outbox == A && ((100..120).contains(&block) || (125..130).contains(&block)))
+}
+
+fn registrations() -> Vec<Log> {
+    [
+        (REGISTRY, B, 90),
+        (REGISTRY, A, 100),
+        (REGISTRY, A, 125),
+        (REPLACEMENT, B, 130),
+    ]
+    .into_iter()
+    .map(|(registry, outbox, block)| Log {
+        inner: alloy::primitives::Log {
+            address: registry,
+            data: IOutboxDiscovery::OutboxRegistered {
+                chainKey: 7,
+                outbox,
+                registrar: ROGUE,
+            }
+            .encode_log_data(),
+        },
+        block_number: Some(block),
+        ..Default::default()
+    })
+    .collect()
+}
+
+/// The `address` filter of an `eth_getLogs` request: one address or a list.
+fn addresses(filter: &Value) -> Option<Vec<Address>> {
+    let address = filter.get("address").filter(|a| !a.is_null())?;
+    Some(if address.is_array() {
+        serde_json::from_value(address.clone()).unwrap()
+    } else {
+        vec![serde_json::from_value(address.clone()).unwrap()]
+    })
 }
 struct Rpc {
     state: Arc<Mutex<Scenario>>,
@@ -74,6 +128,9 @@ impl Rpc {
             fail_history: false,
             fail_history_at: None,
             log_cap: None,
+            cap_message: FRONTIER_CAP,
+            oversized_emitter: None,
+            oversized_receipts: vec![],
             ignore_log_filter: false,
             calls: vec![],
         }));
@@ -130,6 +187,9 @@ async fn handle(
         }
         "eth_getTransactionReceipt" => {
             let hash: B256 = serde_json::from_value(p[0].clone()).unwrap();
+            if state.oversized_receipts.contains(&hash) {
+                return too_big(&request);
+            }
             let logs: Vec<_> = state
                 .logs
                 .iter()
@@ -143,25 +203,52 @@ async fn handle(
                 "logsBloom": format!("0x{}", "00".repeat(256))})
         }
         "eth_getLogs" => {
-            assert!(
-                p[0].get("address").is_none(),
-                "default address must never restrict the scan"
-            );
             let from = height(&p[0]["fromBlock"]);
             let to = height(&p[0]["toBlock"]);
             let topic = p[0]["topics"].get(1).filter(|t| !t.is_null());
+            let emitters = addresses(&p[0]);
+            if p[0]["topics"][0] == json!(IOutboxDiscovery::OutboxRegistered::SIGNATURE_HASH) {
+                let emitters = emitters.expect("registrations are read from one Discovery");
+                assert_eq!(topic, Some(&json!(B256::with_last_byte(7))));
+                let logs: Vec<_> = registrations()
+                    .into_iter()
+                    .filter(|l| {
+                        emitters.contains(&l.address())
+                            && (from..=to).contains(&l.block_number.unwrap())
+                    })
+                    .collect();
+                return Json(json!({"jsonrpc":"2.0", "id":request["id"], "result":logs}));
+            }
+            // The listener's range scan (no message id) must name its emitters (GCR-29).
+            // Reobservation is narrowed by message id instead.
+            assert!(
+                topic.is_some() || emitters.is_some(),
+                "a MessagePublished range scan must be filtered by emitter"
+            );
             let logs = state
                 .logs
                 .iter()
                 .filter(|l| {
                     state.ignore_log_filter
                         || ((from..=to).contains(&l.block_number.unwrap())
-                            && topic.is_none_or(|t| *t == json!(l.topics()[1])))
+                            && topic.is_none_or(|t| *t == json!(l.topics()[1]))
+                            && emitters.as_ref().is_none_or(|e| e.contains(&l.address())))
                 })
                 .collect::<Vec<_>>();
+            if logs
+                .iter()
+                .any(|l| Some(l.address()) == state.oversized_emitter)
+            {
+                return too_big(&request);
+            }
             if state.log_cap.is_some_and(|cap| logs.len() > cap) {
+                let code = if state.cap_message == TOO_BIG {
+                    -32008
+                } else {
+                    -32603
+                };
                 return Json(json!({"jsonrpc":"2.0","id":request["id"],
-                    "error":{"code":-32603,"message":"query returned more than 10000 results"}}));
+                    "error":{"code":code,"message":state.cap_message}}));
             }
             json!(logs)
         }
@@ -190,14 +277,18 @@ async fn handle(
                     to, expected_registry,
                     "must use the registry at the message block, not today's registry"
                 );
-                let call = IOutboxDiscovery::isActiveOutboxCall::abi_decode(&data).unwrap();
-                assert_eq!(call.chainKey, 7);
-                // A is removed at 120, re-registered at 125, and absent from the new registry.
-                // B is active throughout (it became default at 105, which is irrelevant here).
-                let active = call.outbox == B
-                    || (call.outbox == A
-                        && ((100..120).contains(&block) || (125..130).contains(&block)));
-                active.abi_encode()
+                if let Ok(call) = IOutboxDiscovery::activeOutboxesCall::abi_decode(&data) {
+                    assert_eq!(call.chainKey, 7);
+                    [A, B]
+                        .into_iter()
+                        .filter(|o| active(*o, block))
+                        .collect::<Vec<_>>()
+                        .abi_encode()
+                } else {
+                    let call = IOutboxDiscovery::isActiveOutboxCall::abi_decode(&data).unwrap();
+                    assert_eq!(call.chainKey, 7);
+                    active(call.outbox, block).abi_encode()
+                }
             };
             json!(format!("0x{}", hex::encode(encoded)))
         }
@@ -425,28 +516,97 @@ async fn out_of_range_or_removed_logs_do_not_advance_cursor() {
 }
 
 #[tokio::test]
-async fn capped_ranges_split_and_single_block_spam_falls_back_to_receipts() {
+async fn capped_ranges_split_and_dense_single_block_falls_back_to_receipts() {
+    // Frontier's count cap and the node RPC server's -32008 size cap must both split the range.
+    for cap_message in [FRONTIER_CAP, TOO_BIG] {
+        let rpc = Rpc::new(vec![
+            message(A, 119, 1),
+            message(ROGUE, 119, 9),
+            message(B, 119, 2),
+            message(B, 135, 3),
+        ])
+        .await;
+        {
+            let mut state = rpc.state.lock().unwrap();
+            state.log_cap = Some(1);
+            state.cap_message = cap_message;
+        }
+        let mut cursor = 100;
+        let found = poll(&rpc, &mut cursor).await.unwrap();
+        assert_eq!(
+            found.iter().map(|m| m.message_id[0]).collect::<Vec<_>>(),
+            [1, 2, 3],
+            "{cap_message}: ROGUE's log in the same block must not be indexed"
+        );
+        assert_eq!(cursor, 140);
+        assert!(rpc
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| c["method"] == "eth_getTransactionReceipt"));
+    }
+}
+
+#[tokio::test]
+async fn oversized_logs_from_an_unregistered_contract_never_stall_the_scan() {
+    // GCR-29: ROGUE's logs are too big for the provider to return. Before the emitter filter, the
+    // listener asked for them in every range scan and retried the same range forever.
     let rpc = Rpc::new(vec![
         message(A, 119, 1),
-        message(ROGUE, 119, 2),
-        message(B, 135, 3),
+        message(ROGUE, 119, 9),
+        message(ROGUE, 136, 9),
+        message(B, 135, 2),
     ])
     .await;
-    rpc.state.lock().unwrap().log_cap = Some(1);
+    rpc.state.lock().unwrap().oversized_emitter = Some(ROGUE);
     let mut cursor = 100;
     let found = poll(&rpc, &mut cursor).await.unwrap();
     assert_eq!(
         found.iter().map(|m| m.message_id[0]).collect::<Vec<_>>(),
-        [1, 3]
+        [1, 2]
     );
     assert_eq!(cursor, 140);
-    assert!(rpc
-        .state
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .any(|c| c["method"] == "eth_getTransactionReceipt"));
+    let calls = rpc.state.lock().unwrap().calls.clone();
+    for scan in methods(&calls, "eth_getLogs") {
+        let emitters = addresses(&scan["params"][0]).unwrap();
+        assert!(!emitters.contains(&ROGUE), "never ask for ROGUE's logs");
+    }
+    assert!(methods(&calls, "eth_getTransactionReceipt").is_empty());
+}
+
+#[tokio::test]
+async fn a_receipt_too_big_to_serve_is_skipped_instead_of_stalling_its_block() {
+    // A dense block forces the receipt fallback, and one receipt is refused as too big. The rest
+    // of the block is still indexed and the cursor moves on.
+    let rpc = Rpc::new(vec![message(A, 119, 1), message(B, 119, 2)]).await;
+    {
+        let mut state = rpc.state.lock().unwrap();
+        state.log_cap = Some(1);
+        state.oversized_receipts = vec![B256::repeat_byte(1)];
+    }
+    let mut cursor = 100;
+    let found = poll(&rpc, &mut cursor).await.unwrap();
+    assert_eq!(
+        found.iter().map(|m| m.message_id[0]).collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(cursor, 140);
+}
+
+#[tokio::test]
+async fn an_outbox_registered_inside_the_range_is_scanned() {
+    // From cursor 120 the scan settles on 121..=125. A was removed at 120, so it is not in
+    // `activeOutboxes` at 121; only its OutboxRegistered event at 125 puts it in the filter.
+    let rpc = Rpc::new(vec![message(A, 125, 1)]).await;
+    let mut cursor = 120;
+    let found = poll(&rpc, &mut cursor).await.unwrap();
+    assert_eq!(
+        found.iter().map(|m| m.message_id[0]).collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(cursor, 140);
 }
 
 #[tokio::test]
@@ -459,9 +619,9 @@ async fn split_scan_commits_drained_prefix_before_a_later_history_failure() {
     }
     let mut cursor = 100;
     assert!(poll(&rpc, &mut cursor).await.is_err());
-    assert_eq!(
-        cursor, 120,
-        "successfully drained first split must be committed independently"
+    assert!(
+        (120..135).contains(&cursor),
+        "successfully drained splits must be committed independently, and never past the failure (cursor {cursor})"
     );
     rpc.state.lock().unwrap().fail_history_at = None;
     let messages = poll(&rpc, &mut cursor).await.unwrap();
