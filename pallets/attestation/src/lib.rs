@@ -1856,7 +1856,7 @@ pub mod pallet {
         }
     }
 
-    impl<T: Config> OnRegisterChainProvider for Pallet<T> {
+    impl<T: Config> OnRegisterChainProvider<AttestorElectionPolicy> for Pallet<T> {
         fn on_register_chain(
             chain_key: ChainKey,
             _chain_id: u64,
@@ -1868,6 +1868,7 @@ pub mod pallet {
             max_invulnerables: Option<u32>,
             attestation_chain_genesis_block_number: Option<u64>,
             _encoding: ChainEncodingVersion,
+            election_policy: AttestorElectionPolicy,
         ) -> Result<(), &'static str> {
             // Registration must mirror each setter's zero/ceiling checks — those only run when
             // an operator updates the value later, so `Some(_)` here could otherwise plant a
@@ -1965,6 +1966,12 @@ pub mod pallet {
                 chain_key,
                 attestation_chain_genesis_block_number
                     .unwrap_or(T::DefaultAttestationChainGenesisBlockNumber::get()),
+            ));
+
+            ChainElectionPolicy::<T>::insert(chain_key, election_policy);
+            Self::deposit_event(Event::<T>::ChangedElectionPolicy(
+                chain_key,
+                election_policy,
             ));
 
             Ok(())

@@ -52,7 +52,11 @@ pub mod pallet {
         type WeightInfo: WeightInfo;
         /// Informs other pallets if a supported chain is removed
         type EventListeners: ChainRemovalListener + ChainRemovalListenerWeight;
-        type ChainRegistrationHandler: OnChainRegisteredProvider;
+        /// Attestor election policy a chain is registered with, passed through to
+        /// [`Config::ChainRegistrationHandler`]. The runtime sets this to the attestation
+        /// pallet's policy type.
+        type ElectionPolicy: Parameter + Member + MaxEncodedLen + Default;
+        type ChainRegistrationHandler: OnChainRegisteredProvider<Self::ElectionPolicy>;
         /// Determines which maturity strategy attestors will use when fetching source chain
         /// blocks and building attestations. Strict strategies such as EvmFinalized delay
         /// longer before building attestations, ensuring that attestations won't be created
@@ -233,6 +237,9 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         /// Registers a supported chain with the given parameters. The chain key is automatically generated and returned in the ChainRegistered event.
         /// Only accounts in the Operators membership can call this extrinsic.
+        ///
+        /// `election_policy` is the attestor election policy the chain starts with. There is no
+        /// default: the caller chooses which attestors may be elected from the first epoch.
         #[pallet::call_index(0)]
         #[pallet::weight(T::WeightInfo::register_chain())]
         pub fn register_chain(
@@ -247,6 +254,7 @@ pub mod pallet {
             attestation_chain_genesis_block_number: Option<u64>,
             encoding: ChainEncodingVersion,
             maturity_strategy: Option<String>,
+            election_policy: T::ElectionPolicy,
         ) -> DispatchResult {
             T::OperatorsOrigin::ensure_origin(origin)?;
 
@@ -305,6 +313,7 @@ pub mod pallet {
                 max_invulnerables,
                 attestation_chain_genesis_block_number,
                 encoding,
+                election_policy,
             )?;
 
             Self::deposit_event(Event::ChainRegistered {

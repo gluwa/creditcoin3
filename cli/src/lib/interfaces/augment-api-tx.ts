@@ -3908,6 +3908,9 @@ declare module '@polkadot/api-base/types/submittable' {
             /**
              * Registers a supported chain with the given parameters. The chain key is automatically generated and returned in the ChainRegistered event.
              * Only accounts in the Operators membership can call this extrinsic.
+             *
+             * `election_policy` is the attestor election policy the chain starts with. There is no
+             * default: the caller chooses which attestors may be elected from the first epoch.
              **/
             registerChain: AugmentedSubmittable<
                 (
@@ -3921,6 +3924,13 @@ declare module '@polkadot/api-base/types/submittable' {
                     attestationChainGenesisBlockNumber: Option<u64> | null | Uint8Array | u64 | AnyNumber,
                     encoding: AttestorPrimitivesChainEncodingVersion | 'V1' | number | Uint8Array,
                     maturityStrategy: Option<Text> | null | Uint8Array | Text | string,
+                    electionPolicy:
+                        | PalletAttestationAttestorElectionPolicy
+                        | 'OpenToAny'
+                        | 'AuthorizedOnly'
+                        | 'DeniedToAll'
+                        | number
+                        | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
                 [
                     u64,
@@ -3933,6 +3943,7 @@ declare module '@polkadot/api-base/types/submittable' {
                     Option<u64>,
                     AttestorPrimitivesChainEncodingVersion,
                     Option<Text>,
+                    PalletAttestationAttestorElectionPolicy,
                 ]
             >;
             /**

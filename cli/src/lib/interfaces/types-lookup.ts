@@ -3690,6 +3690,7 @@ declare module '@polkadot/types/lookup' {
             readonly attestationChainGenesisBlockNumber: Option<u64>;
             readonly encoding: AttestorPrimitivesChainEncodingVersion;
             readonly maturityStrategy: Option<Text>;
+            readonly electionPolicy: PalletAttestationAttestorElectionPolicy;
         } & Struct;
         readonly isRemoveChain: boolean;
         readonly asRemoveChain: {

@@ -32,6 +32,7 @@ fn register_chain_works() {
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         ));
         assert_eq!(SupportedChain::chain_key_value(), 2);
 
@@ -86,6 +87,7 @@ fn register_chain_should_error_when_not_signed() {
                 None,
                 ChainEncodingVersion::V1,
                 None,
+                0,
             ),
             BadOrigin
         );
@@ -110,6 +112,7 @@ fn register_chain_should_error_when_not_signed_by_alice() {
                 None,
                 ChainEncodingVersion::V1,
                 None,
+                0,
             ),
             BadOrigin
         );
@@ -127,6 +130,7 @@ fn register_chain_should_error_when_not_signed_by_alice() {
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         ));
     });
 }
@@ -152,6 +156,7 @@ fn register_chain_should_error_when_not_signed_by_root() {
                 None,
                 ChainEncodingVersion::V1,
                 None,
+                0,
             ),
             BadOrigin
         );
@@ -178,6 +183,7 @@ fn register_chain_should_error_when_registering_duplicate_chain() {
                 None,
                 ChainEncodingVersion::V1,
                 None,
+                0,
             ),
             Error::<Test>::ChainAlreadyRegistered
         );
@@ -203,6 +209,7 @@ fn register_chain_should_work_when_registering_chain_with_duplicate_id_but_diffe
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         ),);
 
         let chain_key = SupportedChain::chain_key_by_chain_id_and_name(
@@ -242,6 +249,7 @@ fn register_chain_should_work_when_registering_chain_with_duplicate_name_but_dif
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         ),);
 
         let chain_key = SupportedChain::chain_key_by_chain_id_and_name(
@@ -286,6 +294,7 @@ fn register_chain_should_error_when_chain_key_index_exceeded() {
                 None,
                 ChainEncodingVersion::V1,
                 None,
+                0,
             ),
             Error::<Test>::Arithmetic
         );
@@ -407,6 +416,7 @@ fn test_method_supported_chains() {
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         ));
 
         let chain_key = SupportedChain::chain_key_by_chain_id_and_name(
@@ -497,6 +507,7 @@ fn register_chain_accepts_valid_maturity_strategy_and_stores_it(#[case] strategy
             None,
             ChainEncodingVersion::V1,
             Some(strategy.clone()),
+            0,
         ));
 
         let chain_key = SupportedChain::chain_key_by_chain_id_and_name(
@@ -543,6 +554,7 @@ fn register_chain_rejects_invalid_maturity_strategy(#[case] strategy: String) {
                 None,
                 ChainEncodingVersion::V1,
                 Some(strategy),
+                0,
             ),
             Error::<Test>::InvalidMaturityStrategy
         );
@@ -740,6 +752,7 @@ fn set_maturity_strategy_is_scoped_to_one_chain() {
             None,
             ChainEncodingVersion::V1,
             Some(MATURITY_EVM_SAFE.to_string()),
+            0,
         ));
         let other_key =
             SupportedChain::chain_key_by_chain_id_and_name(201, "Sepolia".as_bytes().to_vec())
@@ -830,6 +843,7 @@ fn set_chain_name_frees_the_old_name_for_a_new_registration() {
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         ));
         assert_eq!(
             pallet::ChainIdAndNameToUniqKey::<Test>::get(TEST_CHAIN_ID, "Ethereum".as_bytes()),
@@ -1008,6 +1022,7 @@ mod max_supported_chains {
             None,
             ChainEncodingVersion::V1,
             None,
+            0,
         )
     }
 

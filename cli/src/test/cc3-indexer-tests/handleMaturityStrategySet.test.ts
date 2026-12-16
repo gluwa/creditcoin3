@@ -49,6 +49,7 @@ describe('handleMaturityStrategySet()', () => {
                         null,
                         encoding,
                         initialStrategy,
+                        'OpenToAny',
                     ),
                 )
                 .signAndSend(root, { nonce: await api.rpc.system.accountNextIndex(root.address) });

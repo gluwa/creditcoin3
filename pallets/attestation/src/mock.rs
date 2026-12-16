@@ -332,6 +332,7 @@ impl pallet_supported_chains::Config for Test {
     type RuntimeEvent = RuntimeEvent;
     type WeightInfo = pallet_supported_chains::weights::WeightInfo<Test>;
     type EventListeners = Attestation;
+    type ElectionPolicy = crate::AttestorElectionPolicy;
     type ChainRegistrationHandler = Attestation;
     type DefaultMaturityStrategy = DefaultMaturityStrategy;
     type OperatorsOrigin = frame_system::EnsureRoot<AccountId>;

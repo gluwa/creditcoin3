@@ -69,6 +69,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'commitAttestation pool ta
                 null,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
         expect(dispatchErrorName(api, registration.innerError)).toBeNull();

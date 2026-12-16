@@ -3135,6 +3135,7 @@ export default {
                 attestationChainGenesisBlockNumber: 'Option<u64>',
                 encoding: 'AttestorPrimitivesChainEncodingVersion',
                 maturityStrategy: 'Option<Text>',
+                electionPolicy: 'PalletAttestationAttestorElectionPolicy',
             },
             remove_chain: {
                 chainKey: 'u64',

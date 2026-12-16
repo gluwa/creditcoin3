@@ -33,6 +33,7 @@ mod benchmarks {
             None,
             chain_encoding,
             None,
+            T::ElectionPolicy::default(),
         )
     }
 
@@ -56,6 +57,7 @@ mod benchmarks {
             None,
             chain_encoding,
             Some(String::from(MATURITY_EVM_SAFE)),
+            T::ElectionPolicy::default(),
         ));
 
         let chain_key = ChainIdAndNameToUniqKey::<T>::get(chain_id, chain_name.as_bytes().to_vec())
@@ -91,6 +93,7 @@ mod benchmarks {
             None,
             chain_encoding,
             None,
+            T::ElectionPolicy::default(),
         ));
 
         let chain_key = ChainIdAndNameToUniqKey::<T>::get(chain_id, chain_name.as_bytes().to_vec())
@@ -126,6 +129,7 @@ mod benchmarks {
             None,
             chain_encoding,
             None,
+            T::ElectionPolicy::default(),
         ));
 
         #[extrinsic_call]

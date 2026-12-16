@@ -87,6 +87,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'removeChain batched clean
                 null,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
         expect(dispatchErrorName(api, registration.innerError)).toBeNull();

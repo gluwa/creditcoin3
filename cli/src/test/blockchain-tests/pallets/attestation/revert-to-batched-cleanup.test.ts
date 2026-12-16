@@ -71,6 +71,7 @@ describeIf(process.env.SKIP_ON_PURPOSE === undefined, 'revertTo batched attestat
                 null,
                 'V1',
                 null,
+                'OpenToAny',
             ),
         );
         expect(dispatchErrorName(api, registration.innerError)).toBeNull();
