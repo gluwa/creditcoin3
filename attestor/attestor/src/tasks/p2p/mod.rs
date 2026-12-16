@@ -613,11 +613,10 @@ async fn handle_swarm(
                 evict_peer(swarm, peer_id);
                 return;
             }
-            let known = routing_addr_count(&mut swarm.behaviour_mut().kad, &peer_id);
-            let room = identify_addrs::MAX_ADDRS_PER_PEER.saturating_sub(known);
-            let (addrs, dropped) = identify_addrs::select(listen_addrs, room);
+            let known = routing_addrs(&mut swarm.behaviour_mut().kad, &peer_id);
+            let (addrs, dropped) = identify_addrs::select(listen_addrs, &known);
             if dropped > 0 {
-                tracing::debug!(%peer_id, known, dropped, "skipping identify addresses");
+                tracing::debug!(%peer_id, known = known.len(), dropped, "skipping identify addresses");
             }
             for a in addrs {
                 swarm.behaviour_mut().kad.add_address(&peer_id, a);
@@ -1074,19 +1073,19 @@ fn deny_decision<'a>(
 /// [`deny_decision`] wired to live state: "is this attestor active" is answered by `bls_store`,
 /// which the production task refreshes on every chill/kick/election, so this needs no separate
 /// deny-list state to keep in sync — it always reflects current on-chain status.
-/// How many addresses the routing table holds for `peer`; 0 when it is not in the table.
-fn routing_addr_count(
+/// The addresses the routing table holds for `peer`; empty when it is not in the table.
+fn routing_addrs(
     kad: &mut libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     peer: &libp2p::PeerId,
-) -> usize {
+) -> Vec<libp2p::Multiaddr> {
     kad.kbucket(*peer)
         .and_then(|bucket| {
             bucket
                 .iter()
                 .find(|entry| entry.node.key.preimage() == peer)
-                .map(|entry| entry.node.value.len())
+                .map(|entry| entry.node.value.iter().cloned().collect())
         })
-        .unwrap_or(0)
+        .unwrap_or_default()
 }
 
 fn is_peer_denied(

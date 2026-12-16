@@ -8,43 +8,55 @@ use libp2p::{multiaddr::Protocol, Multiaddr};
 /// Most addresses the routing table holds for one peer through identify.
 pub(crate) const MAX_ADDRS_PER_PEER: usize = 8;
 
-/// Whether `addr` is one another attestor could dial: an IP or DNS host followed by TCP, the
-/// only transport attestors listen on. Loopback, unspecified, link-local, broadcast and
-/// multicast IPs are refused; private ranges are kept, as attestors in one cluster use them.
+/// Whether `addr` is one another attestor could dial: an IP or DNS host, then TCP (the only
+/// transport attestors listen on), then at most a `/p2p/<peer id>` suffix. Loopback,
+/// unspecified, link-local, broadcast and multicast IPs are refused, also as IPv4-mapped IPv6;
+/// private ranges are kept, as attestors in one cluster use them.
 pub(crate) fn is_dialable(addr: &Multiaddr) -> bool {
     let mut parts = addr.iter();
     let host_ok = match parts.next() {
-        Some(Protocol::Ip4(ip)) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_multicast())
-        }
-        Some(Protocol::Ip6(ip)) => {
-            let link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
-            !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || link_local)
-        }
+        Some(Protocol::Ip4(ip)) => is_dialable_v4(ip),
+        Some(Protocol::Ip6(ip)) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_dialable_v4(v4),
+            None => {
+                let link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+                !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || link_local)
+            }
+        },
         Some(Protocol::Dns(_) | Protocol::Dns4(_) | Protocol::Dns6(_)) => true,
         _ => false,
     };
-    host_ok && matches!(parts.next(), Some(Protocol::Tcp(_)))
+    host_ok
+        && matches!(parts.next(), Some(Protocol::Tcp(_)))
+        && matches!(parts.next(), None | Some(Protocol::P2p(_)))
+        && parts.next().is_none()
 }
 
-/// The dialable addresses from `listen_addrs`, without duplicates, at most `room` of them.
-/// Also returns how many addresses were left out.
-pub(crate) fn select(listen_addrs: Vec<Multiaddr>, room: usize) -> (Vec<Multiaddr>, usize) {
-    let total = listen_addrs.len();
-    let mut kept: Vec<Multiaddr> = Vec::with_capacity(room.min(total));
+fn is_dialable_v4(ip: std::net::Ipv4Addr) -> bool {
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast())
+}
+
+/// The dialable addresses from `listen_addrs` that are not already in `known`, without
+/// duplicates, so that `known` plus the result holds at most [`MAX_ADDRS_PER_PEER`] addresses.
+/// Also returns how many addresses were left out, not counting those already known.
+pub(crate) fn select(listen_addrs: Vec<Multiaddr>, known: &[Multiaddr]) -> (Vec<Multiaddr>, usize) {
+    let room = MAX_ADDRS_PER_PEER.saturating_sub(known.len());
+    let mut kept: Vec<Multiaddr> = Vec::new();
+    let mut dropped = 0;
     for addr in listen_addrs {
-        if kept.len() == room {
-            break;
+        if known.contains(&addr) || kept.contains(&addr) {
+            continue;
         }
-        if is_dialable(&addr) && !kept.contains(&addr) {
+        if kept.len() < room && is_dialable(&addr) {
             kept.push(addr);
+        } else {
+            dropped += 1;
         }
     }
-    let dropped = total - kept.len();
     (kept, dropped)
 }
 
@@ -90,32 +102,74 @@ mod tests {
     }
 
     #[test]
+    fn suffixes_other_than_the_peer_id_are_refused() {
+        assert!(is_dialable(&ma(
+            "/ip4/10.0.3.7/tcp/30333/p2p/12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp"
+        )));
+        for a in [
+            "/ip4/10.0.3.7/tcp/30333/ws",
+            "/ip4/10.0.3.7/tcp/30333/tls/ws",
+            "/ip4/10.0.3.7/tcp/30333/p2p/12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp/p2p-circuit",
+        ] {
+            assert!(!is_dialable(&ma(a)), "{a} should be refused");
+        }
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_follows_the_ipv4_rules() {
+        assert!(is_dialable(&ma("/ip6/::ffff:10.0.3.7/tcp/30333")));
+        for a in [
+            "/ip6/::ffff:127.0.0.1/tcp/30333",
+            "/ip6/::ffff:0.0.0.0/tcp/30333",
+            "/ip6/::ffff:169.254.1.1/tcp/30333",
+            "/ip6/::ffff:255.255.255.255/tcp/30333",
+            "/ip6/::ffff:224.0.0.1/tcp/30333",
+        ] {
+            assert!(!is_dialable(&ma(a)), "{a} should be refused");
+        }
+    }
+
+    #[test]
     fn select_filters_deduplicates_and_caps() {
+        let known: Vec<Multiaddr> = (1..=6)
+            .map(|i| ma(&format!("/ip4/10.0.1.{i}/tcp/1")))
+            .collect();
         let addrs = vec![
             ma("/ip4/127.0.0.1/tcp/1"),
+            ma("/ip4/10.0.1.1/tcp/1"),
             ma("/ip4/10.0.0.1/tcp/1"),
             ma("/ip4/10.0.0.1/tcp/1"),
             ma("/ip4/10.0.0.2/tcp/1"),
             ma("/ip4/10.0.0.3/tcp/1"),
         ];
-        let (kept, dropped) = select(addrs, 2);
+        let (kept, dropped) = select(addrs, &known);
         assert_eq!(
             kept,
             vec![ma("/ip4/10.0.0.1/tcp/1"), ma("/ip4/10.0.0.2/tcp/1")]
         );
-        assert_eq!(dropped, 3);
+        assert_eq!(dropped, 2, "loopback and the address past the cap");
     }
 
     #[test]
-    fn select_with_no_room_keeps_nothing() {
+    fn already_known_addresses_do_not_use_up_room() {
+        let known = vec![ma("/ip4/10.0.1.1/tcp/1")];
+        let mut addrs = known.clone();
+        addrs.push(ma("/ip4/10.0.1.2/tcp/1"));
+        let (kept, dropped) = select(addrs, &known);
+        assert_eq!(kept, vec![ma("/ip4/10.0.1.2/tcp/1")]);
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn select_with_a_full_peer_keeps_nothing() {
         let addrs: Vec<Multiaddr> = (0..500)
             .map(|i| ma(&format!("/ip4/10.1.{}.{}/tcp/30333", i / 250, i % 250)))
             .collect();
-        let (kept, dropped) = select(addrs.clone(), 0);
+        let (kept, dropped) = select(addrs.clone(), &addrs[..MAX_ADDRS_PER_PEER]);
         assert!(kept.is_empty());
-        assert_eq!(dropped, 500);
+        assert_eq!(dropped, 500 - MAX_ADDRS_PER_PEER);
 
-        let (kept, dropped) = select(addrs, MAX_ADDRS_PER_PEER);
+        let (kept, dropped) = select(addrs, &[]);
         assert_eq!(kept.len(), MAX_ADDRS_PER_PEER);
         assert_eq!(dropped, 500 - MAX_ADDRS_PER_PEER);
     }
