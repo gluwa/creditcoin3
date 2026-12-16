@@ -84,7 +84,10 @@ pub mod pallet {
         TypeInfo,
         MaxEncodedLen,
         Default,
+        frame_support::Serialize,
+        frame_support::Deserialize,
     )]
+    #[serde(crate = "frame_support::__private::serde")]
     pub enum AttestorElectionPolicy {
         /// Any attestor can be selected.
         #[default]
@@ -736,12 +739,32 @@ pub mod pallet {
     pub struct GenesisConfig<T: Config> {
         pub invulnerables: Vec<(T::AccountId, BlsPublicKeyWrapper)>,
         pub attestation_chain_configurations: Vec<AttestationChainConfiguration>,
+        /// Election policy per configured chain. A configured chain left out gets
+        /// `AuthorizedOnly`, so a chain only opens to anyone when the spec says so.
+        pub election_policies: Vec<(ChainKey, AttestorElectionPolicy)>,
     }
 
     #[pallet::genesis_build]
     impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
         fn build(&self) {
+            for (chain_key, _) in self.election_policies.iter() {
+                assert!(
+                    self.attestation_chain_configurations
+                        .iter()
+                        .any(|c| c.chain_key == *chain_key),
+                    "election_policies names chain {chain_key}, which has no attestation configuration"
+                );
+            }
             for chain_configuration in self.attestation_chain_configurations.iter() {
+                let policy = self
+                    .election_policies
+                    .iter()
+                    .find(|(chain_key, _)| *chain_key == chain_configuration.chain_key)
+                    .map_or(AttestorElectionPolicy::AuthorizedOnly, |(_, policy)| {
+                        *policy
+                    });
+                ChainElectionPolicy::<T>::insert(chain_configuration.chain_key, policy);
+
                 // Same bounds as chain registration and the setters, which a hand-written chain
                 // spec would otherwise bypass.
                 assert!(

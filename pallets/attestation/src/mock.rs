@@ -1,4 +1,6 @@
-use crate::{self as attestation_poc, tests::Attestor, TargetSampleSizeDefault};
+use crate::{
+    self as attestation_poc, tests::Attestor, AttestorElectionPolicy, TargetSampleSizeDefault,
+};
 use frame_election_provider_support::{
     bounds::{ElectionBounds, ElectionBoundsBuilder},
     onchain, SequentialPhragmen,
@@ -429,6 +431,7 @@ impl ExtBuilder {
                 target_sample_size: TargetSampleSizeDefault::<Test>::get(),
                 checkpoints: vec![],
             }],
+            election_policies: vec![(SUPPORTED_CHAIN_KEY, AttestorElectionPolicy::OpenToAny)],
         };
         pallet_genesis.assimilate_storage(&mut t).unwrap();
 

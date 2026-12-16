@@ -8,6 +8,7 @@ use supported_chains_primitives::{MATURITY_EVM_SAFE, MATURITY_FIXED_DELAY_10};
 
 // Substrate
 use attestor_primitives::{AttestationChainConfiguration, ChainEncodingVersion, ChainId};
+use pallet_attestation::AttestorElectionPolicy;
 use sc_chain_spec::{ChainSpecExtension, ChainType, Properties};
 use sp_consensus_babe::AuthorityId as BabeId;
 use sp_consensus_grandpa::AuthorityId as GrandpaId;
@@ -493,6 +494,11 @@ fn devnet_genesis(
         tx_pause: Default::default(),
         attestation: AttestationConfig {
             invulnerables: vec![],
+            // Dev chains stay open so local attestors can register without authorization.
+            election_policies: attestation_chain_configurations
+                .iter()
+                .map(|c| (c.chain_key, AttestorElectionPolicy::OpenToAny))
+                .collect(),
             attestation_chain_configurations,
         },
         supported_chains: SupportedChainsConfig {
@@ -690,6 +696,7 @@ fn testnet_genesis(
         attestation: AttestationConfig {
             invulnerables: vec![],
             attestation_chain_configurations,
+            election_policies: vec![],
         },
         supported_chains: SupportedChainsConfig {
             supported_chains: vec![
