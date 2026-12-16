@@ -48,6 +48,45 @@ const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 /// Kademlia's next periodic bootstrap, minutes later.
 const REDIAL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Longest wait between redials of a reserved peer whose dials keep failing (a retired boot node
+/// left in config, or a boot address now answering as another peer).
+const REDIAL_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Per-peer redial backoff. After a failed dial, a reserved peer is next redialed after a delay
+/// that doubles from [`REDIAL_INTERVAL`] up to [`REDIAL_BACKOFF_MAX`]; an established connection
+/// clears it. Only reserved peers are tracked, so it stays committee-sized.
+#[derive(Default)]
+struct RedialBackoff(
+    std::collections::HashMap<libp2p::PeerId, (std::time::Instant, std::time::Duration)>,
+);
+
+impl RedialBackoff {
+    /// Whether `peer` may be redialed at `now`.
+    fn ready(&self, peer: &libp2p::PeerId, now: std::time::Instant) -> bool {
+        self.0.get(peer).is_none_or(|(next, _)| now >= *next)
+    }
+
+    /// Records a failed dial to `peer` at `now`; returns whether it is the first in a row.
+    fn failed(&mut self, peer: libp2p::PeerId, now: std::time::Instant) -> bool {
+        let (next, delay) = self
+            .0
+            .entry(peer)
+            .or_insert((now, std::time::Duration::ZERO));
+        let first = delay.is_zero();
+        *delay = if first {
+            REDIAL_INTERVAL
+        } else {
+            (*delay * 2).min(REDIAL_BACKOFF_MAX)
+        };
+        *next = now + *delay;
+        first
+    }
+
+    fn connected(&mut self, peer: &libp2p::PeerId) {
+        self.0.remove(peer);
+    }
+}
+
 #[derive(builder::Builder)]
 pub struct Config {
     pub boot_nodes: Vec<libp2p::Multiaddr>,
@@ -214,6 +253,7 @@ pub async fn run(
     // set of peers we actually dial (committee-sized), and entries are removed on eviction.
     let mut dial_failures: std::collections::HashMap<libp2p::PeerId, u32> =
         std::collections::HashMap::new();
+    let mut redial_backoff = RedialBackoff::default();
 
     // Finalized controller → networking identity bindings take priority over gossip. During
     // rollout, BLS-verified votes may supply a temporary binding only for active controllers
@@ -335,7 +375,7 @@ pub async fn run(
             }
 
             _ = redial_tick.tick() => {
-                redial_reserved_peers(&mut swarm, &boot_addrs, |peer| {
+                redial_reserved_peers(&mut swarm, &boot_addrs, &redial_backoff, |peer| {
                     is_peer_denied(&shared, &peers_by_attestor, peer)
                 });
             }
@@ -350,6 +390,7 @@ pub async fn run(
                     MAX_PENDING_PER_HEIGHT,
                     &mut ping_failures,
                     &mut dial_failures,
+                    &mut redial_backoff,
                     &boot_peers,
                     &mut peers_by_attestor,
                     &peer_registry,
@@ -605,6 +646,7 @@ async fn handle_swarm(
     max_pending_per_height: usize,
     ping_failures: &mut std::collections::HashMap<libp2p::swarm::ConnectionId, u32>,
     dial_failures: &mut std::collections::HashMap<libp2p::PeerId, u32>,
+    redial_backoff: &mut RedialBackoff,
     boot_peers: &std::collections::HashSet<libp2p::PeerId>,
     peers_by_attestor: &mut Vec<(AttestorId, libp2p::PeerId)>,
     peer_registry: &crate::peer_registry::Registry,
@@ -813,6 +855,7 @@ async fn handle_swarm(
             // Any established connection (either direction) proves the peer reachable — restart
             // its dial-failure count from a clean slate.
             dial_failures.remove(&peer_id);
+            redial_backoff.connected(&peer_id);
             // Deny-list gate for *incoming* connections: a chilled node that keeps running will
             // dial us. We disconnect *after* the gauge bump above so the paired
             // `ConnectionClosed` decrement keeps the connected-peer count balanced (it's an
@@ -828,7 +871,16 @@ async fn handle_swarm(
             connection_id,
             error,
         } => {
-            tracing::warn!(?peer_id, %connection_id, %error, "⛔ outgoing connection error");
+            // A reserved peer that keeps failing is redialed on a backoff; only the first failure
+            // in a row is a warning.
+            let repeat = peer_id
+                .filter(|p| swarm.behaviour().admission.reserved_peers().contains(p))
+                .is_some_and(|p| !redial_backoff.failed(p, std::time::Instant::now()));
+            if repeat {
+                tracing::debug!(?peer_id, %connection_id, %error, "⛔ outgoing connection error (repeated)");
+            } else {
+                tracing::warn!(?peer_id, %connection_id, %error, "⛔ outgoing connection error");
+            }
             shared.metrics.increase_connection_failure_count();
             match error {
                 // The address answered with another identity, most often our own through an
@@ -1121,8 +1173,8 @@ fn evict_peer(swarm: &mut libp2p::Swarm<behavior::P2PBehavior>, peer_id: libp2p:
     }
 }
 
-/// Dial every reserved peer that is not connected and not denied (a chilled or kicked attestor
-/// stays out even when it is a configured boot peer). A boot peer whose routing entry has lost
+/// Dial every reserved peer that is not connected, not denied (a chilled or kicked attestor
+/// stays out even when it is a configured boot peer) and not waiting out a [`RedialBackoff`]. A boot peer whose routing entry has lost
 /// every address gets all its configured addresses back first; one that still has an address is left
 /// alone, so an address removed because it answered as another peer is not put back. Peers with
 /// no known address fail with `NoAddresses`; unreachable ones are counted by
@@ -1130,9 +1182,11 @@ fn evict_peer(swarm: &mut libp2p::Swarm<behavior::P2PBehavior>, peer_id: libp2p:
 fn redial_reserved_peers(
     swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
     boot_addrs: &[(libp2p::PeerId, libp2p::Multiaddr)],
+    backoff: &RedialBackoff,
     is_denied: impl Fn(&libp2p::PeerId) -> bool,
 ) {
     use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
+    let now = std::time::Instant::now();
     // Decide per peer before adding anything, so every configured address of a peer that lost
     // them all comes back, not only the first.
     let mut restore = std::collections::HashSet::new();
@@ -1149,7 +1203,11 @@ fn redial_reserved_peers(
     let local = *swarm.local_peer_id();
     let peers = swarm.behaviour().admission.reserved_peers();
     for peer in peers {
-        if peer == local || swarm.is_connected(&peer) || is_denied(&peer) {
+        if peer == local
+            || swarm.is_connected(&peer)
+            || is_denied(&peer)
+            || !backoff.ready(&peer, now)
+        {
             continue;
         }
         let opts = DialOpts::peer_id(peer)
@@ -1170,21 +1228,14 @@ fn has_routing_entry(
         .is_some_and(|bucket| bucket.iter().any(|entry| entry.node.key.preimage() == peer))
 }
 
-/// Remove `address` from `peer`'s routing entry. Kademlia matches it with the `/p2p` suffix
-/// added and drops the peer only when this was its last address.
+/// Remove `address` from `peer`'s routing entry. Kademlia matches it with or without the
+/// `/p2p/<peer>` suffix and drops the peer only when this was its last address.
 fn remove_routing_address(
     kad: &mut libp2p::kad::Behaviour<libp2p::kad::store::MemoryStore>,
     peer: &libp2p::PeerId,
     address: &libp2p::Multiaddr,
 ) {
-    let mut bare = address.clone();
-    if matches!(
-        bare.iter().last(),
-        Some(libp2p::multiaddr::Protocol::P2p(_))
-    ) {
-        bare.pop();
-    }
-    let _ = kad.remove_address(peer, &bare);
+    let _ = kad.remove_address(peer, address);
 }
 
 /// Records one transport-level dial failure for `peer_id` and reports whether the peer just
@@ -1845,7 +1896,7 @@ mod tests {
             .behaviour_mut()
             .kad
             .add_address(&boot_peer, learned.clone());
-        super::redial_reserved_peers(&mut swarm, &boot, |_| false);
+        super::redial_reserved_peers(&mut swarm, &boot, &Default::default(), |_| false);
         assert_eq!(
             routing_addrs_of(&mut swarm, &boot_peer),
             vec![learned.clone().with_p2p(boot_peer).unwrap()]
@@ -1853,7 +1904,7 @@ mod tests {
 
         // Every address gone: all configured ones come back.
         swarm.behaviour_mut().kad.remove_peer(&boot_peer);
-        super::redial_reserved_peers(&mut swarm, &boot, |_| false);
+        super::redial_reserved_peers(&mut swarm, &boot, &Default::default(), |_| false);
         assert_eq!(
             routing_addrs_of(&mut swarm, &boot_peer),
             vec![
@@ -1869,9 +1920,69 @@ mod tests {
         let boot_peer = libp2p::PeerId::random();
         swarm.behaviour_mut().admission.pin(boot_peer);
         let boot = vec![(boot_peer, "/ip4/10.0.0.9/tcp/1".parse().unwrap())];
-        super::redial_reserved_peers(&mut swarm, &boot, |peer| *peer == boot_peer);
+        super::redial_reserved_peers(&mut swarm, &boot, &Default::default(), |peer| {
+            *peer == boot_peer
+        });
         assert!(routing_addrs_of(&mut swarm, &boot_peer).is_empty());
-        assert!(!swarm.is_connected(&boot_peer));
+        assert_eq!(
+            swarm
+                .network_info()
+                .connection_counters()
+                .num_pending_outgoing(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peer_in_redial_backoff_is_not_dialed() {
+        let mut swarm = swarm();
+        let peer = libp2p::PeerId::random();
+        swarm.behaviour_mut().admission.pin(peer);
+        swarm
+            .behaviour_mut()
+            .kad
+            .add_address(&peer, "/ip4/10.0.0.9/tcp/1".parse().unwrap());
+        let pending = |swarm: &libp2p::Swarm<super::behavior::P2PBehavior>| {
+            swarm
+                .network_info()
+                .connection_counters()
+                .num_pending_outgoing()
+        };
+
+        let mut backoff = super::RedialBackoff::default();
+        backoff.failed(peer, std::time::Instant::now());
+        super::redial_reserved_peers(&mut swarm, &[], &backoff, |_| false);
+        assert_eq!(pending(&swarm), 0);
+
+        backoff.connected(&peer);
+        super::redial_reserved_peers(&mut swarm, &[], &backoff, |_| false);
+        assert_eq!(pending(&swarm), 1);
+    }
+
+    #[test]
+    fn redial_backoff_doubles_up_to_the_cap_and_clears_on_connect() {
+        use super::{RedialBackoff, REDIAL_BACKOFF_MAX, REDIAL_INTERVAL};
+        let peer = libp2p::PeerId::random();
+        let t0 = std::time::Instant::now();
+        let mut backoff = RedialBackoff::default();
+        assert!(backoff.ready(&peer, t0));
+
+        assert!(backoff.failed(peer, t0));
+        assert!(!backoff.ready(&peer, t0 + REDIAL_INTERVAL / 2));
+        assert!(backoff.ready(&peer, t0 + REDIAL_INTERVAL));
+
+        assert!(!backoff.failed(peer, t0));
+        assert!(!backoff.ready(&peer, t0 + REDIAL_INTERVAL));
+        assert!(backoff.ready(&peer, t0 + REDIAL_INTERVAL * 2));
+
+        for _ in 0..20 {
+            backoff.failed(peer, t0);
+        }
+        assert!(!backoff.ready(&peer, t0 + REDIAL_BACKOFF_MAX / 2));
+        assert!(backoff.ready(&peer, t0 + REDIAL_BACKOFF_MAX));
+
+        backoff.connected(&peer);
+        assert!(backoff.ready(&peer, t0));
     }
 
     #[tokio::test]
@@ -1935,7 +2046,7 @@ mod tests {
         node.behaviour_mut().admission.pin(seed_id);
         let boot = vec![(seed_id, seed_addr.with_p2p(seed_id).unwrap())];
 
-        super::redial_reserved_peers(&mut node, &boot, |_| false);
+        super::redial_reserved_peers(&mut node, &boot, &Default::default(), |_| false);
         until_connected(&mut node, &mut seed, seed_id)
             .await
             .expect("first connection");
@@ -1958,7 +2069,7 @@ mod tests {
         .expect("link closed");
         assert!(!node.is_connected(&seed_id));
 
-        super::redial_reserved_peers(&mut node, &boot, |_| false);
+        super::redial_reserved_peers(&mut node, &boot, &Default::default(), |_| false);
         until_connected(&mut node, &mut seed, seed_id)
             .await
             .expect("the reserved peer is dialed again");
