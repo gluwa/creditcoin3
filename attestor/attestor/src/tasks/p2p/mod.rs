@@ -614,7 +614,7 @@ async fn handle_swarm(
                 return;
             }
             let known = routing_addrs(&mut swarm.behaviour_mut().kad, &peer_id);
-            let (addrs, dropped) = identify_addrs::select(listen_addrs, &known);
+            let (addrs, dropped) = identify_addrs::select(&peer_id, listen_addrs, &known);
             if dropped > 0 {
                 tracing::debug!(%peer_id, known = known.len(), dropped, "skipping identify addresses");
             }

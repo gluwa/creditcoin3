@@ -3,7 +3,7 @@
 //! The routing table keeps every address it is given for a peer, so the attestor only passes on
 //! addresses another attestor could dial, and only up to [`MAX_ADDRS_PER_PEER`] per peer.
 
-use libp2p::{multiaddr::Protocol, Multiaddr};
+use libp2p::{multiaddr::Protocol, Multiaddr, PeerId};
 
 /// Most addresses the routing table holds for one peer through identify.
 pub(crate) const MAX_ADDRS_PER_PEER: usize = 8;
@@ -50,16 +50,34 @@ fn without_peer_id(addr: &Multiaddr) -> Multiaddr {
     addr
 }
 
-/// The dialable addresses from `listen_addrs` that are not already in `known`, without
+/// Whether `addr` has no `/p2p` suffix or one naming `peer`.
+fn names_peer_or_none(addr: &Multiaddr, peer: &PeerId) -> bool {
+    match addr.iter().last() {
+        Some(Protocol::P2p(id)) => id == *peer,
+        _ => true,
+    }
+}
+
+/// The dialable addresses for `peer` from `listen_addrs` that are not already in `known`, without
 /// duplicates, so that `known` plus the result holds at most [`MAX_ADDRS_PER_PEER`] addresses.
-/// Addresses are compared without a `/p2p` suffix. Also returns how many addresses were left
+/// Addresses whose `/p2p` suffix names another peer are dropped; the rest are compared
+/// without the suffix. Also returns how many addresses were left
 /// out, not counting those already known.
-pub(crate) fn select(listen_addrs: Vec<Multiaddr>, known: &[Multiaddr]) -> (Vec<Multiaddr>, usize) {
+pub(crate) fn select(
+    peer: &PeerId,
+    listen_addrs: Vec<Multiaddr>,
+    known: &[Multiaddr],
+) -> (Vec<Multiaddr>, usize) {
     let room = MAX_ADDRS_PER_PEER.saturating_sub(known.len());
     let mut seen: Vec<Multiaddr> = known.iter().map(without_peer_id).collect();
     let mut kept: Vec<Multiaddr> = Vec::new();
     let mut dropped = 0;
     for addr in listen_addrs {
+        // An address naming another peer cannot reach this one; it must not count as known.
+        if !names_peer_or_none(&addr, peer) {
+            dropped += 1;
+            continue;
+        }
         let bare = without_peer_id(&addr);
         if seen.contains(&bare) {
             continue;
@@ -80,6 +98,12 @@ mod tests {
 
     fn ma(s: &str) -> Multiaddr {
         s.parse().expect("valid multiaddr")
+    }
+
+    const ID: &str = "12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp";
+
+    fn peer() -> PeerId {
+        ID.parse().expect("valid peer id")
     }
 
     #[test]
@@ -156,7 +180,7 @@ mod tests {
             ma("/ip4/10.0.0.2/tcp/1"),
             ma("/ip4/10.0.0.3/tcp/1"),
         ];
-        let (kept, dropped) = select(addrs, &known);
+        let (kept, dropped) = select(&peer(), addrs, &known);
         assert_eq!(
             kept,
             vec![ma("/ip4/10.0.0.1/tcp/1"), ma("/ip4/10.0.0.2/tcp/1")]
@@ -169,23 +193,35 @@ mod tests {
         let known = vec![ma("/ip4/10.0.1.1/tcp/1")];
         let mut addrs = known.clone();
         addrs.push(ma("/ip4/10.0.1.2/tcp/1"));
-        let (kept, dropped) = select(addrs, &known);
+        let (kept, dropped) = select(&peer(), addrs, &known);
         assert_eq!(kept, vec![ma("/ip4/10.0.1.2/tcp/1")]);
         assert_eq!(dropped, 0);
     }
 
     #[test]
     fn known_addresses_match_with_or_without_the_peer_id() {
-        let id = "12D3KooWEyoppNCUx8Yx66oV9fJnriXwCcXwDDUA2kj6vnc6iDEp";
+        let id = ID;
         let known = vec![ma(&format!("/ip4/10.0.1.1/tcp/1/p2p/{id}"))];
         let addrs = vec![
             ma("/ip4/10.0.1.1/tcp/1"),
             ma(&format!("/ip4/10.0.1.2/tcp/1/p2p/{id}")),
             ma("/ip4/10.0.1.2/tcp/1"),
         ];
-        let (kept, dropped) = select(addrs, &known);
+        let (kept, dropped) = select(&peer(), addrs, &known);
         assert_eq!(kept, vec![ma(&format!("/ip4/10.0.1.2/tcp/1/p2p/{id}"))]);
         assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn addresses_naming_another_peer_are_dropped_and_do_not_shadow_the_real_one() {
+        let other = PeerId::random();
+        let addrs = vec![
+            ma(&format!("/ip4/10.0.1.1/tcp/1/p2p/{other}")),
+            ma("/ip4/10.0.1.1/tcp/1"),
+        ];
+        let (kept, dropped) = select(&peer(), addrs, &[]);
+        assert_eq!(kept, vec![ma("/ip4/10.0.1.1/tcp/1")]);
+        assert_eq!(dropped, 1);
     }
 
     #[test]
@@ -193,11 +229,11 @@ mod tests {
         let addrs: Vec<Multiaddr> = (0..500)
             .map(|i| ma(&format!("/ip4/10.1.{}.{}/tcp/30333", i / 250, i % 250)))
             .collect();
-        let (kept, dropped) = select(addrs.clone(), &addrs[..MAX_ADDRS_PER_PEER]);
+        let (kept, dropped) = select(&peer(), addrs.clone(), &addrs[..MAX_ADDRS_PER_PEER]);
         assert!(kept.is_empty());
         assert_eq!(dropped, 500 - MAX_ADDRS_PER_PEER);
 
-        let (kept, dropped) = select(addrs, &[]);
+        let (kept, dropped) = select(&peer(), addrs, &[]);
         assert_eq!(kept.len(), MAX_ADDRS_PER_PEER);
         assert_eq!(dropped, 500 - MAX_ADDRS_PER_PEER);
     }
