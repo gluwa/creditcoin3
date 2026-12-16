@@ -151,6 +151,15 @@ fn is_response_size_error(err: &subxt::Error) -> bool {
         || text.contains("message too large")
 }
 
+/// The node itself refused to send an answer over its `--rpc-max-response-size` (`-32008`). Unlike
+/// an answer over the client's own limit, which kills jsonrpsee's background task, this leaves the
+/// connection healthy, so reconnecting would only tear down every other subscription on the
+/// shared client.
+fn is_node_response_size_error(err: &subxt::Error) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("response is too big") || text.contains("-32008")
+}
+
 /// Log a failed events fetch for block `n` before the retry.
 fn log_events_fetch_failure(n: u64, err: &subxt::Error, what: &str) {
     if is_response_size_error(err) {
@@ -375,7 +384,9 @@ impl StreamCC3 {
                                         return;
                                     }
                                     log_events_fetch_failure(n, &err, "events fetch failed for head block");
-                                    let _ = cc3.reconnect().await;
+                                    if !is_node_response_size_error(&err) {
+                                        let _ = cc3.reconnect().await;
+                                    }
                                     tokio::time::sleep(head_backoff).await;
                                     head_backoff = (head_backoff * 2).min(RESUBSCRIBE_BACKOFF_MAX);
                                     match cc3.api().blocks().at(block.hash()).await {
@@ -443,7 +454,9 @@ impl StreamCC3 {
                                                 return;
                                             }
                                             log_events_fetch_failure(b.number() as u64, &err, "parent events fetch failed");
-                                            let _ = cc3.reconnect().await;
+                                            if !is_node_response_size_error(&err) {
+                                                let _ = cc3.reconnect().await;
+                                            }
                                             tokio::time::sleep(backoff).await;
                                             backoff = (backoff * 2).min(PARENT_BACKOFF_MAX);
                                         }
@@ -582,7 +595,7 @@ impl futures::Stream for StreamEvents {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_permanent_backfill_error, is_response_size_error};
+    use super::{is_node_response_size_error, is_permanent_backfill_error, is_response_size_error};
 
     fn other(msg: &str) -> subxt::Error {
         subxt::Error::Other(msg.to_owned())
@@ -629,11 +642,28 @@ mod tests {
         for msg in [
             "Rpc error: Rpc error: Response is too big",
             "RPC error: ErrorObject { code: ServerError(-32008), message: \"Response is too big\", data: None }",
-            "Rpc error: Rpc error: The background task closed connection closed: The message was too large",
+            "Rpc error: Rpc error: The background task closed connection closed: message too large: len >= 67108864, maximum = 67108864",
             "payload too large: len = 20000000, maximum = 10485760",
         ] {
             assert!(is_response_size_error(&other(msg)), "should match: {msg}");
             assert!(!is_permanent_backfill_error(&other(msg)), "not permanent: {msg}");
+        }
+    }
+
+    #[test]
+    fn only_the_nodes_own_limit_keeps_the_connection() {
+        for msg in [
+            "Rpc error: Rpc error: Response is too big",
+            "RPC error: ErrorObject { code: ServerError(-32008), message: \"Response is too big\", data: None }",
+        ] {
+            assert!(is_node_response_size_error(&other(msg)), "node-side: {msg}");
+        }
+        for msg in [
+            "Rpc error: Rpc error: The background task closed connection closed: message too large: len >= 67108864, maximum = 67108864",
+            "payload too large: len = 20000000, maximum = 10485760",
+            "Rpc error: Rpc error: The background task closed connection closed",
+        ] {
+            assert!(!is_node_response_size_error(&other(msg)), "client-side: {msg}");
         }
     }
 
