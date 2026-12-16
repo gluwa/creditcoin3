@@ -1123,7 +1123,7 @@ fn evict_peer(swarm: &mut libp2p::Swarm<behavior::P2PBehavior>, peer_id: libp2p:
 
 /// Dial every reserved peer that is not connected and not denied (a chilled or kicked attestor
 /// stays out even when it is a configured boot peer). A boot peer whose routing entry has lost
-/// every address gets its configured address back first; one that still has an address is left
+/// every address gets all its configured addresses back first; one that still has an address is left
 /// alone, so an address removed because it answered as another peer is not put back. Peers with
 /// no known address fail with `NoAddresses`; unreachable ones are counted by
 /// `note_dial_failure`.
@@ -1133,8 +1133,16 @@ fn redial_reserved_peers(
     is_denied: impl Fn(&libp2p::PeerId) -> bool,
 ) {
     use libp2p::swarm::dial_opts::{DialOpts, PeerCondition};
-    for (peer, address) in boot_addrs {
+    // Decide per peer before adding anything, so every configured address of a peer that lost
+    // them all comes back, not only the first.
+    let mut restore = std::collections::HashSet::new();
+    for (peer, _) in boot_addrs {
         if !is_denied(peer) && !has_routing_entry(&mut swarm.behaviour_mut().kad, peer) {
+            restore.insert(*peer);
+        }
+    }
+    for (peer, address) in boot_addrs {
+        if restore.contains(peer) {
             swarm.behaviour_mut().kad.add_address(peer, address.clone());
         }
     }
@@ -1828,7 +1836,8 @@ mod tests {
         let boot_peer = libp2p::PeerId::random();
         let configured: libp2p::Multiaddr = "/ip4/10.0.0.9/tcp/1".parse().unwrap();
         let learned: libp2p::Multiaddr = "/ip4/10.0.0.10/tcp/1".parse().unwrap();
-        let boot = vec![(boot_peer, configured.clone())];
+        let second: libp2p::Multiaddr = "/ip4/10.0.0.11/tcp/1".parse().unwrap();
+        let boot = vec![(boot_peer, configured.clone()), (boot_peer, second.clone())];
 
         // The configured address was dropped (it answered as another peer); a learned one
         // remains, so the configured one is not put back.
@@ -1842,12 +1851,15 @@ mod tests {
             vec![learned.clone().with_p2p(boot_peer).unwrap()]
         );
 
-        // Every address gone: the configured one comes back.
+        // Every address gone: all configured ones come back.
         swarm.behaviour_mut().kad.remove_peer(&boot_peer);
         super::redial_reserved_peers(&mut swarm, &boot, |_| false);
         assert_eq!(
             routing_addrs_of(&mut swarm, &boot_peer),
-            vec![configured.with_p2p(boot_peer).unwrap()]
+            vec![
+                configured.with_p2p(boot_peer).unwrap(),
+                second.with_p2p(boot_peer).unwrap()
+            ]
         );
     }
 
