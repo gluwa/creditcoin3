@@ -167,14 +167,23 @@ before_ids=$(branch_runs | jq -c '[.[].databaseId]')
 # workflow_dispatch resolves the live branch, not checkout's remote-tracking ref. Read
 # origin immediately before dispatch, then check the new run's SHA to cover the race left
 # between this read and GitHub accepting the dispatch.
-if ! head_sha=$(read_with_retry git ls-remote --exit-code origin "refs/heads/${source_ref}" | cut -f1); then
-    echo "FAIL: cannot read live branch ${source_ref}. Dispatch requires a branch at ${source_sha}."
+# A branch or a tag can be dispatched; a raw SHA cannot. For an annotated tag, ls-remote's
+# peeled "^{}" line carries the commit, so take the last line it prints.
+if head_sha=$(read_with_retry git ls-remote --exit-code origin "refs/heads/${source_ref}" | cut -f1); then
+    source_kind=branch
+elif head_sha=$(read_with_retry git ls-remote --exit-code origin \
+        "refs/tags/${source_ref}" "refs/tags/${source_ref}^{}" | tail -n1 | cut -f1); then
+    source_kind=tag
+else
+    echo "FAIL: ${source_ref} is neither a branch nor a tag on origin, so no check can be started"
+    echo "      for ${source_sha}. Tag that commit (or push a branch at it), then promote that"
+    echo "      tag; or dispatch ${workflow} on such a ref with promotion_target=${target}."
     exit 1
 fi
 if [ "$head_sha" != "$source_sha" ]; then
-    echo "FAIL: source branch ${source_ref} moved or is not at the requested commit."
-    echo "      Expected ${source_sha}, live head is ${head_sha}. Nothing was dispatched."
-    echo "      Resolve the source again and restart promotion."
+    echo "FAIL: source ${source_kind} ${source_ref} moved or is not at the requested commit."
+    echo "      Expected ${source_sha}, live ${source_kind} points at ${head_sha}. Nothing was dispatched."
+    echo "      To promote a commit below a branch tip, tag that commit and promote the tag."
     exit 1
 fi
 
@@ -197,7 +206,7 @@ if [ -z "$run" ]; then
     exit 1
 fi
 if [ "$(jq -r .headSha <<<"$run")" != "$source_sha" ]; then
-    echo "FAIL: source branch ${source_ref} moved during dispatch."
+    echo "FAIL: source ${source_kind} ${source_ref} moved during dispatch."
     echo "      Expected ${source_sha}; dispatched $(jq -r .headSha <<<"$run"): $(jq -r .url <<<"$run")"
     echo "      This run cannot authorize promotion. Resolve the source again and restart."
     exit 1
