@@ -285,17 +285,44 @@ for file in state.snap.zst capture.log manifest.json; do
     blob upload --name "$SNAPSHOT_PREFIX/$file" --file "$file" --no-progress --output none
 done
 
-if blob download --name "$NETWORK_PREFIX/latest.json" --file latest.current.json --no-progress --output none 2>/dev/null; then
-    CURRENT_NUMBER=$(jq -r '.block_number // 0' latest.current.json)
-else
-    CURRENT_NUMBER=0
-fi
-if [ "$CURRENT_NUMBER" -ge "$BLOCK_NUMBER" ]; then
-    log "latest.json already points at #$CURRENT_NUMBER; leaving it"
-else
-    blob upload --name "$NETWORK_PREFIX/latest.json" --file latest.json --overwrite --no-progress --output none
-    log "latest.json now points at #$BLOCK_NUMBER"
-fi
+# Compare-and-swap on the blob's ETag, so neither a failed read nor a capture running
+# alongside this one (a manual job beside the CronJob) can move the pointer backwards.
+# Only a definite "not found" counts as no pointer yet; any other read error aborts.
+LATEST="$NETWORK_PREFIX/latest.json"
+POINTER_DONE=false
+for attempt in 1 2 3 4 5; do
+    EXISTS=$(blob exists --name "$LATEST" --query exists -o tsv) ||
+        fail "cannot tell whether $LATEST exists; leaving it untouched"
+    if [ "$EXISTS" = "true" ]; then
+        ETAG=$(blob show --name "$LATEST" --query properties.etag -o tsv) ||
+            fail "cannot read the ETag of $LATEST; leaving it untouched"
+        blob download --name "$LATEST" --file latest.current.json --if-match "$ETAG" \
+            --no-progress --output none ||
+            { log "$LATEST changed while reading it (attempt $attempt); retrying"; sleep 5; continue; }
+        CURRENT_NUMBER=$(jq -er '.block_number' latest.current.json) ||
+            fail "$LATEST has no block_number; leaving it untouched"
+        CONDITION=(--if-match "$ETAG")
+    elif [ "$EXISTS" = "false" ]; then
+        CURRENT_NUMBER=0
+        CONDITION=(--if-none-match '*')
+    else
+        fail "unexpected answer '$EXISTS' for whether $LATEST exists"
+    fi
+    if [ "$CURRENT_NUMBER" -ge "$BLOCK_NUMBER" ]; then
+        log "latest.json already points at #$CURRENT_NUMBER; leaving it"
+        POINTER_DONE=true
+        break
+    fi
+    if blob upload --name "$LATEST" --file latest.json --overwrite "${CONDITION[@]}" \
+        --no-progress --output none; then
+        log "latest.json now points at #$BLOCK_NUMBER"
+        POINTER_DONE=true
+        break
+    fi
+    log "$LATEST changed before the update could land (attempt $attempt); retrying"
+    sleep 5
+done
+[ "$POINTER_DONE" = true ] || fail "could not update $LATEST after 5 attempts"
 
 # 8. Keep the newest $KEEP snapshots. Directory names start with the zero-padded block
 # number, so name order is age order.
