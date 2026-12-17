@@ -6,6 +6,13 @@ pub enum Error {
     /// fetch. This is **not** a connection failure: the outer `StreamRoots` layer recognizes it
     /// and exits cleanly instead of attempting to reconnect.
     Shutdown,
+    /// A block whose parent hash is not the hash of the block delivered before it: the endpoint
+    /// served a different fork, or the source chain reorged deeper than the maturity lag.
+    ParentMismatch {
+        height: u64,
+        parent_hash: attestor_primitives::Digest,
+        expected: attestor_primitives::Digest,
+    },
 }
 
 impl Error {
@@ -24,7 +31,8 @@ impl Error {
     /// True when the endpoints answered but one block could not be used, as opposed to the
     /// connection failing; see [`eth::Error::is_block_level`].
     pub fn is_block_level(&self) -> bool {
-        matches!(self, Self::Client(err) if err.is_block_level())
+        matches!(self, Self::ParentMismatch { .. })
+            || matches!(self, Self::Client(err) if err.is_block_level())
     }
 }
 
@@ -34,6 +42,16 @@ impl std::fmt::Display for Error {
             Self::Client(err) => write!(f, "{err}"),
             Self::StreamEnd => write!(f, "Unexpected end of stream"),
             Self::Shutdown => write!(f, "shutdown requested"),
+            Self::ParentMismatch {
+                height,
+                parent_hash,
+                expected,
+            } => write!(
+                f,
+                "block {height} has parent hash {parent_hash:?}, expected {expected:?} \
+                 (hash of block {})",
+                height.saturating_sub(1)
+            ),
         }
     }
 }

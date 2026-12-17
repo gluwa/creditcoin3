@@ -3,6 +3,9 @@ pub struct RootInfo {
     pub height: attestor_primitives::Height,
     pub root: attestor_primitives::Digest,
     pub hash: attestor_primitives::Digest,
+    /// Parent hash as reported by the source block header; the roots stream checks it against
+    /// the previous block's `hash` so roots from different forks are never chained together.
+    pub parent_hash: attestor_primitives::Digest,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

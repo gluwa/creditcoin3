@@ -99,8 +99,14 @@ fn main() {
         let root = eth::simple_merkle_tree(&block).root();
         let hash = attestor_primitives::Digest::from(*block.hash());
 
-        let genesis =
-            attestations.generate_attestation_genesis(stream_util::RootInfo { height, root, hash });
+        let parent_hash = attestor_primitives::Digest::from(*block.parent_hash());
+
+        let genesis = attestations.generate_attestation_genesis(stream_util::RootInfo {
+            height,
+            root,
+            hash,
+            parent_hash,
+        });
         let digest = genesis.digest();
         let info = stream_util::AttestationInfo { digest, height };
 
