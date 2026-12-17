@@ -49,6 +49,7 @@ pallet-staking = { workspace = true, default-features = false }
 pallet-staking-reward-curve = { workspace = true, default-features = false }
 pallet-supported-chains = { workspace = true }
 pallet-timestamp = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 sp-consensus-babe = { workspace = true, default-features = false, features = [
     "serde",
 ] }

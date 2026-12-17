@@ -12807,6 +12807,14 @@ fn genesis_rejects_a_policy_for_an_unconfigured_chain() {
     );
 }
 
+#[test]
+fn genesis_config_without_election_policies_still_parses() {
+    let config: crate::GenesisConfig<Test> =
+        serde_json::from_str(r#"{"invulnerables":[],"attestationChainConfigurations":[]}"#)
+            .expect("a plain spec without electionPolicies must load");
+    assert!(config.election_policies.is_empty());
+}
+
 fn chain_genesis_configuration() -> attestor_primitives::AttestationChainConfiguration {
     attestor_primitives::AttestationChainConfiguration {
         chain_key: SUPPORTED_CHAIN_KEY,

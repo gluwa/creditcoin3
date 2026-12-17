@@ -705,7 +705,9 @@ pub mod pallet {
         pub invulnerables: Vec<(T::AccountId, BlsPublicKeyWrapper)>,
         pub attestation_chain_configurations: Vec<AttestationChainConfiguration>,
         /// Election policy per configured chain. A configured chain left out gets
-        /// `AuthorizedOnly`, so a chain only opens to anyone when the spec says so.
+        /// `AuthorizedOnly`, so a chain only opens to anyone when the spec says so. Optional in
+        /// JSON, so plain chain specs written before this field still load.
+        #[serde(default)]
         pub election_policies: Vec<(ChainKey, AttestorElectionPolicy)>,
     }
 
