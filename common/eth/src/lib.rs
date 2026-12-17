@@ -87,6 +87,14 @@ macro_rules! log_covered_failure {
 pub enum Error {
     #[error("Failed to get block {0}")]
     FailedToGetBlock(u64),
+    /// Every endpoint that answered the last fetch sweep of this block timed out. Counted as
+    /// block-level so a block one endpoint never serves hits the stall limit instead of
+    /// reconnecting forever.
+    #[error("every RPC endpoint timed out fetching block {0}")]
+    FetchTimeout(u64),
+    /// One provider call hit its deadline. A transport failure, like a dead connection.
+    #[error("provider call timed out after {0:?}")]
+    Timeout(std::time::Duration),
     #[error("Failed to get receipts {0}")]
     FailedToGetReceipts(u64),
     #[error(
@@ -307,7 +315,7 @@ impl Error {
             || self.is_unrecoverable()
             || matches!(
                 self,
-                Error::FailedToGetBlock(_) | Error::FailedToGetReceipts(_)
+                Error::FailedToGetBlock(_) | Error::FailedToGetReceipts(_) | Error::FetchTimeout(_)
             )
     }
 
@@ -1132,9 +1140,7 @@ async fn timed<T>(
     match tokio::time::timeout(timeout, call.into_future()).await {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(Error::from(e)),
-        Err(_) => Err(Error::ClientError(anyhow::anyhow!(
-            "provider call timed out after {timeout:?}"
-        ))),
+        Err(_) => Err(Error::Timeout(timeout)),
     }
 }
 
@@ -2072,11 +2078,21 @@ impl Client {
             // classification at the API layer — falling back to the last transport error and
             // then a generic "not found". Earlier per-provider failures were already emitted
             // at warn/debug inside the loop, so we don't re-log them here to avoid spam.
+            let all_timed_out = payload_inconsistent_errs.is_empty()
+                && !transport_errs.is_empty()
+                && transport_errs
+                    .iter()
+                    .all(|(_, e)| matches!(e, Error::Timeout(_)));
             let err = payload_inconsistent_errs
                 .pop()
                 .map(|(_, e)| e)
                 .or_else(|| transport_errs.pop().map(|(_, e)| e))
                 .unwrap_or(Error::FailedToGetBlock(number));
+            let err = if all_timed_out {
+                Error::FetchTimeout(number)
+            } else {
+                err
+            };
 
             // Endpoints that can never serve this block are not the propagated error (another
             // endpoint failed only transiently, so a retry may still work), but they are often
@@ -4484,6 +4500,8 @@ mod raw_rlp_tests {
         assert!(Error::FailedToGetReceipts(1).is_block_level());
         assert!(Error::BlockHeaderRootsMismatch(1).is_block_level());
         assert!(Error::RawBlockDecode(1, String::new()).is_block_level());
+        assert!(Error::FetchTimeout(1).is_block_level());
+        assert!(!Error::Timeout(std::time::Duration::from_secs(1)).is_block_level());
         assert!(!Error::ClientError(anyhow::anyhow!("timed out")).is_block_level());
         assert!(!Error::NoWalletConfigured.is_block_level());
         assert!(!Error::ChainIdChanged {

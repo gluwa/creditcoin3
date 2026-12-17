@@ -23,6 +23,7 @@ struct Config {
     eth_rps: Option<std::num::NonZeroU32>,
     eth_max_concurrency: Option<std::num::NonZeroUsize>,
     eth_head_poll_secs: Option<std::num::NonZeroU64>,
+    eth_block_fetch_timeout_secs: Option<std::num::NonZeroU64>,
     eth_block_limits: eth::BlockLimits,
     cc3_url: attestor::secret::RpcSecret,
     start_height: Option<attestor_primitives::Height>,
@@ -89,6 +90,7 @@ struct ConfigFileEth {
     rps: Option<std::num::NonZeroU32>,
     max_concurrency: Option<std::num::NonZeroUsize>,
     head_poll_secs: Option<std::num::NonZeroU64>,
+    block_fetch_timeout_secs: Option<std::num::NonZeroU64>,
     max_block_transactions: Option<std::num::NonZeroUsize>,
     max_block_logs: Option<std::num::NonZeroUsize>,
     max_response_bytes: Option<std::num::NonZeroUsize>,
@@ -318,6 +320,19 @@ impl Config {
                     .value_parser(clap::value_parser!(std::num::NonZeroU64)),
             )
             .arg(
+                clap::arg!(--"eth-block-fetch-timeout-secs" <SECS>)
+                    .help("Deadline in seconds on each Eth RPC call of a block fetch")
+                    .long_help(
+                        "Deadline in seconds on each Eth RPC call of a block fetch. A call that \
+                        misses it fails over to the next endpoint; a block no endpoint serves in \
+                        time is retried and, if that persists, stops the attestor. Raise it for \
+                        slow archive providers. Defaults to 60",
+                    )
+                    .env("ATTESTOR_ETH_BLOCK_FETCH_TIMEOUT_SECS")
+                    .required(false)
+                    .value_parser(clap::value_parser!(std::num::NonZeroU64)),
+            )
+            .arg(
                 clap::arg!(--"eth-max-block-transactions" <COUNT>)
                     .help("Most transactions accepted in one source block")
                     .long_help(
@@ -539,6 +554,10 @@ impl Config {
             .get_one::<std::num::NonZeroU64>("eth-head-poll-secs")
             .copied()
             .or(config_file.eth.head_poll_secs);
+        let eth_block_fetch_timeout_secs = matches
+            .get_one::<std::num::NonZeroU64>("eth-block-fetch-timeout-secs")
+            .copied()
+            .or(config_file.eth.block_fetch_timeout_secs);
 
         let limit = |arg: &str, file: Option<std::num::NonZeroUsize>, default: usize| {
             matches
@@ -607,6 +626,7 @@ impl Config {
             eth_rps,
             eth_max_concurrency,
             eth_head_poll_secs,
+            eth_block_fetch_timeout_secs,
             eth_block_limits,
             cc3_url,
             start_height,
@@ -811,6 +831,11 @@ async fn main() -> anyhow::Result<()> {
                     args.eth_head_poll_secs
                         .map(|s| std::time::Duration::from_secs(s.get()))
                         .unwrap_or(stream::eth::roots::DEFAULT_HEAD_POLL_INTERVAL),
+                )
+                .with_eth_block_fetch_timeout(
+                    args.eth_block_fetch_timeout_secs
+                        .map(|s| std::time::Duration::from_secs(s.get()))
+                        .unwrap_or(eth::DEFAULT_BLOCK_FETCH_TIMEOUT),
                 )
                 .build(),
         )
