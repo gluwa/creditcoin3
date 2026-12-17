@@ -86,6 +86,8 @@ enum Node {
     /// connection open without sending the rest. Only the declared length can make the client
     /// refuse; without a cap it would wait on the body until its request timeout.
     Oversized,
+    /// Reads the block request and never answers.
+    Silent,
 }
 
 /// HTTP JSON-RPC node on a loopback port. `block_requests` counts `debug_getRawBlock` calls.
@@ -144,6 +146,10 @@ impl Mock {
 
                 if method == "debug_getRawBlock" {
                     counted.fetch_add(1, Ordering::SeqCst);
+                    if matches!(node, Node::Silent) {
+                        held.push(stream);
+                        continue;
+                    }
                     if matches!(node, Node::Oversized) {
                         write!(
                             stream,
@@ -211,5 +217,34 @@ async fn a_block_reply_over_the_cap_fails_over_to_the_next_endpoint() {
     assert_eq!(block.number(), NUMBER);
     assert_eq!(block.items().len(), 1);
     assert_eq!(hostile.block_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(honest.block_requests.load(Ordering::SeqCst), 1);
+}
+
+/// A block fetch that never gets an answer must hit the client's own deadline and fail over,
+/// not wait on the transport (a websocket has none; HTTP's is 60 s).
+#[tokio::test]
+async fn a_block_fetch_that_never_answers_fails_over_at_the_deadline() {
+    let (raw_block, raw_receipt) = raw_block_and_receipt();
+    let silent = Mock::start(Node::Silent);
+    let honest = Mock::start(Node::Honest {
+        raw_block,
+        raw_receipt,
+    });
+    let client = Client::new_with_fallbacks(&silent.url, &[honest.url.clone()], None)
+        .await
+        .unwrap()
+        .with_fetch_mode(BlockFetchMode::RawRlp)
+        .with_block_fetch_timeout(Duration::from_millis(300));
+
+    let block = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.get_block(NUMBER, EncodingVersion::V1),
+    )
+    .await
+    .expect("the silent endpoint must be cut off by the block fetch deadline")
+    .expect("the honest endpoint serves the block");
+
+    assert_eq!(block.number(), NUMBER);
+    assert_eq!(silent.block_requests.load(Ordering::SeqCst), 1);
     assert_eq!(honest.block_requests.load(Ordering::SeqCst), 1);
 }

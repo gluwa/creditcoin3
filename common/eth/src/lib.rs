@@ -1478,6 +1478,8 @@ pub struct Client {
     /// answers) would hang the lookup, and with it the tip stream that awaits it inline, forever.
     /// Generous: it only has to beat a hang, not a slow answer.
     call_timeout: std::time::Duration,
+    /// Upper bound on each provider call of a block fetch. See [`DEFAULT_BLOCK_FETCH_TIMEOUT`].
+    block_fetch_timeout: std::time::Duration,
     /// Every fallback URL as configured, including ones that were unreachable when dialled.
     /// [`Client::reconnect`] re-dials from this list, so a backup that was down at startup is
     /// picked up on the next repair instead of being forgotten for the life of the process.
@@ -1500,6 +1502,9 @@ pub const DEFAULT_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// at all, so a server that accepts the connection and never answers keeps the request (and
 /// every caller waiting on it) pending forever.
 const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Default deadline on each RPC call of a block fetch, over any transport, so a provider that
+/// never answers cannot stall the fetch. Matches [`HTTP_REQUEST_TIMEOUT`].
+pub const DEFAULT_BLOCK_FETCH_TIMEOUT: std::time::Duration = HTTP_REQUEST_TIMEOUT;
 /// TCP/TLS connect deadline on the HTTP transport.
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Default bound on re-dialling the primary in [`Client::reconnect`].
@@ -1721,6 +1726,7 @@ impl Client {
             family: ChainFamily::default(),
             mem_cache: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
+            block_fetch_timeout: DEFAULT_BLOCK_FETCH_TIMEOUT,
             fallback_urls: Vec::new(),
             pacer: std::sync::Arc::new(pacer::Pacer::unlimited()),
             fetch_mode: BlockFetchMode::default(),
@@ -1867,6 +1873,7 @@ impl Client {
             family: ChainFamily::default(),
             mem_cache: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
+            block_fetch_timeout: DEFAULT_BLOCK_FETCH_TIMEOUT,
             fallback_urls: fallback_urls.to_vec(),
             pacer: std::sync::Arc::new(pacer::Pacer::unlimited()),
             fetch_mode: BlockFetchMode::default(),
@@ -2058,6 +2065,12 @@ impl Client {
     /// Override the per-call timeout used by the tag lookup. See [`DEFAULT_CALL_TIMEOUT`].
     pub fn with_call_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.call_timeout = timeout;
+        self
+    }
+
+    /// Override the per-call deadline of block fetches. See [`DEFAULT_BLOCK_FETCH_TIMEOUT`].
+    pub fn with_block_fetch_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.block_fetch_timeout = timeout;
         self
     }
 
@@ -2418,18 +2431,21 @@ impl Client {
         let block_id = BlockId::Number(BlockNumberOrTag::Number(number));
         let block_fut = async {
             self.pacer.acquire().await;
-            provider
-                .get_block(block_id)
-                .full()
-                .await?
-                .ok_or(Error::FailedToGetBlock(number))
+            timed(
+                self.block_fetch_timeout,
+                provider.get_block(block_id).full(),
+            )
+            .await?
+            .ok_or(Error::FailedToGetBlock(number))
         };
         let receipts_fut = async {
             self.pacer.acquire().await;
-            provider
-                .get_block_receipts(block_id)
-                .await?
-                .ok_or(Error::FailedToGetReceipts(number))
+            timed(
+                self.block_fetch_timeout,
+                provider.get_block_receipts(block_id),
+            )
+            .await?
+            .ok_or(Error::FailedToGetReceipts(number))
         };
         let (block, receipts) = tokio::try_join!(block_fut, receipts_fut)?;
         Ok((block, receipts))
@@ -2472,16 +2488,22 @@ impl Client {
         number: u64,
     ) -> Result<(AnyRpcBlock, Vec<AnyTransactionReceipt>), Error> {
         self.pacer.acquire().await;
-        let raw_block = provider
-            .debug_get_raw_block(BlockId::Number(BlockNumberOrTag::Number(number)))
-            .await?;
+        let raw_block = timed(
+            self.block_fetch_timeout,
+            provider.debug_get_raw_block(BlockId::Number(BlockNumberOrTag::Number(number))),
+        )
+        .await?;
         if raw_block.is_empty() {
             return Err(Error::FailedToGetBlock(number));
         }
         let hash = header_hash_from_raw_block(&raw_block)
             .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
         self.pacer.acquire().await;
-        let raw_receipts = provider.debug_get_raw_receipts(BlockId::hash(hash)).await?;
+        let raw_receipts = timed(
+            self.block_fetch_timeout,
+            provider.debug_get_raw_receipts(BlockId::hash(hash)),
+        )
+        .await?;
         run_blocking("raw block decode", move || {
             rpc_block_from_raw(number, &raw_block, &raw_receipts).map(|(block, receipts)| {
                 (
