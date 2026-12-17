@@ -9241,6 +9241,7 @@ dependencies = [
  "parity-scale-codec",
  "randomness-primitives",
  "scale-info",
+ "serde_json",
  "sp-consensus-babe",
  "sp-core",
  "sp-io",
