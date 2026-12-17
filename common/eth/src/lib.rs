@@ -2328,6 +2328,30 @@ impl Client {
         Err(primary_err)
     }
 
+    /// Whether any provider serves the header of block `number`, tried on the primary first and
+    /// then on each fallback, each bounded by [`Client::call_timeout`]. This is the cheap check
+    /// that a reported head is real before it moves a fixed-lag maturity bound: a head number
+    /// alone is just a claim, and one inflated report would otherwise release immature blocks.
+    /// `Ok(false)` when a provider answered "no such block" and none served it; an error only
+    /// when every provider failed.
+    pub async fn serves_block(&self, number: u64) -> Result<bool, Error> {
+        let mut got_definitive_none = false;
+        let mut errors: Vec<(String, Error)> = Vec::new();
+        for (label, provider) in self.providers_with_labels() {
+            self.pacer.acquire().await;
+            let header = provider.get_block(BlockId::Number(BlockNumberOrTag::Number(number)));
+            match timed(self.call_timeout, header).await {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => got_definitive_none = true,
+                Err(err) => errors.push((label, err)),
+            }
+        }
+        match merge_provider_lookup(got_definitive_none, errors) {
+            LookupOutcome::NotFound { .. } => Ok(false),
+            LookupOutcome::AllErrored { first, .. } => Err(first.1),
+        }
+    }
+
     /// Number of the block the providers agree on for a settlement `tag`. See
     /// [`get_block_by_tag`](Self::get_block_by_tag).
     pub async fn get_block_number_by_tag(&self, tag: BlockTag) -> Result<u64, Error> {

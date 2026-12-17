@@ -62,13 +62,19 @@ pub enum Maturity {
 }
 
 impl Maturity {
-    /// Whether resolving maturity needs an RPC round-trip per head.
+    /// Whether resolving maturity needs a block-tag lookup, which the streams pace to the head
+    /// poll interval. A fixed lag also makes one cheap header check per head (see
+    /// [`Maturity::mature_height`]) but is not paced.
     pub const fn needs_rpc(self) -> bool {
         matches!(self, Self::Tag(_))
     }
 
     /// The mature height for source head `head`, or `None` when nothing is mature yet (a fixed
     /// lag larger than the head).
+    ///
+    /// For [`Maturity::FixedLag`] the head is first checked to be a block the providers serve
+    /// ([`Client::serves_block`]); a head they do not serve is [`Error::FailedToGetBlock`], so a
+    /// single inflated head report cannot move the bound past what is really `lag` deep.
     ///
     /// For [`Maturity::Tag`] this asks the node for the tagged block and clamps the answer to
     /// `head`: a load-balanced endpoint can report a `safe` block the subscription has not
@@ -77,7 +83,17 @@ impl Maturity {
     /// log and retry on the next head rather than guess.
     pub async fn mature_height(self, client: &Client, head: u64) -> Result<Option<u64>, Error> {
         match self {
-            Self::FixedLag(lag) => Ok(head.checked_sub(lag)),
+            Self::FixedLag(lag) => {
+                let Some(mature) = head.checked_sub(lag) else {
+                    return Ok(None);
+                };
+                // The lag is only as good as the head it is subtracted from: an inflated head
+                // would release blocks that are not `lag` deep yet. Accept it only if served.
+                if !client.serves_block(head).await? {
+                    return Err(Error::FailedToGetBlock(head));
+                }
+                Ok(Some(mature))
+            }
             Self::Tag(tag) => {
                 let tagged = client.get_block_number_by_tag(tag).await?;
                 Ok(Some(tagged.min(head)))
