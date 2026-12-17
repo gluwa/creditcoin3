@@ -59,6 +59,8 @@ pub struct FixtureChain {
     /// `State already discarded`, the permanently-pruned path.
     prune_events_after: AtomicUsize,
     event_fetches: AtomicUsize,
+    /// When non-zero, `state_getStorage` answers with a value of this many zero bytes.
+    storage_value_bytes: AtomicUsize,
     /// Set by the connection tasks; lets tests wait until a subscription exists.
     subscriptions: AtomicUsize,
 }
@@ -80,13 +82,22 @@ impl FixtureChain {
         self.subscriptions.load(Ordering::SeqCst)
     }
 
+    /// Make every further `state_getStorage` answer a value of `bytes` zero bytes, for tests of
+    /// large RPC answers.
+    pub fn set_storage_value_bytes(&self, bytes: usize) {
+        self.storage_value_bytes.store(bytes, Ordering::SeqCst);
+    }
+
     fn storage_read(&self) -> Result<Value, Value> {
         let n = self.event_fetches.fetch_add(1, Ordering::SeqCst) + 1;
         let prune_after = self.prune_events_after.load(Ordering::SeqCst);
         if prune_after > 0 && n > prune_after {
             Err(json!({"code": -32000, "message": "UnknownBlock: State already discarded"}))
         } else {
-            Ok(json!("0x00"))
+            match self.storage_value_bytes.load(Ordering::SeqCst) {
+                0 => Ok(json!("0x00")),
+                bytes => Ok(json!(format!("0x{}", "00".repeat(bytes)))),
+            }
         }
     }
 }

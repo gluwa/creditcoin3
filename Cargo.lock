@@ -2519,6 +2519,7 @@ dependencies = [
  "arc-swap",
  "attestcoin-abi-encoding",
  "attestor-primitives",
+ "cc-client",
  "futures 0.3.32",
  "hex",
  "serde",

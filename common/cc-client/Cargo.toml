@@ -51,6 +51,10 @@ hex = { workspace = true, features = ["alloc"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 
+[dev-dependencies]
+# The crate itself with its fixture, for the tests in `tests/`.
+cc-client = { path = ".", features = ["ws-fixture"] }
+
 [features]
 default = ["std"]
 # Disposable loopback Creditcoin node (`cc_client::ws_fixture`) for tests in this workspace.

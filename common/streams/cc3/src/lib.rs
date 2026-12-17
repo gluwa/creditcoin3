@@ -139,6 +139,42 @@ fn is_permanent_backfill_error(err: &subxt::Error) -> bool {
         || text.contains("body was not found")
 }
 
+/// Whether a fetch failed because the answer was larger than an RPC response limit: the
+/// client's [`cc_client::MAX_RPC_RESPONSE_SIZE`] or the node's `--rpc-max-response-size`.
+/// Reconnecting does not help, so the stream reports it as an error that needs a limit raised,
+/// while still retrying the same block: skipping it would lose its events.
+fn is_response_size_error(err: &subxt::Error) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("response is too big")
+        || text.contains("message was too large")
+        || text.contains("payload too large")
+        || text.contains("message too large")
+}
+
+/// The node itself refused to send an answer over its `--rpc-max-response-size` (`-32008`). Unlike
+/// an answer over the client's own limit, which kills jsonrpsee's background task, this leaves the
+/// connection healthy, so reconnecting would only tear down every other subscription on the
+/// shared client.
+fn is_node_response_size_error(err: &subxt::Error) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("response is too big") || text.contains("-32008")
+}
+
+/// Log a failed events fetch for block `n` before the retry.
+fn log_events_fetch_failure(n: u64, err: &subxt::Error, what: &str) {
+    if is_response_size_error(err) {
+        tracing::error!(
+            n,
+            ?err,
+            "🧱 {what}: the events answer is larger than an RPC response limit (the client's or \
+             the node's --rpc-max-response-size) — retrying, but this block cannot be read until \
+             the limit is raised"
+        );
+    } else {
+        tracing::warn!(n, ?err, "🛜 {what} — retrying");
+    }
+}
+
 #[derive(Debug, builder::Builder)]
 pub struct Config {
     /// Shared client handle. Held as `Arc` (not a value `Client`) so the stream's
@@ -347,8 +383,10 @@ impl StreamCC3 {
                                         );
                                         return;
                                     }
-                                    tracing::warn!(n, ?err, "🛜 events fetch failed for head block — retrying");
-                                    let _ = cc3.reconnect().await;
+                                    log_events_fetch_failure(n, &err, "events fetch failed for head block");
+                                    if !is_node_response_size_error(&err) {
+                                        let _ = cc3.reconnect().await;
+                                    }
                                     tokio::time::sleep(head_backoff).await;
                                     head_backoff = (head_backoff * 2).min(RESUBSCRIBE_BACKOFF_MAX);
                                     match cc3.api().blocks().at(block.hash()).await {
@@ -415,8 +453,10 @@ impl StreamCC3 {
                                                 );
                                                 return;
                                             }
-                                            tracing::warn!(n = b.number() as u64, ?err, "🛜 parent events fetch failed — retrying");
-                                            let _ = cc3.reconnect().await;
+                                            log_events_fetch_failure(b.number() as u64, &err, "parent events fetch failed");
+                                            if !is_node_response_size_error(&err) {
+                                                let _ = cc3.reconnect().await;
+                                            }
                                             tokio::time::sleep(backoff).await;
                                             backoff = (backoff * 2).min(PARENT_BACKOFF_MAX);
                                         }
@@ -555,7 +595,7 @@ impl futures::Stream for StreamEvents {
 
 #[cfg(test)]
 mod tests {
-    use super::is_permanent_backfill_error;
+    use super::{is_node_response_size_error, is_permanent_backfill_error, is_response_size_error};
 
     fn other(msg: &str) -> subxt::Error {
         subxt::Error::Other(msg.to_owned())
@@ -592,6 +632,51 @@ mod tests {
             assert!(
                 !is_permanent_backfill_error(&other(msg)),
                 "should be transient: {msg}"
+            );
+        }
+    }
+
+    /// The size-limit messages from the node (`-32008`) and from the client's WebSocket layer.
+    #[test]
+    fn recognizes_response_size_errors() {
+        for msg in [
+            "Rpc error: Rpc error: Response is too big",
+            "RPC error: ErrorObject { code: ServerError(-32008), message: \"Response is too big\", data: None }",
+            "Rpc error: Rpc error: The background task closed connection closed: message too large: len >= 67108864, maximum = 67108864",
+            "payload too large: len = 20000000, maximum = 10485760",
+        ] {
+            assert!(is_response_size_error(&other(msg)), "should match: {msg}");
+            assert!(!is_permanent_backfill_error(&other(msg)), "not permanent: {msg}");
+        }
+    }
+
+    #[test]
+    fn only_the_nodes_own_limit_keeps_the_connection() {
+        for msg in [
+            "Rpc error: Rpc error: Response is too big",
+            "RPC error: ErrorObject { code: ServerError(-32008), message: \"Response is too big\", data: None }",
+        ] {
+            assert!(is_node_response_size_error(&other(msg)), "node-side: {msg}");
+        }
+        for msg in [
+            "Rpc error: Rpc error: The background task closed connection closed: message too large: len >= 67108864, maximum = 67108864",
+            "payload too large: len = 20000000, maximum = 10485760",
+            "Rpc error: Rpc error: The background task closed connection closed",
+        ] {
+            assert!(!is_node_response_size_error(&other(msg)), "client-side: {msg}");
+        }
+    }
+
+    #[test]
+    fn transient_errors_are_not_response_size_errors() {
+        for msg in [
+            "Rpc error: Rpc error: The background task closed connection closed",
+            "Rpc error: Rpc error: Request timeout",
+            "State already discarded for 0xabc",
+        ] {
+            assert!(
+                !is_response_size_error(&other(msg)),
+                "should not match: {msg}"
             );
         }
     }
