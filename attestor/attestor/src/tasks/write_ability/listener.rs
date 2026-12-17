@@ -520,7 +520,7 @@ pub(super) enum LogQuery {
 /// falls back to anything more expensive.
 ///
 /// `Some(&[])` matches nothing and sends no request: an empty address list in an `eth_getLogs`
-/// filter means "any contract", which is exactly the unfiltered query GCR-29 is about.
+/// filter means "any contract", which would let any contract's logs into the scan.
 pub(super) async fn query_message_logs<P: Provider>(
     provider: &P,
     from_block: u64,
@@ -651,7 +651,7 @@ async fn scan_range<P: Provider>(
     pending: Option<&pending::Store>,
 ) -> Result<()> {
     // Fetch only logs from Outboxes the range's Discovery can authorize, so a log from any other
-    // contract can never make the response too large to serve (GCR-29). One Discovery must
+    // contract can never make the response too large to serve. One Discovery must
     // cover the whole range for that list to be complete; split the range where it changes.
     // shortcut: a Discovery change and change back inside one range is not detected (its Outboxes'
     // logs are skipped, never wrongly signed); needs two governance actions within MAX_LOG_BLOCK_RANGE.

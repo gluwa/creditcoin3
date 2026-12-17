@@ -219,7 +219,7 @@ async fn handle(
                     .collect();
                 return Json(json!({"jsonrpc":"2.0", "id":request["id"], "result":logs}));
             }
-            // The listener's range scan (no message id) must name its emitters (GCR-29).
+            // The listener's range scan (no message id) must name its emitters.
             // Reobservation is narrowed by message id instead.
             assert!(
                 topic.is_some() || emitters.is_some(),
@@ -551,7 +551,7 @@ async fn capped_ranges_split_and_dense_single_block_falls_back_to_receipts() {
 
 #[tokio::test]
 async fn oversized_logs_from_an_unregistered_contract_never_stall_the_scan() {
-    // GCR-29: ROGUE's logs are too big for the provider to return. Before the emitter filter, the
+    // ROGUE's logs are too big for the provider to return. Before the emitter filter, the
     // listener asked for them in every range scan and retried the same range forever.
     let rpc = Rpc::new(vec![
         message(A, 119, 1),

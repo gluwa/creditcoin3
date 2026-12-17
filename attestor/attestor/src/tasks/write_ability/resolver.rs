@@ -93,7 +93,7 @@ pub async fn authorized_at<P: Provider>(
 /// Every Outbox that `discovery` can authorize anywhere in `[from_block, to_block]`: those active at
 /// `from_block` plus any registered inside the range. Registration is governance-only, so the list
 /// is small and trusted; the listener filters `eth_getLogs` by it so logs from other contracts are
-/// never fetched (GCR-29). A superset is fine: each log is still checked with [`authorized_at`].
+/// never fetched. A superset is fine: each log is still checked with [`authorized_at`].
 pub async fn candidate_outboxes<P: Provider>(
     provider: &P,
     route: &ResolvedRoute,
