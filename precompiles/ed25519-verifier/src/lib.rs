@@ -33,13 +33,24 @@ type ED25519SignatureBytes = ConstU32<64>;
 // Base cost comparable to ECRECOVER (3000 gas) which does ECDSA verification + recovery
 // ED25519 verification is similar in computational cost to ECDSA verification, so 3500 gas
 const GAS_BASE_VERIFY: u64 = 3_500; // Base cost for cryptographic signature verification
-const GAS_PER_MESSAGE_BYTE: u64 = 3; // Per-byte cost for message processing
+const GAS_PER_MESSAGE_BYTE: u64 = 3; // Per-byte cost of the call input (message included)
 
 #[precompile_utils::precompile]
 impl<Runtime> Ed25519VerifierPrecompile<Runtime>
 where
     Runtime: pallet_evm::Config,
 {
+    /// Charge for the whole call input before the macro decodes `message`, so a call that
+    /// fails to decode (e.g. an oversized signature) still pays for the bytes it copied.
+    #[precompile::pre_check]
+    fn charge_input(handle: &mut impl PrecompileHandle) -> EvmResult<()> {
+        let input_len = handle.input().len() as u64;
+        handle.record_cost(
+            GAS_BASE_VERIFY.saturating_add(GAS_PER_MESSAGE_BYTE.saturating_mul(input_len)),
+        )?;
+        Ok(())
+    }
+
     /// Verifies an ed25519 signature using strict verification.
     ///
     /// Uses ed25519-dalek's `verify_strict` which rejects small-order public keys
@@ -55,19 +66,13 @@ where
     #[precompile::public("verify(bytes,bytes,bytes32)")]
     #[precompile::view]
     fn verify(
-        handle: &mut impl PrecompileHandle,
+        _handle: &mut impl PrecompileHandle,
         message: BoundedBytes<MaxMessageSize>,
         signature: BoundedBytes<ED25519SignatureBytes>,
         public_key: H256,
     ) -> EvmResult<bool> {
-        // Charge base cost for the signature verification operation
-        handle.record_cost(GAS_BASE_VERIFY)?;
-
         let message_bytes: Vec<u8> = message.into();
         let signature_bytes: Vec<u8> = signature.into();
-
-        // Charge per-byte cost for processing the message
-        handle.record_cost(GAS_PER_MESSAGE_BYTE.saturating_mul(message_bytes.len() as u64))?;
 
         if signature_bytes.len() != 64 {
             return Err(revert("Invalid signature length: must be exactly 64 bytes"));
