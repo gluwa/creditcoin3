@@ -94,7 +94,11 @@
       "SupportedChains": "0xfaee0605656db09cb9f0fd2656954df94e7b9012096b41c4eb3aaf947f6ea429",
       "Randomness": "0x7a414cb008e0e61e46722aa60abdd6724e7b9012096b41c4eb3aaf947f6ea429",
       "Operators": "0x34a0a3fbf14e6c92456ca7bd91d59a574e7b9012096b41c4eb3aaf947f6ea429",
-      "MultiBlockMigrations": "0x0b20199ace3564d0964e2c4d4a9ba4694e7b9012096b41c4eb3aaf947f6ea429"
+      "MultiBlockMigrations": "0x0b20199ace3564d0964e2c4d4a9ba4694e7b9012096b41c4eb3aaf947f6ea429",
+      "Multisig": "0x7474449cca95dc5d0c00e71735a6d17d4e7b9012096b41c4eb3aaf947f6ea429",
+      "SafeMode": "0xf35b44951b86069d9273a961f1e3fbeb4e7b9012096b41c4eb3aaf947f6ea429",
+      "TxPause": "0x3a0e22bc6b9ec8129f8b37b4779576b24e7b9012096b41c4eb3aaf947f6ea429",
+      "MaintenanceOperators": "0xc6dd066fbc8807f14d3c5d0e6d9bd62f4e7b9012096b41c4eb3aaf947f6ea429"
     }
   }
 }
