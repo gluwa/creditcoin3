@@ -248,3 +248,30 @@ async fn a_block_fetch_that_never_answers_fails_over_at_the_deadline() {
     assert_eq!(silent.block_requests.load(Ordering::SeqCst), 1);
     assert_eq!(honest.block_requests.load(Ordering::SeqCst), 1);
 }
+
+/// When every endpoint keeps timing out on one block, the fetch fails with the block-level
+/// `FetchTimeout`, so the roots stream counts it toward its stall limit instead of reconnecting
+/// forever.
+#[tokio::test]
+async fn a_block_no_endpoint_answers_fails_as_a_block_level_timeout() {
+    let silent = Mock::start(Node::Silent);
+    let client = Client::new(&silent.url, None)
+        .await
+        .unwrap()
+        .with_fetch_mode(BlockFetchMode::RawRlp)
+        .with_block_fetch_timeout(Duration::from_millis(300));
+
+    // Skip the retry sweeps' back-off sleeps; the per-call deadlines fire as soon as the runtime
+    // is idle.
+    tokio::time::pause();
+    let err = match client.get_block(NUMBER, EncodingVersion::V1).await {
+        Err(user::Interrupt::Cont(err)) => err,
+        other => panic!(
+            "expected a fetch error, got {:?}",
+            other.map(|b| b.number())
+        ),
+    };
+
+    assert!(matches!(err, eth::Error::FetchTimeout(NUMBER)), "{err}");
+    assert!(err.is_block_level());
+}

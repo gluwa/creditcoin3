@@ -38,4 +38,5 @@ tokio = { workspace = true, features = [
     "macros",
     "net",
     "rt-multi-thread",
+    "test-util",
 ] }

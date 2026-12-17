@@ -205,11 +205,13 @@ impl Attestor {
         let eth = match self.config.stream.eth_rps {
             Some(rps) => eth.with_rate_limit(rps),
             None => eth,
-        };
+        }
+        .with_block_fetch_timeout(self.config.stream.eth_block_fetch_timeout);
         tracing::info!(
             eth_rps = self.config.stream.eth_rps.map(|rps| rps.get()),
             eth_max_concurrency = self.config.stream.eth_max_concurrency.get(),
             eth_head_poll_secs = self.config.stream.eth_head_poll_interval.as_secs(),
+            eth_block_fetch_timeout_secs = self.config.stream.eth_block_fetch_timeout.as_secs(),
             subscriptions = eth.supports_subscriptions(),
             "🚦 source-chain RPC pacing"
         );
