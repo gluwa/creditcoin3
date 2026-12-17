@@ -7,11 +7,6 @@
       "chainId": 11155111,
       "chainKey": 1,
       "url": ""
-    },
-    {
-      "chainId": 84532,
-      "chainKey": 3,
-      "url": "https://base-sepolia-rpc.publicnode.com"
     }
   ]
 }
