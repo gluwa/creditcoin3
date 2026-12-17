@@ -38,6 +38,7 @@ supported-chains-primitives = { workspace = true }
 eth = { workspace = true, default-features = true }
 
 # Async & Parallelism
+fdlimit = { workspace = true }
 futures = { workspace = true }
 parking_lot = { workspace = true }
 tokio = { workspace = true, features = ["signal", "rt-multi-thread"] }

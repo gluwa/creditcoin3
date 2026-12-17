@@ -1822,6 +1822,7 @@ dependencies = [
  "clap",
  "common",
  "eth",
+ "fdlimit",
  "futures 0.3.32",
  "hex",
  "libp2p",
