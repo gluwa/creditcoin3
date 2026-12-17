@@ -25,11 +25,12 @@ pub struct SupportedChain {
 }
 
 /// Per-chain USC write-ability metadata.
+///
+/// There is no configurable write-ability chain key: attestors, relayers and the indexer all use
+/// `bytes32(chain_key)` (`chain_key_to_bytes32` in `common/write-ability`), and the contracts key
+/// Outboxes by the numeric chain key.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Encode, Decode, TypeInfo)]
 pub struct WriteAbilityConfig {
-    /// The destination-chain identifier (`bytes32`) used in the cross-chain `messageHash` and to
-    /// resolve the Outbox via `IOutboxFactory.getOutbox(bytes32)`.
-    pub write_ability_chain_key: [u8; 32],
     /// Whether attestors should produce message-attestation votes for this chain.
     pub message_attestation_enabled: bool,
 }
