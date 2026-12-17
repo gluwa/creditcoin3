@@ -49,11 +49,16 @@ pub(crate) struct Behaviour {
     pending_per_ip: HashMap<std::net::IpAddr, usize>,
 }
 
-/// The IP at the start of `addr`, if any.
+/// The source a pending inbound connection is counted against: the IP at the start of `addr`.
+/// An IPv4-mapped IPv6 address counts as its IPv4 address, and any other IPv6 address as its /64,
+/// since a single host commonly holds a whole /64.
 fn remote_ip(addr: &Multiaddr) -> Option<std::net::IpAddr> {
     match addr.iter().next() {
         Some(Protocol::Ip4(ip)) => Some(ip.into()),
-        Some(Protocol::Ip6(ip)) => Some(ip.into()),
+        Some(Protocol::Ip6(ip)) => Some(match ip.to_ipv4_mapped() {
+            Some(v4) => v4.into(),
+            None => std::net::Ipv6Addr::from(u128::from(ip) & !((1u128 << 64) - 1)).into(),
+        }),
         _ => None,
     }
 }
@@ -213,7 +218,7 @@ impl std::fmt::Display for PendingPerIpExceeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "inbound connections in setup from this IP reached ({})",
+            "limit of inbound connections in setup from this IP reached ({})",
             self.limit
         )
     }
@@ -321,6 +326,67 @@ mod tests {
                 &addr("/ip6/2001:db8::1/tcp/40000")
             )
             .is_ok());
+    }
+
+    #[test]
+    fn ipv6_sources_are_counted_per_slash_64_and_mapped_ipv4_as_ipv4() {
+        let ip = |s: &str| remote_ip(&addr(s)).unwrap();
+        assert_eq!(
+            ip("/ip6/2001:db8:1:2:aaaa::1/tcp/1"),
+            ip("/ip6/2001:db8:1:2:bbbb::2/tcp/1")
+        );
+        assert_ne!(
+            ip("/ip6/2001:db8:1:2::1/tcp/1"),
+            ip("/ip6/2001:db8:1:3::1/tcp/1")
+        );
+        assert_eq!(
+            ip("/ip6/::ffff:203.0.113.1/tcp/1"),
+            ip("/ip4/203.0.113.1/tcp/1")
+        );
+    }
+
+    #[test]
+    fn swarm_events_release_pending_slots() {
+        let mut behaviour = Behaviour::new(MAX_UNRESERVED_INCOMING);
+        let local = addr("/ip4/10.0.0.1/tcp/9000");
+        let from_a = addr("/ip4/203.0.113.1/tcp/40000");
+        let id = ConnectionId::new_unchecked;
+        for i in 0..MAX_PENDING_INCOMING_PER_IP {
+            behaviour
+                .handle_pending_inbound_connection(id(i), &local, &from_a)
+                .unwrap();
+        }
+        assert!(behaviour
+            .handle_pending_inbound_connection(id(100), &local, &from_a)
+            .is_err());
+
+        // A failed setup and an established connection each free a slot.
+        behaviour.on_swarm_event(FromSwarm::ListenFailure(ListenFailure {
+            local_addr: &local,
+            send_back_addr: &from_a,
+            error: &libp2p::swarm::ListenError::Aborted,
+            connection_id: id(0),
+            peer_id: None,
+        }));
+        let endpoint = libp2p::core::ConnectedPoint::Listener {
+            local_addr: local.clone(),
+            send_back_addr: from_a.clone(),
+        };
+        behaviour.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+            peer_id: PeerId::random(),
+            connection_id: id(1),
+            endpoint: &endpoint,
+            failed_addresses: &[],
+            other_established: 0,
+        }));
+        for i in 101..103 {
+            assert!(behaviour
+                .handle_pending_inbound_connection(id(i), &local, &from_a)
+                .is_ok());
+        }
+        assert!(behaviour
+            .handle_pending_inbound_connection(id(103), &local, &from_a)
+            .is_err());
     }
 
     #[test]
