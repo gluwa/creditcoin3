@@ -118,7 +118,7 @@ jobs:
             if [ "${{ steps.filter.outputs.runtime_lib }}" = "true" ]; then
               diff_output=$(git diff --unified=0 "origin/${{ github.base_ref }}...HEAD" -- runtime/src/lib.rs) \
                 || run_anyway runtime/src/lib.rs
-              if changed_lines <<<"$diff_output" | grep -qiE 'migrat|OnRuntimeUpgrade'; then
+              if grep -qiE 'migrat|OnRuntimeUpgrade' <<<"$(changed_lines <<<"$diff_output")"; then
                 echo "INFO: runtime/src/lib.rs changed and the migration surface moved"
                 echo "migrations=true" >> "$GITHUB_OUTPUT"
                 exit 0
@@ -131,7 +131,7 @@ jobs:
             if [ "${{ steps.filter.outputs.cargo_lock }}" = "true" ]; then
               diff_output=$(git diff --unified=0 "origin/${{ github.base_ref }}...HEAD" -- Cargo.lock) \
                 || run_anyway Cargo.lock
-              if changed_lines <<<"$diff_output" | grep -qE 'paritytech/polkadot-sdk|gluwa/frontier'; then
+              if grep -qE 'paritytech/polkadot-sdk|gluwa/frontier' <<<"$(changed_lines <<<"$diff_output")"; then
                 echo "INFO: Cargo.lock moved the Polkadot SDK or Frontier"
                 echo "migrations=true" >> "$GITHUB_OUTPUT"
                 exit 0
