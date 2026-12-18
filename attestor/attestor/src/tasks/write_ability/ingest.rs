@@ -68,13 +68,17 @@ pub fn validate_and_count(
     // `signer` there is Rejected. Ignore, NOT Reject, for a non-member: `active_set` is our locally
     // polled view of the on-chain EOAValidator set (30s cadence). Under set-refresh lag an honest,
     // just-added attestor would otherwise collect P4 penalties (~10 min graylist; scores retained
-    // across disconnects). No per-vote log: anyone on the topic can send these.
-    if !state
-        .active_set
-        .read()
-        .contains(&Address::from(vote.signer))
+    // across disconnects). No per-vote log: anyone on the topic can send these. An empty view means
+    // the first set poll has not landed yet (the on-chain set is never empty): Ignore without
+    // charging the relay, which could not have known.
     {
-        return Acceptance::NonMember;
+        let active_set = state.active_set.read();
+        if active_set.is_empty() {
+            return Acceptance::Ignore;
+        }
+        if !active_set.contains(&Address::from(vote.signer)) {
+            return Acceptance::NonMember;
+        }
     }
 
     let message_id = B256::from(vote.message_id);
@@ -227,6 +231,20 @@ mod tests {
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &bytes),
             Acceptance::NonMember
+        );
+    }
+
+    #[test]
+    fn votes_before_the_first_set_poll_are_ignored_without_charging_the_relay() {
+        let attestor = MessageSigner::from_seed(&[1u8; 32]).unwrap();
+        let state = state_with(&[], 1);
+        let hash = B256::from([0xABu8; 32]);
+        state.aggregator.lock().note_indexed(hash.0, Instant::now());
+
+        let bytes = signed_vote(&attestor, hash).encode_bytes();
+        assert_eq!(
+            validate_and_count(&state, CHAIN_KEY, &bytes),
+            Acceptance::Ignore
         );
     }
 

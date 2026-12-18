@@ -121,8 +121,11 @@ impl NonMemberVoteBudget {
             .is_some_and(|b| !std::mem::replace(&mut b.evicted, true))
     }
 
-    /// `peer` connected again: a new flood from it is a new eviction. Its budget is kept.
-    fn connected(&mut self, peer: &libp2p::PeerId) {
+    /// `peer`'s last connection closed: a flood over a later connection is a new eviction. Its
+    /// budget is kept. Cleared on the last close rather than on a new connection, because a
+    /// connection established while the evicted one is still closing would otherwise let the
+    /// messages queued on the closing one count as a second flood.
+    fn disconnected(&mut self, peer: &libp2p::PeerId) {
         if let Some(b) = self.0.get_mut(peer) {
             b.evicted = false;
         }
@@ -1181,6 +1184,7 @@ async fn handle_swarm(
             tracing::warn!(%peer_id, "🚫 peer does not support gossipsub");
         }
         SwarmEvent::ConnectionClosed {
+            peer_id,
             connection_id,
             num_established,
             ..
@@ -1194,6 +1198,9 @@ async fn handle_swarm(
             if num_established == 0 {
                 shared.metrics.note_peer_disconnected();
                 shared.health.note_peer_disconnected();
+                // Every connection the eviction closed is gone, and with it anything queued on
+                // them: a flood after this comes over a new connection and is a new eviction.
+                non_member_votes.disconnected(&peer_id);
             }
             ping_failures.remove(&connection_id);
             // The mesh hint (`can_broadcast`) is recomputed in the run loop after every event —
@@ -1236,9 +1243,6 @@ async fn handle_swarm(
             if is_peer_denied(shared, peers_by_attestor, &peer_id) {
                 tracing::info!(%peer_id, %connection_id, "🚫 dropping connection from denied peer");
                 evict_peer(swarm, peer_id);
-            } else {
-                // Only a kept connection can carry a new flood: a denied reconnect is closed above.
-                non_member_votes.connected(&peer_id);
             }
         }
         SwarmEvent::OutgoingConnectionError {
@@ -3748,8 +3752,9 @@ mod tests {
             "queued messages after an eviction are not a second eviction"
         );
 
-        // Reconnecting does not buy a new burst: the next non-member vote evicts again.
-        budget.connected(&flooder);
+        // Reconnecting does not buy a new burst: once the evicted connections have closed, the
+        // next non-member vote over a new one evicts again.
+        budget.disconnected(&flooder);
         assert!(charge_non_member_vote(&mut swarm, &mut budget, flooder, t0));
         assert!(routing_addrs_of(&mut swarm, &flooder).is_empty());
         assert!(!routing_addrs_of(&mut swarm, &member).is_empty());
