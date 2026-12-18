@@ -361,3 +361,25 @@ fn verify_audit_reproduction_should_return_false() {
             .execute_returns(false);
     });
 }
+
+#[test]
+fn oversized_signature_is_charged_for_the_whole_input() {
+    ExtBuilder::default().build().execute_with(|| {
+        let (pair, _seed) = ed25519::Pair::generate();
+        // A large message followed by a 65-byte signature used to revert on decode
+        // before any per-byte gas was charged.
+        let call = PCall::verify {
+            message: vec![0x42u8; 100_000].into(),
+            signature: vec![0u8; 65].into(),
+            public_key: H256::from(pair.public().0),
+        };
+        let input: Vec<u8> = call.into();
+        let expected = crate::GAS_BASE_VERIFY + crate::GAS_PER_MESSAGE_BYTE * input.len() as u64;
+
+        precompiles()
+            .prepare_test(Account::Alice, Account::Precompile, input)
+            .expect_cost(expected)
+            .expect_no_logs()
+            .execute_reverts(|output| output == b"signature: Value is too large for length");
+    });
+}
