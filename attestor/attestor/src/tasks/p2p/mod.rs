@@ -1411,11 +1411,19 @@ async fn handle_vote_msg(
                     // the first copy need the relay); a copy under any other identity is Ignored,
                     // so re-publishing votes is neither amplified across the mesh nor penalized.
                     PoolError::Duplicate(..) => {
-                        if relays_duplicate(peers_by_attestor, &vote.attestor, source) {
-                            Acceptance::Accept
-                        } else {
-                            shared.metrics.increase_republished_vote_count();
-                            Acceptance::Ignore
+                        match duplicate_relay(peers_by_attestor, &vote.attestor, source) {
+                            DuplicateRelay::Relay => Acceptance::Accept,
+                            // The pool took the first copy without a publisher to bind (it was
+                            // buffered before local data existed), so this verified copy binds
+                            // first-come, as a fresh vote would.
+                            DuplicateRelay::RelayAndBind => {
+                                learned = Some(vote.attestor.clone());
+                                Acceptance::Accept
+                            }
+                            DuplicateRelay::Drop => {
+                                shared.metrics.increase_republished_vote_count();
+                                Acceptance::Ignore
+                            }
                         }
                     }
                     // Out of catch-up window or below finalization — ignore (not malicious).
@@ -1545,22 +1553,39 @@ fn bound_peer(
         .map(|(_, p)| *p)
 }
 
+/// What to do with a copy of a vote the pool already holds.
+#[derive(Debug, PartialEq, Eq)]
+enum DuplicateRelay {
+    /// Published by the attestor's bound peer: relay it.
+    Relay,
+    /// No binding yet: relay it and bind its publisher, first-come.
+    RelayAndBind,
+    /// Published by any other identity, or unauthenticated: drop it.
+    Drop,
+}
+
+/// Copies are relayed only from the attestor's own bound peer. Registered members are bound from
+/// the registry up front; a member with no binding yet (its first vote was buffered before local
+/// data existed) binds the first verified copy's publisher, as a fresh vote would.
+fn duplicate_relay(
+    peers_by_attestor: &[(AttestorId, libp2p::PeerId)],
+    attestor: &AttestorId,
+    source: Option<libp2p::PeerId>,
+) -> DuplicateRelay {
+    match (bound_peer(peers_by_attestor, attestor), source) {
+        (_, None) => DuplicateRelay::Drop,
+        (None, Some(_)) => DuplicateRelay::RelayAndBind,
+        (Some(bound), Some(src)) if bound == src => DuplicateRelay::Relay,
+        (Some(_), Some(_)) => DuplicateRelay::Drop,
+    }
+}
+
 /// Admit a `NoLocal` vote into the pending buffer, enforcing one slot per `(height, attestor)`
 /// and — when we've already learned the claimed attestor's peer id — that the authenticated
 /// gossipsub publisher matches it. Always `Ignore`: we never propagate a vote we haven't
 /// BLS-verified yet. A publisher that does not match the binding is dropped without taking the
 /// slot, but not Rejected: the vote may be a genuine one re-published under another identity, and
 /// Reject would penalize the honest neighbour that relayed it.
-/// Whether a copy of a vote the pool already holds is relayed: only when the attestor's own bound
-/// peer published it.
-fn relays_duplicate(
-    peers_by_attestor: &[(AttestorId, libp2p::PeerId)],
-    attestor: &AttestorId,
-    source: Option<libp2p::PeerId>,
-) -> bool {
-    source.is_some() && bound_peer(peers_by_attestor, attestor) == source
-}
-
 fn admit_pending_vote(
     pending_votes: &mut PendingVotes,
     max_pending_per_height: usize,
@@ -3423,16 +3448,31 @@ mod tests {
 
     #[test]
     fn a_held_vote_is_relayed_again_only_from_its_attestors_peer() {
-        use super::relays_duplicate;
+        use super::{duplicate_relay, DuplicateRelay};
         let attestor = attestor_primitives::AttestorId::from_public([7; 32]);
         let (author, other) = (libp2p::PeerId::random(), libp2p::PeerId::random());
         let bindings = vec![(attestor.clone(), author)];
 
         // The author re-gossiping an unfinalized vote keeps propagating.
-        assert!(relays_duplicate(&bindings, &attestor, Some(author)));
-        // A copy under any other identity, or without a known binding, does not.
-        assert!(!relays_duplicate(&bindings, &attestor, Some(other)));
-        assert!(!relays_duplicate(&bindings, &attestor, None));
-        assert!(!relays_duplicate(&[], &attestor, Some(author)));
+        assert_eq!(
+            duplicate_relay(&bindings, &attestor, Some(author)),
+            DuplicateRelay::Relay
+        );
+        // A copy under any other identity, or unauthenticated, does not.
+        assert_eq!(
+            duplicate_relay(&bindings, &attestor, Some(other)),
+            DuplicateRelay::Drop
+        );
+        assert_eq!(
+            duplicate_relay(&bindings, &attestor, None),
+            DuplicateRelay::Drop
+        );
+        // A vote first taken from the pending buffer has no binding yet: its next verified copy
+        // binds and keeps propagating.
+        assert_eq!(
+            duplicate_relay(&[], &attestor, Some(author)),
+            DuplicateRelay::RelayAndBind
+        );
+        assert_eq!(duplicate_relay(&[], &attestor, None), DuplicateRelay::Drop);
     }
 }
