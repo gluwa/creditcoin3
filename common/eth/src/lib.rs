@@ -334,7 +334,8 @@ impl Error {
     }
 
     /// True when one provider call hit a deadline: the block fetch's own ([`Error::Timeout`]) or
-    /// the HTTP transport's request timeout, whichever fired first.
+    /// the HTTP transport's request timeout, whichever fired first. A connect timeout is not one:
+    /// the endpoint is unreachable, which a reconnect may fix.
     pub fn is_timeout(&self) -> bool {
         use alloy::transports::RpcError;
         match self {
@@ -342,7 +343,7 @@ impl Error {
             // The HTTP transport's own request deadline, which can fire before ours.
             Error::EthError(RpcError::Transport(TransportErrorKind::Custom(err))) => err
                 .downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_timeout),
+                .is_some_and(|e| e.is_timeout() && !e.is_connect()),
             _ => false,
         }
     }
@@ -4225,6 +4226,26 @@ mod error_classification_tests {
         assert!(err.is_timeout(), "{err}");
         assert!(Error::Timeout(std::time::Duration::from_secs(1)).is_timeout());
         assert!(!Error::FailedToGetBlock(1).is_timeout());
+    }
+
+    /// An endpoint that cannot be reached is a connection failure, not a fetch timeout, even
+    /// when the connect attempt itself times out: the sweep must reconnect, not count a stall.
+    #[tokio::test]
+    async fn an_http_connect_failure_is_not_a_timeout() {
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(100))
+            .build()
+            .unwrap();
+        // Non-routable: the connect either times out or fails at once, depending on the host.
+        let reqwest_err = client
+            .post("http://10.255.255.1:9")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(reqwest_err.is_connect(), "{reqwest_err:?}");
+
+        let err = Error::from(transport_err_without_url(reqwest_err));
+        assert!(!err.is_timeout(), "{err}");
     }
 
     #[test]
