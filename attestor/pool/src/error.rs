@@ -10,6 +10,9 @@ pub enum Error {
     Equivocation(AttestorId, Height),
     /// Vote was already seen as invalid at this digest.
     KnownInvalid(AttestorId, Height, Digest),
+    /// The pool already holds this exact vote. Nothing changed; the caller decides whether the
+    /// copy is worth relaying.
+    Duplicate(AttestorId, Height),
 }
 
 impl std::fmt::Display for Error {
@@ -22,6 +25,7 @@ impl std::fmt::Display for Error {
             ),
             Self::Equivocation(a, h) => write!(f, "equivocation by {a} at height {h}"),
             Self::KnownInvalid(a, h, d) => write!(f, "{a} re-sent known invalid vote {d} @ {h}"),
+            Self::Duplicate(a, h) => write!(f, "duplicate vote from {a} at height {h}"),
         }
     }
 }
@@ -33,6 +37,7 @@ impl Error {
             Self::InvalidHeight(..) => tracing::debug!(?digest, %self, "📛 vote outside window"),
             Self::Equivocation(..) => tracing::error!(?digest, %self, "👯 equivocation"),
             Self::KnownInvalid(..) => tracing::debug!(?digest, %self, "🚯 known invalid"),
+            Self::Duplicate(..) => tracing::trace!(?digest, %self, "♊ duplicate vote"),
         }
     }
 }

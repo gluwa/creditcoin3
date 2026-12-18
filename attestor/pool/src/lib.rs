@@ -763,7 +763,9 @@ impl Forks {
         let key_seen = (height, attestor.clone());
 
         match self.seen.get(&key_seen) {
-            Some(prev) if *prev == digest => return Ok(()), // duplicate, idempotent
+            // An exact duplicate changes nothing; report it so gossip can tell a first copy from
+            // a re-publish.
+            Some(prev) if *prev == digest => return Err(Error::Duplicate(attestor, height)),
             Some(_) => return Err(Error::Equivocation(attestor, height)),
             None => {
                 self.seen.insert(key_seen, digest);
@@ -1211,7 +1213,10 @@ mod tests {
     fn duplicate_push_is_idempotent() {
         let mut p = pool(2);
         p.push(vote(0, 10, 0xaa)).unwrap();
-        p.push(vote(0, 10, 0xaa)).unwrap(); // duplicate
+        assert!(matches!(
+            p.push(vote(0, 10, 0xaa)),
+            Err(Error::Duplicate(_, 10))
+        ));
         assert!(
             p.forks.best(2).is_none(),
             "two pushes from same attestor must not form quorum"
@@ -1307,7 +1312,10 @@ mod tests {
         );
 
         // An exact duplicate is not a meaningful state change and must not restart the loop.
-        p.push(vote(1, 10, 0xaa)).unwrap();
+        assert!(matches!(
+            p.push(vote(1, 10, 0xaa)),
+            Err(Error::Duplicate(..))
+        ));
         assert!(p.peek().is_none());
 
         // A new signer may complete the live quorum, so it re-enables consideration.
@@ -1399,9 +1407,15 @@ mod tests {
         let (_, permit) = rx.recv().await.unwrap();
 
         // Duplicates before and after deferral must not count as new information.
-        tx.send(vote(1, 10, 0xaa)).unwrap().unwrap();
+        assert!(matches!(
+            tx.send(vote(1, 10, 0xaa)),
+            Some(Err(Error::Duplicate(..)))
+        ));
         rx.defer(permit);
-        tx.send(vote(0, 10, 0xaa)).unwrap().unwrap();
+        assert!(matches!(
+            tx.send(vote(0, 10, 0xaa)),
+            Some(Err(Error::Duplicate(..)))
+        ));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv())
                 .await
