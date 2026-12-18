@@ -12,9 +12,9 @@
 //!   EOAValidator — set-membership is state-dependent, not provable message invalidity, and
 //!   Rejecting it would P4-graylist honest attestors under set-refresh lag): don't count, don't
 //!   propagate, but don't penalise the sender. A vote whose advertised signer is outside our
-//!   view returns [`Acceptance::NonMember`] instead, and one we cannot count as signed (a
-//!   non-canonical signature encoding, or a signer that does not match under our domain) returns
-//!   [`Acceptance::Unverified`], so the p2p task can charge the relaying peer.
+//!   view returns [`Acceptance::NonMember`] instead, a non-canonical signature encoding
+//!   [`Acceptance::NonCanonical`], and a signer that does not match under our domain
+//!   [`Acceptance::SignerMismatch`], so the p2p task can account for the relaying peer.
 //! * **Accept** — valid, authorized, chain-seen, newly counted. `reached_threshold` is true exactly
 //!   on the transition that meets 2N/3+1.
 
@@ -39,10 +39,13 @@ pub enum Acceptance {
     /// Ignore, because the advertised signer is outside our view of the attestor set. Decided
     /// before signature recovery; the caller charges the relaying peer for it.
     NonMember,
-    /// Ignore, because the vote cannot be counted as signed: its signature is not the canonical
-    /// encoding, or it does not recover to the advertised signer under our domain. The caller
-    /// charges the relaying peer for it.
-    Unverified,
+    /// Ignore, because the signature is not the one encoding the destination accepts. Decided
+    /// before signature recovery, so it costs a byte comparison and is not charged: nodes without
+    /// this check still relay such copies.
+    NonCanonical,
+    /// Ignore, because the signature does not recover to the advertised signer under our domain.
+    /// The caller charges the relaying peer, and Rejects past that peer's allowance.
+    SignerMismatch,
     Reject,
 }
 
@@ -92,7 +95,7 @@ pub fn validate_and_count(
     // Reject: nodes without this check still relay such copies, and Reject would penalize them.
     if !is_canonical(&vote.signature) {
         tracing::debug!("🔏 non-canonical message-vote signature — ignoring");
-        return Acceptance::Unverified;
+        return Acceptance::NonCanonical;
     }
 
     let message_id = B256::from(vote.message_id);
@@ -118,7 +121,7 @@ pub fn validate_and_count(
     // forgery here. Rejecting would penalize the honest neighbour that relayed it.
     if recovered.into_array() != vote.signer {
         tracing::debug!("🔏 message-vote signer mismatch — ignoring");
-        return Acceptance::Unverified;
+        return Acceptance::SignerMismatch;
     }
 
     // Chain-first allowlist + dedup live in the aggregator.
@@ -285,7 +288,7 @@ mod tests {
         vote.signer = attestor.address().into_array();
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
-            Acceptance::Unverified
+            Acceptance::NonCanonical
         );
     }
 
@@ -302,7 +305,7 @@ mod tests {
         vote.signer = attestor.address().into_array();
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
-            Acceptance::Unverified
+            Acceptance::SignerMismatch
         );
         // The attestor's own vote still counts afterwards.
         assert!(matches!(
@@ -333,7 +336,7 @@ mod tests {
         };
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
-            Acceptance::Unverified
+            Acceptance::SignerMismatch
         );
     }
 
@@ -351,7 +354,7 @@ mod tests {
         re_encoded.signature[64] -= 27;
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &re_encoded.encode_bytes()),
-            Acceptance::Unverified
+            Acceptance::NonCanonical
         );
         // The canonical vote that follows is still counted (and relayed).
         assert_eq!(
