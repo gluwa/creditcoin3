@@ -120,8 +120,9 @@ impl StreamTip {
             loop {
                 match stream_headers.next().await {
                     Some(head) => {
-                        // Resolve the mature height for this head. A fixed lag is arithmetic; a
-                        // block tag is one RPC round-trip on the same client. A failed lookup is
+                        // Resolve the mature height for this head. A fixed lag checks the node
+                        // serves the head (an inflated head is refused, so it never lifts the
+                        // tip); a block tag is one RPC round-trip on the same client. A failed lookup is
                         // logged and skipped — the next head retries, and the tip only ever moves
                         // forward, so a transient RPC error can never rewind it.
                         let tip_new = match config.maturity.mature_height(&config.client, head).await {

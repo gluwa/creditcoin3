@@ -251,7 +251,7 @@ async fn tags_resolve_to_header_numbers() {
 }
 
 #[tokio::test]
-async fn null_tag_is_not_found_and_fixed_lag_needs_no_rpc() {
+async fn null_tag_is_not_found_and_fixed_lag_needs_no_tag_lookup() {
     let mock = Mock::start(None, None, false);
     let client = Client::new(&mock.url, None).await.unwrap();
     assert!(matches!(
@@ -282,8 +282,36 @@ async fn null_tag_is_not_found_and_fixed_lag_needs_no_rpc() {
     assert_eq!(
         mock.tag_reads.load(Ordering::SeqCst),
         reads_before,
-        "fixed lag must not touch the RPC"
+        "fixed lag must not look up a block tag"
     );
+}
+
+#[tokio::test]
+async fn fixed_lag_ignores_a_head_the_node_does_not_serve() {
+    // The node's real head is 100. An inflated head report must not move the bound to
+    // `head - lag`, which would release blocks that are not `lag` deep yet.
+    let mock = Mock::start(None, None, false);
+    let client = Client::new(&mock.url, None).await.unwrap();
+    assert!(matches!(
+        Maturity::FixedLag(32).mature_height(&client, 1_000).await,
+        Err(Error::FailedToGetBlock(1_000))
+    ));
+    assert!(matches!(
+        Maturity::FixedLag(0).mature_height(&client, 101).await,
+        Err(Error::FailedToGetBlock(101))
+    ));
+    // Heads the node serves still advance the bound, including a lower one after the bad report.
+    for (head, mature) in [(99, 67), (100, 68)] {
+        assert_eq!(
+            Maturity::FixedLag(32)
+                .mature_height(&client, head)
+                .await
+                .unwrap(),
+            Some(mature)
+        );
+    }
+    assert!(client.serves_block(100).await.unwrap());
+    assert!(!client.serves_block(101).await.unwrap());
 }
 
 #[tokio::test]
