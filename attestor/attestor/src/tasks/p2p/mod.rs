@@ -30,7 +30,7 @@ use crate::shared::Shared;
 use crate::tasks::write_ability::reobservation::{
     CooldownMap, QueuePush, ReobsKey, ReobsQueue, REOBS_FAILURE_INTERVAL,
 };
-use crate::tasks::write_ability::{ingest, pending};
+use crate::tasks::write_ability::{ingest, pending, signing};
 use crate::vote::{verify_vote, VerifyResult};
 
 /// Consecutive failed pings on a single connection before we reap it.
@@ -77,8 +77,10 @@ const EVICTION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 const NON_MEMBER_VOTE_TRACKED_PEERS: usize = 1024;
 
 /// Per-neighbour token bucket for gossiped message votes whose signer is outside our attestor-set
-/// view. Such a vote is ignored, not rejected (our view may lag the chain), so gossipsub scoring
-/// never sees it; this budget is what stops an unregistered peer from sending them without limit.
+/// view, or that cannot be counted as signed (a non-canonical signature encoding, or a signer that
+/// does not match under our domain). Such a vote is ignored, not rejected (our view may lag the
+/// chain, or differ from the sender's), so gossipsub scoring never sees it; this budget is what
+/// stops a peer from sending them without limit.
 /// A peer keeps its spent budget across a disconnect, so reconnecting does not buy a new burst.
 #[derive(Default)]
 struct NonMemberVoteBudget(std::collections::HashMap<libp2p::PeerId, PeerVoteBudget>);
@@ -1096,7 +1098,14 @@ async fn handle_swarm(
                 // SCALE blob (a bounded attestor set + one signature + chain id + nonce), so anything
                 // past `MAX_SET_UPDATE_FRAME_BYTES` is not a real vote — `Ignore` it (no propagation,
                 // no peer penalty). Legitimately-sized frames still `Accept` and relay (bugbot).
-                if message.data.len() > MAX_SET_UPDATE_FRAME_BYTES {
+                //
+                // A frame that does decode but carries a non-canonical signature encoding is also
+                // Ignored: the relayer and the destination accept only the canonical one, and a
+                // re-encoded copy relayed ahead of it must not take its signer's place.
+                if message.data.len() > MAX_SET_UPDATE_FRAME_BYTES
+                    || SetUpdateVote::decode_bytes(&message.data)
+                        .is_ok_and(|vote| !signing::is_canonical(&vote.signature))
+                {
                     libp2p::gossipsub::MessageAcceptance::Ignore
                 } else {
                     libp2p::gossipsub::MessageAcceptance::Accept
@@ -1761,6 +1770,10 @@ fn handle_message_vote(
             shared.metrics.increase_non_member_message_vote_count();
             return (MessageAcceptance::Ignore, true);
         }
+        ingest::Acceptance::Unverified => {
+            shared.metrics.increase_unverified_message_vote_count();
+            return (MessageAcceptance::Ignore, true);
+        }
         ingest::Acceptance::Reject => {
             shared.metrics.increase_invalid_gossipsub_count();
             MessageAcceptance::Reject
@@ -1789,7 +1802,7 @@ fn charge_non_member_vote(
     }
     tracing::warn!(
         peer_id = %peer,
-        "🌊 peer keeps relaying message votes from non-members — disconnecting"
+        "🌊 peer keeps relaying message votes we cannot count — disconnecting"
     );
     evict_peer(swarm, peer);
     true

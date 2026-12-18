@@ -5,14 +5,16 @@
 //! block attestation, adding only the second topic. The decision returned maps straight onto a
 //! gossipsub `MessageAcceptance`:
 //!
-//! * **Reject** — provably invalid: undecodable, wrong chain key, bad/forged signature. Never
+//! * **Reject** — provably invalid: undecodable, wrong chain key, unrecoverable signature. Never
 //!   propagate; feeds gossipsub's P4 penalty.
 //! * **Ignore** — valid but redundant (duplicate signer), not-yet-chain-seen (allowlist miss),
 //!   or from a signer outside *our view* of the active set (which may simply lag the on-chain
 //!   EOAValidator — set-membership is state-dependent, not provable message invalidity, and
 //!   Rejecting it would P4-graylist honest attestors under set-refresh lag): don't count, don't
 //!   propagate, but don't penalise the sender. A vote whose advertised signer is outside our
-//!   view returns [`Acceptance::NonMember`] instead, so the p2p task can charge the relaying peer.
+//!   view returns [`Acceptance::NonMember`] instead, and one we cannot count as signed (a
+//!   non-canonical signature encoding, or a signer that does not match under our domain) returns
+//!   [`Acceptance::Unverified`], so the p2p task can charge the relaying peer.
 //! * **Accept** — valid, authorized, chain-seen, newly counted. `reached_threshold` is true exactly
 //!   on the transition that meets 2N/3+1.
 
@@ -23,7 +25,7 @@ use alloy::primitives::{Address, B256};
 use write_ability::envelope::MessageVote;
 
 use super::aggregator::VoteOutcome;
-use super::signing::recover_signer;
+use super::signing::{is_canonical, recover_signer};
 use super::MessageVoteState;
 
 /// Validation decision for an incoming gossip frame.
@@ -37,6 +39,10 @@ pub enum Acceptance {
     /// Ignore, because the advertised signer is outside our view of the attestor set. Decided
     /// before signature recovery; the caller charges the relaying peer for it.
     NonMember,
+    /// Ignore, because the vote cannot be counted as signed: its signature is not the canonical
+    /// encoding, or it does not recover to the advertised signer under our domain. The caller
+    /// charges the relaying peer for it.
+    Unverified,
     Reject,
 }
 
@@ -81,6 +87,14 @@ pub fn validate_and_count(
         }
     }
 
+    // Only the encoding the destination accepts is counted, so a re-encoded copy of a member's vote
+    // can neither take that member's slot nor be relayed in place of the original. Ignore, NOT
+    // Reject: nodes without this check still relay such copies, and Reject would penalize them.
+    if !is_canonical(&vote.signature) {
+        tracing::debug!("🔏 non-canonical message-vote signature — ignoring");
+        return Acceptance::Unverified;
+    }
+
     let message_id = B256::from(vote.message_id);
 
     // Without a resolved EIP-712 domain there is no digest to recover against. Ignore rather than
@@ -99,9 +113,12 @@ pub fn validate_and_count(
             return Acceptance::Reject;
         }
     };
+    // Ignore, NOT Reject: the vote carries no domain, so a vote signed under another valid domain
+    // (a node whose view of the destination validator differs from ours) looks exactly like a
+    // forgery here. Rejecting would penalize the honest neighbour that relayed it.
     if recovered.into_array() != vote.signer {
-        tracing::warn!("🔏 message-vote signer mismatch — rejecting");
-        return Acceptance::Reject;
+        tracing::debug!("🔏 message-vote signer mismatch — ignoring");
+        return Acceptance::Unverified;
     }
 
     // Chain-first allowlist + dedup live in the aggregator.
@@ -264,16 +281,16 @@ mod tests {
             validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
             Acceptance::NonMember
         );
-        // The same bytes claiming a member's address do reach recovery, and are Rejected.
+        // The same bytes claiming a member's address pass the screen and fail the signature checks.
         vote.signer = attestor.address().into_array();
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
-            Acceptance::Reject
+            Acceptance::Unverified
         );
     }
 
     #[test]
-    fn forged_signer_field_is_rejected() {
+    fn forged_signer_field_is_not_counted() {
         let attestor = MessageSigner::from_seed(&[1u8; 32]).unwrap();
         let impostor = MessageSigner::from_seed(&[2u8; 32]).unwrap();
         let state = state_with(&[&attestor], 1);
@@ -285,7 +302,64 @@ mod tests {
         vote.signer = attestor.address().into_array();
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
-            Acceptance::Reject
+            Acceptance::Unverified
+        );
+        // The attestor's own vote still counts afterwards.
+        assert!(matches!(
+            validate_and_count(
+                &state,
+                CHAIN_KEY,
+                &signed_vote(&attestor, hash).encode_bytes()
+            ),
+            Acceptance::Accept { .. }
+        ));
+    }
+
+    #[test]
+    fn a_vote_signed_under_another_domain_is_ignored_not_rejected() {
+        let attestor = MessageSigner::from_seed(&[1u8; 32]).unwrap();
+        let state = state_with(&[&attestor], 1);
+        let hash = B256::from([0xABu8; 32]);
+        state.aggregator.lock().note_indexed(hash.0, Instant::now());
+
+        // A node whose view of the destination validator differs signs under its own domain.
+        let other = MessageVoteDomain {
+            validator: alloy::primitives::address!("00000000000000000000000000000000000000e2"),
+            ..DOMAIN
+        };
+        let vote = MessageVote {
+            signature: attestor.sign(&other.digest(hash)).unwrap(),
+            ..signed_vote(&attestor, hash)
+        };
+        assert_eq!(
+            validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
+            Acceptance::Unverified
+        );
+    }
+
+    #[test]
+    fn a_re_encoded_vote_does_not_take_its_signers_slot() {
+        let attestor = MessageSigner::from_seed(&[1u8; 32]).unwrap();
+        let state = state_with(&[&attestor], 1);
+        let hash = B256::from([0xABu8; 32]);
+        state.aggregator.lock().note_indexed(hash.0, Instant::now());
+
+        let canonical = signed_vote(&attestor, hash);
+        // The same signature with `v` as 0/1: it recovers to the same signer, but the destination
+        // would refuse it.
+        let mut re_encoded = canonical.clone();
+        re_encoded.signature[64] -= 27;
+        assert_eq!(
+            validate_and_count(&state, CHAIN_KEY, &re_encoded.encode_bytes()),
+            Acceptance::Unverified
+        );
+        // The canonical vote that follows is still counted (and relayed).
+        assert_eq!(
+            validate_and_count(&state, CHAIN_KEY, &canonical.encode_bytes()),
+            Acceptance::Accept {
+                reached_threshold: true,
+                message_id: hash,
+            }
         );
     }
 

@@ -59,9 +59,26 @@ impl MessageSigner {
     }
 }
 
+/// secp256k1 group order / 2, big-endian. `EOAValidator` (EIP-2) rejects any `s` above it.
+const SECP256K1_HALF_ORDER_BE: [u8; 32] = [
+    0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0x5D, 0x57, 0x6E, 0x73, 0x57, 0xA4, 0x50, 0x1D, 0xDF, 0xE9, 0x2F, 0x46, 0x68, 0x1B, 0x20, 0xA0,
+];
+
+/// Whether `raw` is the one encoding `EOAValidator` accepts: `v` exactly 27 or 28 and `s` at most
+/// the half order. alloy's parser is looser (it takes `v` of 0/1 and normalizes a high `s`), so
+/// without this check other encodings of the same signature recover to the same signer.
+/// [`MessageSigner::sign`] always produces this encoding.
+#[must_use]
+pub fn is_canonical(raw: &[u8; 65]) -> bool {
+    matches!(raw[64], 27 | 28) && raw[32..64] <= SECP256K1_HALF_ORDER_BE[..]
+}
+
 /// Recover the EVM signer address from a 65-byte signature over `digest`. Mirrors the
-/// relayer's `recover_signer` so both sides agree on who signed.
+/// relayer's `recover_signer` so both sides agree on who signed, including refusing any
+/// encoding other than the canonical one (see [`is_canonical`]).
 pub fn recover_signer(digest: &B256, raw: &[u8; 65]) -> Result<Address> {
+    anyhow::ensure!(is_canonical(raw), "non-canonical signature encoding");
     let sig: Signature = raw[..]
         .try_into()
         .map_err(|e| anyhow::anyhow!("malformed signature bytes: {e}"))?;
@@ -95,6 +112,40 @@ mod tests {
         let sig = signer.sign(&hash).unwrap();
         let recovered = recover_signer(&hash, &sig).unwrap();
         assert_eq!(recovered, signer.address());
+    }
+
+    #[test]
+    fn only_the_canonical_encoding_recovers() {
+        let signer = MessageSigner::from_seed(&[42u8; 32]).unwrap();
+        let hash = B256::from([0x11u8; 32]);
+        let canonical = signer.sign(&hash).unwrap();
+        assert!(is_canonical(&canonical));
+        assert_eq!(recover_signer(&hash, &canonical).unwrap(), signer.address());
+
+        // `v` as 0/1 instead of 27/28.
+        let mut zero_based = canonical;
+        zero_based[64] -= 27;
+        // The high-`s` twin: s' = n - s with the parity flipped.
+        let mut high_s = canonical;
+        let n = alloy::primitives::U256::from_str_radix(
+            "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+            16,
+        )
+        .unwrap();
+        let s = alloy::primitives::U256::from_be_slice(&canonical[32..64]);
+        high_s[32..64].copy_from_slice(&(n - s).to_be_bytes::<32>());
+        high_s[64] = if canonical[64] == 27 { 28 } else { 27 };
+
+        for twin in [zero_based, high_s] {
+            assert!(!is_canonical(&twin));
+            assert!(recover_signer(&hash, &twin).is_err());
+            // alloy alone would still recover the same signer from it.
+            let parsed: Signature = twin[..].try_into().unwrap();
+            assert_eq!(
+                parsed.recover_address_from_prehash(&hash).unwrap(),
+                signer.address()
+            );
+        }
     }
 
     #[test]
