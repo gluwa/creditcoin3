@@ -17,8 +17,6 @@ updates:
   - package-ecosystem: "docker"
     directories:
       - "/"
-      - "/cc3-indexer"
-      - "/cc3-indexer/postgres"
       - "/proof-gen-api-server"
       - "/scripts/stress-test"
       - "/scripts/usc-audit-automation"
@@ -35,7 +33,6 @@ updates:
   - package-ecosystem: "docker-compose"
     directories:
       - "/"
-      - "/cc3-indexer"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 5
@@ -115,7 +112,6 @@ updates:
   - package-ecosystem: "npm"
     directories:
       - "/attestor/scripts"
-      - "/cc3-indexer"
       - "/checkpoint-verifier"
       - "/cli"
       - "/common/eth/contracts"

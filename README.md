@@ -23,7 +23,7 @@ The following directories correspond to major components:
 
 - `archiver/`: Utility enabling quick and inexpensive construction of USC proofs even for very old transactions
 - `attestor/` and `attestor_zombienet/`: The core cross-chain consensus component of USC
-- `cc3-indexer/`: Indexes Creditcoin transactions and USC event data for easy use in tools and dashboards
+- The indexer lives in [gluwa/attestcoin-indexer](https://github.com/gluwa/attestcoin-indexer); `.github/indexer-ref` pins the commit CI tests against
 - `cli/`: Enables common interactions with Creditcoin and USC systems
 - `pallets/` and `precompiles/`: Custom Creditcoin on-chain functionality, including attestation and USC proof verification
 - `proof-gen-api-server/`: A server which builds the proofs required to use USC readability

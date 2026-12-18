@@ -91,7 +91,7 @@ jobs:
           # Blob ids of every tracked file except those no crate reads: the CLI and indexer
           # (TypeScript), docs, scripts, workflows and Markdown. Crates also read
           # chainspecs/ and common/cc-client/artifacts/ through include_bytes!, which stay in.
-          SOURCES=$(git ls-files -s -- . ':!cli' ':!cc3-indexer' ':!docs' ':!scripts' \
+          SOURCES=$(git ls-files -s -- . ':!cli' ':!docs' ':!scripts' \
             ':!.github' ':!.claude' ':!.cursor' ':!*.md' | sha256sum | cut -c1-40)
           # This workflow sets the build environment (CXXFLAGS, toolchain setup), and it also
           # holds the workspace-opt-level override generation, which the key covers only

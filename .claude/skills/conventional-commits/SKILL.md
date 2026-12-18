@@ -62,7 +62,6 @@ Every header carries a scope, so `git log` shows at a glance which part of the s
 | `common/<crate>` | the crate: `eth`, `cc-client`, `continuity`, `merkle`, `stream_eth`, `stream_cc3` |
 | `primitives/` | `primitives` |
 | `cli/`, `query-cli/` | `cli`, `query-cli` |
-| `cc3-indexer/` | `cc3-indexer` |
 | `.github/workflows/` | the workflow's area: `ci(docker)`, `ci(attestor-network)`, `ci(release)` |
 | dependency bumps | `deps` (Dependabot: `build(deps)`) |
 | release / version bump | `release`: `chore(release): bump version to 3.139.0` |
