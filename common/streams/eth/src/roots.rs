@@ -199,6 +199,11 @@ impl StreamRoots {
         let mut stall = Stall::default();
         let mut roots = tokio::task::JoinSet::<stream_util::RootInfo>::new();
         let mut heap = std::collections::BinaryHeap::with_capacity(max_parallelism);
+        // Hash of the block at `next - 1` as delivered; kept across reconnects so a new
+        // endpoint must continue the same chain (CSUB-2164).
+        let mut prev_hash = None;
+        // A failure that rebuilds the connection, handled once after the `select!`.
+        let mut broken = None;
 
         let backup = config.clone();
         let stop_on_unrecoverable = config.stop_on_unrecoverable;
@@ -229,15 +234,22 @@ impl StreamRoots {
                                             // Since blocks roots are computed in parallel,
                                             // they need to be re-ordered manually
                                             heap.push(std::cmp::Reverse(info));
-                                            while heap
-                                                .peek()
-                                                .is_some_and(|info| info.0.height == next)
+                                            while let Some(linked) =
+                                                pop_linked(&mut heap, next, &mut prev_hash)
                                             {
-                                                next += 1;
-                                                yield heap
-                                                    .pop()
-                                                    .expect("Checked above")
-                                                    .0;
+                                                match linked {
+                                                    Ok(info) => {
+                                                        next += 1;
+                                                        yield info;
+                                                    }
+                                                    Err(err) => {
+                                                        broken = Some(err);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if broken.is_some() {
+                                                break;
                                             }
                                         },
                                         Err(err) => {
@@ -255,6 +267,9 @@ impl StreamRoots {
                                         height: block.number(),
                                         root: eth::simple_merkle_tree(&block).root(),
                                         hash: attestor_primitives::Digest::from(*block.hash()),
+                                        parent_hash: attestor_primitives::Digest::from(
+                                            *block.parent_hash(),
+                                        ),
                                     }
                                 });
                             },
@@ -276,37 +291,7 @@ impl StreamRoots {
                                 unrecoverable_slot.set(err);
                                 return;
                             },
-                            Some(Err(err)) => {
-                                // Regenerate the stream. A block-level error only gets here after
-                                // `retry_block_level` or when no retry can help; anything else is
-                                // taken to be a dead connection.
-                                if stop_on_unrecoverable && err.is_block_level() && stall.record(next) {
-                                    tracing::error!(
-                                        %err,
-                                        height = next,
-                                        "⛔ Eth block keeps failing at the same height; ending the root stream"
-                                    );
-                                    abort_roots(&mut roots).await;
-                                    unrecoverable_slot.set(err);
-                                    return;
-                                }
-                                if err.is_block_level() {
-                                    tracing::error!(
-                                        %err,
-                                        "Eth block cannot be used; rebuilding the connection"
-                                    );
-                                } else {
-                                    tracing::error!(%err, "Eth connection error");
-                                }
-                                heap.clear();
-
-                                abort_roots(&mut roots).await;
-
-                                let (client, stream) = Self::reconnect(&config, next).await;
-
-                                config.client = client;
-                                stream_blocks = stream;
-                            },
+                            Some(Err(err)) => broken = Some(err),
                             None => {
                                 // Eth block stream should never end. If it does this indicates an
                                 // RPC error in which case we need to reconnect.
@@ -330,12 +315,17 @@ impl StreamRoots {
 
                                 // Drain as many roots as possible to deal with sporadic bursts in
                                 // ordering.
-                                while heap
-                                    .peek()
-                                    .is_some_and(|info| info.0.height == next)
-                                {
-                                    next += 1;
-                                    yield heap.pop().expect("Checked above").0;
+                                while let Some(linked) = pop_linked(&mut heap, next, &mut prev_hash) {
+                                    match linked {
+                                        Ok(info) => {
+                                            next += 1;
+                                            yield info;
+                                        }
+                                        Err(err) => {
+                                            broken = Some(err);
+                                            break;
+                                        }
+                                    }
                                 }
                             },
                             Err(err) => {
@@ -345,6 +335,38 @@ impl StreamRoots {
                             }
                         }
                     }
+                }
+
+                if let Some(err) = broken.take() {
+                    // Regenerate the stream, which refetches `next`. A block-level error only
+                    // gets here after `retry_block_level` or when no retry can help, or as a
+                    // parent mismatch; anything else is taken to be a dead connection.
+                    if stop_on_unrecoverable && err.is_block_level() && stall.record(next) {
+                        tracing::error!(
+                            %err,
+                            height = next,
+                            "⛔ Eth block keeps failing at the same height; ending the root stream"
+                        );
+                        abort_roots(&mut roots).await;
+                        unrecoverable_slot.set(err);
+                        return;
+                    }
+                    if err.is_block_level() {
+                        tracing::error!(
+                            %err,
+                            "Eth block cannot be used; rebuilding the connection"
+                        );
+                    } else {
+                        tracing::error!(%err, "Eth connection error");
+                    }
+                    heap.clear();
+
+                    abort_roots(&mut roots).await;
+
+                    let (client, stream) = Self::reconnect(&config, next).await;
+
+                    config.client = client;
+                    stream_blocks = stream;
                 }
             }
         }
@@ -421,6 +443,31 @@ impl stream_util::ChainData<stream_util::RootInfo> for StreamRoots {
         self.unrecoverable.clear();
         Self::with_slot(config, self.unrecoverable.clone()).await
     }
+}
+
+/// Pop the root at `next` off `heap`, if it is there, checking that it builds on the block
+/// delivered before it. Without this an endpoint that switched forks would have its roots
+/// chained onto the previous fork's digest. The first block of a run has nothing to link to.
+fn pop_linked(
+    heap: &mut std::collections::BinaryHeap<std::cmp::Reverse<stream_util::RootInfo>>,
+    next: attestor_primitives::Height,
+    prev_hash: &mut Option<attestor_primitives::Digest>,
+) -> Option<Result<stream_util::RootInfo, Error>> {
+    if heap.peek()?.0.height != next {
+        return None;
+    }
+    let info = heap.pop().expect("Checked above").0;
+    if let Some(expected) = *prev_hash {
+        if info.parent_hash != expected {
+            return Some(Err(Error::ParentMismatch {
+                height: info.height,
+                parent_hash: info.parent_hash,
+                expected,
+            }));
+        }
+    }
+    *prev_hash = Some(info.hash);
+    Some(Ok(info))
 }
 
 /// Cancel every pending root computation and wait for the tasks to finish, re-raising a panic
@@ -1384,5 +1431,66 @@ mod tests {
             .expect("written through the clone");
         assert!(ended_by.is_unrecoverable());
         assert!(slot.take().is_none(), "taking empties it for every holder");
+    }
+
+    fn block(height: u64, hash: u64, parent: u64) -> stream_util::RootInfo {
+        stream_util::RootInfo {
+            height,
+            hash: attestor_primitives::Digest::from_low_u64_be(hash),
+            parent_hash: attestor_primitives::Digest::from_low_u64_be(parent),
+            ..Default::default()
+        }
+    }
+
+    fn heap_of(
+        blocks: Vec<stream_util::RootInfo>,
+    ) -> std::collections::BinaryHeap<std::cmp::Reverse<stream_util::RootInfo>> {
+        blocks.into_iter().map(std::cmp::Reverse).collect()
+    }
+
+    #[test]
+    fn a_linked_chain_is_delivered_in_order() {
+        // Out of order, as the parallel root computations finish.
+        let mut heap = heap_of(vec![
+            block(12, 0xc, 0xb),
+            block(10, 0xa, 0x9),
+            block(11, 0xb, 0xa),
+        ]);
+        let mut prev_hash = None;
+        let mut next = 10;
+        while let Some(linked) = pop_linked(&mut heap, next, &mut prev_hash) {
+            assert_eq!(linked.expect("linked").height, next);
+            next += 1;
+        }
+        assert_eq!(next, 13);
+        assert_eq!(
+            prev_hash,
+            Some(attestor_primitives::Digest::from_low_u64_be(0xc))
+        );
+    }
+
+    #[test]
+    fn a_root_waits_for_its_height() {
+        let mut heap = heap_of(vec![block(11, 0xb, 0xa)]);
+        assert!(pop_linked(&mut heap, 10, &mut None).is_none());
+        assert_eq!(heap.len(), 1);
+    }
+
+    #[test]
+    fn a_block_from_another_fork_is_not_delivered() {
+        // Block 10 was delivered; the endpoint then serves an 11 that builds on a different 10.
+        let mut prev_hash = Some(attestor_primitives::Digest::from_low_u64_be(0xa));
+        let mut heap = heap_of(vec![block(11, 0xb, 0xf)]);
+        let err = pop_linked(&mut heap, 11, &mut prev_hash)
+            .expect("height 11 is ready")
+            .expect_err("does not link to block 10");
+        assert!(matches!(err, Error::ParentMismatch { height: 11, .. }));
+        // Counts towards the stall limit, so a persistent mismatch ends the stream.
+        assert!(err.is_block_level() && !err.is_unrecoverable());
+        assert_eq!(
+            prev_hash,
+            Some(attestor_primitives::Digest::from_low_u64_be(0xa)),
+            "the refetch must still link to the block already delivered"
+        );
     }
 }

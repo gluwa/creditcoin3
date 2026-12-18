@@ -481,6 +481,7 @@ pub struct OrderedBlock {
     chain_id: u64,
     number: u64,
     hash: BlockHash,
+    parent_hash: BlockHash,
     items: Vec<TxRx>,
 }
 
@@ -657,6 +658,7 @@ impl OrderedBlock {
                 chain_id,
                 number: expected_number,
                 hash,
+                parent_hash: block.header.parent_hash,
                 items: vec![],
             });
         }
@@ -730,6 +732,7 @@ impl OrderedBlock {
             chain_id,
             number: expected_number,
             hash,
+            parent_hash: block.header.parent_hash,
             items,
         })
     }
@@ -741,6 +744,9 @@ impl OrderedBlock {
     }
     pub fn hash(&self) -> BlockHash {
         self.hash
+    }
+    pub fn parent_hash(&self) -> BlockHash {
+        self.parent_hash
     }
     pub fn items(&self) -> &[TxRx] {
         &self.items[..]

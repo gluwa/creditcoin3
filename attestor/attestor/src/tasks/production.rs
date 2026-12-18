@@ -146,6 +146,7 @@ pub async fn run(
                         height: genesis,
                         root: eth::simple_merkle_tree(&block).root(),
                         hash: attestor_primitives::Digest::from(*block.hash()),
+                        parent_hash: attestor_primitives::Digest::from(*block.parent_hash()),
                     };
                     let genesis_att = stream_attestation.generate_attestation_genesis(root_info);
                     emit_local(&shared, &genesis_att).await;

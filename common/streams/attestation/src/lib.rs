@@ -244,7 +244,9 @@ impl StreamAttestation {
     /// Generates an attestation with no previous digest.
     pub fn generate_attestation_genesis(
         &self,
-        stream_util::RootInfo { height, root, hash }: stream_util::RootInfo,
+        stream_util::RootInfo {
+            height, root, hash, ..
+        }: stream_util::RootInfo,
     ) -> Attestation {
         self.sign_attestation(
             attestor_primitives::AttestationData::new(self.chain_key, height, hash, root, None),
@@ -275,7 +277,9 @@ impl StreamAttestation {
 
         let index = target as usize - block_first as usize;
 
-        let stream_util::RootInfo { height, root, hash } = self.cache[index];
+        let stream_util::RootInfo {
+            height, root, hash, ..
+        } = self.cache[index];
 
         assert_eq!(height, target, "Attestation height mismatch");
 
