@@ -11,13 +11,14 @@
 //!   or from a signer outside *our view* of the active set (which may simply lag the on-chain
 //!   EOAValidator — set-membership is state-dependent, not provable message invalidity, and
 //!   Rejecting it would P4-graylist honest attestors under set-refresh lag): don't count, don't
-//!   propagate, but don't penalise the sender.
+//!   propagate, but don't penalise the sender. A vote whose advertised signer is outside our
+//!   view returns [`Acceptance::NonMember`] instead, so the p2p task can charge the relaying peer.
 //! * **Accept** — valid, authorized, chain-seen, newly counted. `reached_threshold` is true exactly
 //!   on the transition that meets 2N/3+1.
 
 use std::time::Instant;
 
-use alloy::primitives::B256;
+use alloy::primitives::{Address, B256};
 
 use write_ability::envelope::MessageVote;
 
@@ -33,6 +34,9 @@ pub enum Acceptance {
         message_id: B256,
     },
     Ignore,
+    /// Ignore, because the advertised signer is outside our view of the attestor set. Decided
+    /// before signature recovery; the caller charges the relaying peer for it.
+    NonMember,
     Reject,
 }
 
@@ -59,6 +63,20 @@ pub fn validate_and_count(
         return Acceptance::Reject;
     }
 
+    // Screen on the advertised signer before paying for recovery: a non-member vote is dropped for
+    // the cost of a set lookup. A vote that names a member is still recovered below, and a forged
+    // `signer` there is Rejected. Ignore, NOT Reject, for a non-member: `active_set` is our locally
+    // polled view of the on-chain EOAValidator set (30s cadence). Under set-refresh lag an honest,
+    // just-added attestor would otherwise collect P4 penalties (~10 min graylist; scores retained
+    // across disconnects). No per-vote log: anyone on the topic can send these.
+    if !state
+        .active_set
+        .read()
+        .contains(&Address::from(vote.signer))
+    {
+        return Acceptance::NonMember;
+    }
+
     let message_id = B256::from(vote.message_id);
 
     // Without a resolved EIP-712 domain there is no digest to recover against. Ignore rather than
@@ -68,8 +86,8 @@ pub fn validate_and_count(
         return Acceptance::Ignore;
     };
 
-    // Recover the signer from the signature and require it to match the advertised `signer` field
-    // and to be in the active attestor set. Recovering first stops a forged `signer` being trusted.
+    // Recover the signer from the signature and require it to match the advertised `signer` field,
+    // already screened for set membership above, so a forged `signer` is never trusted.
     let recovered = match recover_signer(&domain.digest(message_id), &vote.signature) {
         Ok(addr) => addr,
         Err(err) => {
@@ -80,15 +98,6 @@ pub fn validate_and_count(
     if recovered.into_array() != vote.signer {
         tracing::warn!("🔏 message-vote signer mismatch — rejecting");
         return Acceptance::Reject;
-    }
-    if !state.active_set.read().contains(&recovered) {
-        // Ignore, NOT Reject: `active_set` is our locally polled view of the on-chain
-        // EOAValidator set (30s cadence). Under set-refresh lag an honest, just-added attestor
-        // would otherwise collect P4 penalties (~10 min graylist; scores retained across
-        // disconnects) — the same class as the block-vote verdicts fixed on attestor_v2.
-        // Reject stays reserved for provable invalidity above.
-        tracing::warn!(signer = %recovered, "👤 message vote from non-attestor — dropping");
-        return Acceptance::Ignore;
     }
 
     // Chain-first allowlist + dedup live in the aggregator.
@@ -217,7 +226,31 @@ mod tests {
         // Ignore (not Reject): the set view may just be lagging the chain — see ingest doc.
         assert_eq!(
             validate_and_count(&state, CHAIN_KEY, &bytes),
-            Acceptance::Ignore
+            Acceptance::NonMember
+        );
+    }
+
+    #[test]
+    fn non_member_vote_is_dropped_before_signature_recovery() {
+        let attestor = MessageSigner::from_seed(&[1u8; 32]).unwrap();
+        let outsider = MessageSigner::from_seed(&[2u8; 32]).unwrap();
+        let state = state_with(&[&attestor], 1);
+        let hash = B256::from([0xABu8; 32]);
+        state.aggregator.lock().note_indexed(hash.0, Instant::now());
+
+        // An unrecoverable signature: recovery would Reject it, so NonMember proves the screen
+        // decided first.
+        let mut vote = signed_vote(&outsider, hash);
+        vote.signature = [0xFF; 65];
+        assert_eq!(
+            validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
+            Acceptance::NonMember
+        );
+        // The same bytes claiming a member's address do reach recovery, and are Rejected.
+        vote.signer = attestor.address().into_array();
+        assert_eq!(
+            validate_and_count(&state, CHAIN_KEY, &vote.encode_bytes()),
+            Acceptance::Reject
         );
     }
 

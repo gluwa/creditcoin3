@@ -805,6 +805,9 @@ impl<S> tracing_subscriber::layer::Filter<S> for SuppressAlloyDeadlineExceeded {
     }
 }
 
+/// Hourly JSON log files kept in the log directory: two days.
+const LOG_FILES_KEPT: usize = 48;
+
 #[tokio::main()]
 async fn main() -> anyhow::Result<()> {
     use tracing_subscriber::filter::FilterExt as _;
@@ -858,10 +861,15 @@ async fn main() -> anyhow::Result<()> {
         .with_target("cc_client", tracing::Level::TRACE)
         .with_target("alloy", tracing::Level::WARN)
         .with_target("subxt", tracing::Level::DEBUG);
-    let (appender, _guard) = tracing_appender::non_blocking(tracing_appender::rolling::hourly(
-        args.logs,
-        format!("attestor-{}.json", args.name),
-    ));
+    // Hourly files, capped: the file layer records at TRACE, so an uncapped directory grows
+    // without bound.
+    let appender = tracing_appender::rolling::RollingFileAppender::builder()
+        .rotation(tracing_appender::rolling::Rotation::HOURLY)
+        .filename_prefix(format!("attestor-{}.json", args.name))
+        .max_log_files(LOG_FILES_KEPT)
+        .build(&args.logs)
+        .map_err(|e| anyhow::anyhow!("cannot open the log directory {:?}: {e}", args.logs))?;
+    let (appender, _guard) = tracing_appender::non_blocking(appender);
     let logfile = tracing_subscriber::fmt::layer()
         .json()
         .with_target(true)
