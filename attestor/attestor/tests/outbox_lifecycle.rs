@@ -577,6 +577,31 @@ async fn oversized_logs_from_an_unregistered_contract_never_stall_the_scan() {
 }
 
 #[tokio::test]
+async fn decoy_logs_cost_no_historical_calls() {
+    // Decoys from an unregistered contract in every scanned block used to cost a
+    // registry lookup and an `isActiveOutbox` call per block before the genuine message was signed.
+    async fn history_calls(logs: Vec<Log>) -> usize {
+        let rpc = Rpc::new(logs).await;
+        let mut cursor = 100;
+        let found = poll(&rpc, &mut cursor).await.unwrap();
+        assert_eq!(
+            found.iter().map(|m| m.message_id[0]).collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(cursor, 140);
+        let calls = rpc.state.lock().unwrap().calls.clone();
+        methods(&calls, "eth_call").len()
+    }
+    let genuine = message(A, 119, 1);
+    let decoys = (101..140).flat_map(|block| [message(ROGUE, block, 9), message(ROGUE, block, 8)]);
+    assert_eq!(
+        history_calls(decoys.chain([genuine.clone()]).collect()).await,
+        history_calls(vec![genuine]).await,
+        "decoys must not add a single historical eth_call"
+    );
+}
+
+#[tokio::test]
 async fn a_receipt_too_big_to_serve_is_skipped_instead_of_stalling_its_block() {
     // A dense block forces the receipt fallback, and one receipt is refused as too big. The rest
     // of the block is still indexed and the cursor moves on.
