@@ -95,6 +95,14 @@ macro_rules! log_covered_failure {
 pub enum Error {
     #[error("Failed to get block {0}")]
     FailedToGetBlock(u64),
+    /// Every endpoint that answered the last fetch sweep of this block timed out. Counted as
+    /// block-level so a block one endpoint never serves hits the stall limit instead of
+    /// reconnecting forever.
+    #[error("every RPC endpoint timed out fetching block {0}")]
+    FetchTimeout(u64),
+    /// One provider call hit its deadline. A transport failure, like a dead connection.
+    #[error("provider call timed out after {0:?}")]
+    Timeout(std::time::Duration),
     #[error("Failed to get receipts {0}")]
     FailedToGetReceipts(u64),
     #[error(
@@ -325,6 +333,21 @@ impl Error {
         )
     }
 
+    /// True when one provider call hit a deadline: the block fetch's own ([`Error::Timeout`]) or
+    /// the HTTP transport's request timeout, whichever fired first. A connect timeout is not one:
+    /// the endpoint is unreachable, which a reconnect may fix.
+    pub fn is_timeout(&self) -> bool {
+        use alloy::transports::RpcError;
+        match self {
+            Error::Timeout(_) => true,
+            // The HTTP transport's own request deadline, which can fire before ours.
+            Error::EthError(RpcError::Transport(TransportErrorKind::Custom(err))) => err
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_timeout() && !e.is_connect()),
+            _ => false,
+        }
+    }
+
     /// True when an HTTP reply was dropped for exceeding [`BlockLimits::max_response_bytes`]. The endpoint
     /// answered, so another one may serve it. Not a block-payload inconsistency: the cap applies
     /// to every HTTP call, not only block fetches.
@@ -345,7 +368,7 @@ impl Error {
             || self.is_unrecoverable()
             || matches!(
                 self,
-                Error::FailedToGetBlock(_) | Error::FailedToGetReceipts(_)
+                Error::FailedToGetBlock(_) | Error::FailedToGetReceipts(_) | Error::FetchTimeout(_)
             )
     }
 
@@ -1390,9 +1413,7 @@ async fn timed<T>(
     match tokio::time::timeout(timeout, call.into_future()).await {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(Error::from(e)),
-        Err(_) => Err(Error::ClientError(anyhow::anyhow!(
-            "provider call timed out after {timeout:?}"
-        ))),
+        Err(_) => Err(Error::Timeout(timeout)),
     }
 }
 
@@ -1478,6 +1499,8 @@ pub struct Client {
     /// answers) would hang the lookup, and with it the tip stream that awaits it inline, forever.
     /// Generous: it only has to beat a hang, not a slow answer.
     call_timeout: std::time::Duration,
+    /// Upper bound on each provider call of a block fetch. See [`DEFAULT_BLOCK_FETCH_TIMEOUT`].
+    block_fetch_timeout: std::time::Duration,
     /// Every fallback URL as configured, including ones that were unreachable when dialled.
     /// [`Client::reconnect`] re-dials from this list, so a backup that was down at startup is
     /// picked up on the next repair instead of being forgotten for the life of the process.
@@ -1500,6 +1523,10 @@ pub const DEFAULT_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// at all, so a server that accepts the connection and never answers keeps the request (and
 /// every caller waiting on it) pending forever.
 const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Default deadline on each RPC call of a block fetch, over any transport, so a provider that
+/// never answers cannot stall the fetch. Matches [`HTTP_REQUEST_TIMEOUT`], which still bounds
+/// each call on an HTTP endpoint, so a longer deadline only takes effect on websockets.
+pub const DEFAULT_BLOCK_FETCH_TIMEOUT: std::time::Duration = HTTP_REQUEST_TIMEOUT;
 /// TCP/TLS connect deadline on the HTTP transport.
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Default bound on re-dialling the primary in [`Client::reconnect`].
@@ -1721,6 +1748,7 @@ impl Client {
             family: ChainFamily::default(),
             mem_cache: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
+            block_fetch_timeout: DEFAULT_BLOCK_FETCH_TIMEOUT,
             fallback_urls: Vec::new(),
             pacer: std::sync::Arc::new(pacer::Pacer::unlimited()),
             fetch_mode: BlockFetchMode::default(),
@@ -1867,6 +1895,7 @@ impl Client {
             family: ChainFamily::default(),
             mem_cache: None,
             call_timeout: DEFAULT_CALL_TIMEOUT,
+            block_fetch_timeout: DEFAULT_BLOCK_FETCH_TIMEOUT,
             fallback_urls: fallback_urls.to_vec(),
             pacer: std::sync::Arc::new(pacer::Pacer::unlimited()),
             fetch_mode: BlockFetchMode::default(),
@@ -2058,6 +2087,12 @@ impl Client {
     /// Override the per-call timeout used by the tag lookup. See [`DEFAULT_CALL_TIMEOUT`].
     pub fn with_call_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.call_timeout = timeout;
+        self
+    }
+
+    /// Override the per-call deadline of block fetches. See [`DEFAULT_BLOCK_FETCH_TIMEOUT`].
+    pub fn with_block_fetch_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.block_fetch_timeout = timeout;
         self
     }
 
@@ -2358,11 +2393,19 @@ impl Client {
             // classification at the API layer — falling back to the last transport error and
             // then a generic "not found". Earlier per-provider failures were already emitted
             // at warn/debug inside the loop, so we don't re-log them here to avoid spam.
+            let all_timed_out = payload_inconsistent_errs.is_empty()
+                && !transport_errs.is_empty()
+                && transport_errs.iter().all(|(_, e)| e.is_timeout());
             let err = payload_inconsistent_errs
                 .pop()
                 .map(|(_, e)| e)
                 .or_else(|| transport_errs.pop().map(|(_, e)| e))
                 .unwrap_or(Error::FailedToGetBlock(number));
+            let err = if all_timed_out {
+                Error::FetchTimeout(number)
+            } else {
+                err
+            };
 
             // Endpoints that can never serve this block are not the propagated error (another
             // endpoint failed only transiently, so a retry may still work), but they are often
@@ -2418,18 +2461,21 @@ impl Client {
         let block_id = BlockId::Number(BlockNumberOrTag::Number(number));
         let block_fut = async {
             self.pacer.acquire().await;
-            provider
-                .get_block(block_id)
-                .full()
-                .await?
-                .ok_or(Error::FailedToGetBlock(number))
+            timed(
+                self.block_fetch_timeout,
+                provider.get_block(block_id).full(),
+            )
+            .await?
+            .ok_or(Error::FailedToGetBlock(number))
         };
         let receipts_fut = async {
             self.pacer.acquire().await;
-            provider
-                .get_block_receipts(block_id)
-                .await?
-                .ok_or(Error::FailedToGetReceipts(number))
+            timed(
+                self.block_fetch_timeout,
+                provider.get_block_receipts(block_id),
+            )
+            .await?
+            .ok_or(Error::FailedToGetReceipts(number))
         };
         let (block, receipts) = tokio::try_join!(block_fut, receipts_fut)?;
         Ok((block, receipts))
@@ -2472,16 +2518,22 @@ impl Client {
         number: u64,
     ) -> Result<(AnyRpcBlock, Vec<AnyTransactionReceipt>), Error> {
         self.pacer.acquire().await;
-        let raw_block = provider
-            .debug_get_raw_block(BlockId::Number(BlockNumberOrTag::Number(number)))
-            .await?;
+        let raw_block = timed(
+            self.block_fetch_timeout,
+            provider.debug_get_raw_block(BlockId::Number(BlockNumberOrTag::Number(number))),
+        )
+        .await?;
         if raw_block.is_empty() {
             return Err(Error::FailedToGetBlock(number));
         }
         let hash = header_hash_from_raw_block(&raw_block)
             .map_err(|e| Error::RawBlockDecode(number, e.to_string()))?;
         self.pacer.acquire().await;
-        let raw_receipts = provider.debug_get_raw_receipts(BlockId::hash(hash)).await?;
+        let raw_receipts = timed(
+            self.block_fetch_timeout,
+            provider.debug_get_raw_receipts(BlockId::hash(hash)),
+        )
+        .await?;
         run_blocking("raw block decode", move || {
             rpc_block_from_raw(number, &raw_block, &raw_receipts).map(|(block, receipts)| {
                 (
@@ -4150,6 +4202,52 @@ mod chain_family_block_tests {
 mod error_classification_tests {
     use super::*;
 
+    /// The HTTP transport's own request timeout counts as a timeout too, so a silent HTTP
+    /// endpoint whose request deadline fires before the block fetch's still ends in
+    /// `FetchTimeout`.
+    #[tokio::test]
+    async fn an_http_request_timeout_is_a_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accept and hold the connection without answering.
+        let _held = tokio::spawn(async move { listener.accept().await });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let reqwest_err = client
+            .post(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(reqwest_err.is_timeout());
+
+        let err = Error::from(transport_err_without_url(reqwest_err));
+        assert!(err.is_timeout(), "{err}");
+        assert!(Error::Timeout(std::time::Duration::from_secs(1)).is_timeout());
+        assert!(!Error::FailedToGetBlock(1).is_timeout());
+    }
+
+    /// An endpoint that cannot be reached is a connection failure, not a fetch timeout, even
+    /// when the connect attempt itself times out: the sweep must reconnect, not count a stall.
+    #[tokio::test]
+    async fn an_http_connect_failure_is_not_a_timeout() {
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(100))
+            .build()
+            .unwrap();
+        // Non-routable: the connect either times out or fails at once, depending on the host.
+        let reqwest_err = client
+            .post("http://10.255.255.1:9")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(reqwest_err.is_connect(), "{reqwest_err:?}");
+
+        let err = Error::from(transport_err_without_url(reqwest_err));
+        assert!(!err.is_timeout(), "{err}");
+    }
+
     #[test]
     fn unsupported_block_tag_is_recognised_through_anyhow_context() {
         let err = anyhow::Error::from(Error::FailedToGetBlockByTag(BlockTag::Safe))
@@ -5061,6 +5159,8 @@ mod raw_rlp_tests {
         assert!(Error::FailedToGetReceipts(1).is_block_level());
         assert!(Error::BlockHeaderRootsMismatch(1).is_block_level());
         assert!(Error::RawBlockDecode(1, String::new()).is_block_level());
+        assert!(Error::FetchTimeout(1).is_block_level());
+        assert!(!Error::Timeout(std::time::Duration::from_secs(1)).is_block_level());
         assert!(!Error::ClientError(anyhow::anyhow!("timed out")).is_block_level());
         assert!(!Error::NoWalletConfigured.is_block_level());
         assert!(!Error::ChainIdChanged {

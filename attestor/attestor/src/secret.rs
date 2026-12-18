@@ -19,6 +19,9 @@ pub struct Config {
     /// Interval of the `eth_blockNumber` head poll. The only head source over an HTTP eth-url.
     #[default(stream::eth::roots::DEFAULT_HEAD_POLL_INTERVAL)]
     pub(crate) eth_head_poll_interval: std::time::Duration,
+    /// Deadline on each RPC call of a source-chain block fetch.
+    #[default(eth::DEFAULT_BLOCK_FETCH_TIMEOUT)]
+    pub(crate) eth_block_fetch_timeout: std::time::Duration,
 }
 
 /// Secret used for the attestor identity: BIP39 mnemonic or raw 32-byte seed as hex.
