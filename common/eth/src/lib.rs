@@ -333,6 +333,20 @@ impl Error {
         )
     }
 
+    /// True when one provider call hit a deadline: the block fetch's own ([`Error::Timeout`]) or
+    /// the HTTP transport's request timeout, whichever fired first.
+    pub fn is_timeout(&self) -> bool {
+        use alloy::transports::RpcError;
+        match self {
+            Error::Timeout(_) => true,
+            // The HTTP transport's own request deadline, which can fire before ours.
+            Error::EthError(RpcError::Transport(TransportErrorKind::Custom(err))) => err
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout),
+            _ => false,
+        }
+    }
+
     /// True when an HTTP reply was dropped for exceeding [`BlockLimits::max_response_bytes`]. The endpoint
     /// answered, so another one may serve it. Not a block-payload inconsistency: the cap applies
     /// to every HTTP call, not only block fetches.
@@ -1509,7 +1523,8 @@ pub const DEFAULT_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// every caller waiting on it) pending forever.
 const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Default deadline on each RPC call of a block fetch, over any transport, so a provider that
-/// never answers cannot stall the fetch. Matches [`HTTP_REQUEST_TIMEOUT`].
+/// never answers cannot stall the fetch. Matches [`HTTP_REQUEST_TIMEOUT`], which still bounds
+/// each call on an HTTP endpoint, so a longer deadline only takes effect on websockets.
 pub const DEFAULT_BLOCK_FETCH_TIMEOUT: std::time::Duration = HTTP_REQUEST_TIMEOUT;
 /// TCP/TLS connect deadline on the HTTP transport.
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -2379,9 +2394,7 @@ impl Client {
             // at warn/debug inside the loop, so we don't re-log them here to avoid spam.
             let all_timed_out = payload_inconsistent_errs.is_empty()
                 && !transport_errs.is_empty()
-                && transport_errs
-                    .iter()
-                    .all(|(_, e)| matches!(e, Error::Timeout(_)));
+                && transport_errs.iter().all(|(_, e)| e.is_timeout());
             let err = payload_inconsistent_errs
                 .pop()
                 .map(|(_, e)| e)
@@ -4187,6 +4200,32 @@ mod chain_family_block_tests {
 #[cfg(test)]
 mod error_classification_tests {
     use super::*;
+
+    /// The HTTP transport's own request timeout counts as a timeout too, so a silent HTTP
+    /// endpoint whose request deadline fires before the block fetch's still ends in
+    /// `FetchTimeout`.
+    #[tokio::test]
+    async fn an_http_request_timeout_is_a_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accept and hold the connection without answering.
+        let _held = tokio::spawn(async move { listener.accept().await });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let reqwest_err = client
+            .post(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(reqwest_err.is_timeout());
+
+        let err = Error::from(transport_err_without_url(reqwest_err));
+        assert!(err.is_timeout(), "{err}");
+        assert!(Error::Timeout(std::time::Duration::from_secs(1)).is_timeout());
+        assert!(!Error::FailedToGetBlock(1).is_timeout());
+    }
 
     #[test]
     fn unsupported_block_tag_is_recognised_through_anyhow_context() {

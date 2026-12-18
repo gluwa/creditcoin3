@@ -383,7 +383,9 @@ impl Config {
                         "Deadline in seconds on each Eth RPC call of a block fetch. A call that \
                         misses it fails over to the next endpoint; a block no endpoint serves in \
                         time is retried and, if that persists, stops the attestor. Raise it for \
-                        slow archive providers. Defaults to 60",
+                        slow archive providers. HTTP endpoints also keep their own 60 s request \
+                        limit, so a value above 60 only takes effect on websocket endpoints. \
+                        Defaults to 60",
                     )
                     .env("ATTESTOR_ETH_BLOCK_FETCH_TIMEOUT_SECS")
                     .required(false)
