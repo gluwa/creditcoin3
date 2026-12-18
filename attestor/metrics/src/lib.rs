@@ -378,6 +378,7 @@ impl Metrics {
         for failed_state in [
             labels::FailedState::BalanceFetch,
             labels::FailedState::UnknownAttestorVotes,
+            labels::FailedState::RepublishedVotes,
         ] {
             drop(
                 metrics
@@ -662,6 +663,17 @@ impl Metrics {
             .inc();
     }
 
+    /// Count a gossiped copy of a vote we already hold, published by a peer other than its
+    /// attestor's and so not relayed. Counted rather than logged: anyone can re-publish a vote.
+    pub fn increase_republished_vote_count(&self) {
+        self.0
+            .metrics_error
+            .get_or_create(&labels::LabelFailedState {
+                failed_state: labels::FailedState::RepublishedVotes,
+            })
+            .inc();
+    }
+
     /// Count a failed or timed-out attestor balance read.
     pub fn increase_balance_fetch_failure_count(&self) {
         self.0
@@ -791,6 +803,8 @@ mod labels {
         BalanceFetch,
         /// A gossiped vote dropped because no BLS key is known for the attestor it names.
         UnknownAttestorVotes,
+        /// A gossiped copy of a held vote, published by a peer other than its attestor's.
+        RepublishedVotes,
     }
 
     #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -870,5 +884,18 @@ mod tests {
         metrics.increase_unknown_attestor_vote_count();
         let encoded = metrics.encode();
         assert!(encoded.contains(&format!("{dropped} 2\n")), "{encoded}");
+    }
+
+    #[test]
+    fn republished_votes_start_at_zero_and_count() {
+        let metrics = metrics();
+        let series = "failed_states_total{failed_state=\"RepublishedVotes\"}";
+
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{series} 0\n")), "{encoded}");
+
+        metrics.increase_republished_vote_count();
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{series} 1\n")), "{encoded}");
     }
 }
