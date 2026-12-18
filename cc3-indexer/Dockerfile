@@ -4,6 +4,10 @@ FROM subquerynetwork/subql-node-substrate:v6.5.0@sha256:075d88582f47cea766496734
 # Switch to root user to install system dependencies
 USER root
 
+# Base image ships Node 26.13.0, vulnerable to CVE-2026-143945 (JSON.parse UAF); patched in 26.15.1.
+# shortcut: drop this override once an upstream subql-node-substrate image ships Node >= 26.15.1.
+COPY --from=node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 /usr/local/bin/node /usr/local/bin/node
+
 # Install Python and build tools using apk (Alpine Linux package manager)
 RUN apk add --no-cache \
     python3 \
