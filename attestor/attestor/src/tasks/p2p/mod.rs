@@ -69,6 +69,10 @@ const NON_MEMBER_VOTE_BURST: f64 = 256.0;
 /// Steady rate at which a neighbour's [`NON_MEMBER_VOTE_BURST`] budget refills.
 const NON_MEMBER_VOTE_REFILL_PER_SEC: f64 = 8.0;
 
+/// After an eviction, how long further spent votes from the same peer are taken to be what was
+/// already queued on its closing connections rather than a new flood.
+const EVICTION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Peers tracked by [`NonMemberVoteBudget`] before entries whose budget has refilled are dropped.
 const NON_MEMBER_VOTE_TRACKED_PEERS: usize = 1024;
 
@@ -82,9 +86,9 @@ struct NonMemberVoteBudget(std::collections::HashMap<libp2p::PeerId, PeerVoteBud
 struct PeerVoteBudget {
     tokens: f64,
     at: Instant,
-    /// Evicted and not reconnected since: further spent votes are what was already queued on the
-    /// closing connection, not a new flood.
-    evicted: bool,
+    /// When the peer was last evicted. Within [`EVICTION_GRACE`] after it, further spent votes are
+    /// what was already queued on the closing connections, not a new flood.
+    evicted_at: Option<Instant>,
 }
 
 impl NonMemberVoteBudget {
@@ -102,7 +106,7 @@ impl NonMemberVoteBudget {
         let b = self.0.entry(peer).or_insert(PeerVoteBudget {
             tokens: NON_MEMBER_VOTE_BURST,
             at: now,
-            evicted: false,
+            evicted_at: None,
         });
         b.tokens = Self::refilled(b.tokens, b.at, now);
         b.at = now;
@@ -114,21 +118,21 @@ impl NonMemberVoteBudget {
         }
     }
 
-    /// Records that `peer` was evicted; returns false if it already was and has not reconnected.
-    fn mark_evicted(&mut self, peer: &libp2p::PeerId) -> bool {
-        self.0
-            .get_mut(peer)
-            .is_some_and(|b| !std::mem::replace(&mut b.evicted, true))
-    }
-
-    /// `peer`'s last connection closed: a flood over a later connection is a new eviction. Its
-    /// budget is kept. Cleared on the last close rather than on a new connection, because a
-    /// connection established while the evicted one is still closing would otherwise let the
-    /// messages queued on the closing one count as a second flood.
-    fn disconnected(&mut self, peer: &libp2p::PeerId) {
-        if let Some(b) = self.0.get_mut(peer) {
-            b.evicted = false;
+    /// Records that `peer` is evicted at `now`; returns false if it already was within
+    /// [`EVICTION_GRACE`], so what was queued on the closing connections is not a second eviction.
+    /// Time-based rather than tied to connection events: a reconnect racing the close must neither
+    /// reopen the guard early nor hold it shut.
+    fn mark_evicted(&mut self, peer: &libp2p::PeerId, now: Instant) -> bool {
+        let Some(b) = self.0.get_mut(peer) else {
+            return false;
+        };
+        if b.evicted_at
+            .is_some_and(|at| now.saturating_duration_since(at) < EVICTION_GRACE)
+        {
+            return false;
         }
+        b.evicted_at = Some(now);
+        true
     }
 }
 
@@ -1184,7 +1188,6 @@ async fn handle_swarm(
             tracing::warn!(%peer_id, "🚫 peer does not support gossipsub");
         }
         SwarmEvent::ConnectionClosed {
-            peer_id,
             connection_id,
             num_established,
             ..
@@ -1198,9 +1201,6 @@ async fn handle_swarm(
             if num_established == 0 {
                 shared.metrics.note_peer_disconnected();
                 shared.health.note_peer_disconnected();
-                // Every connection the eviction closed is gone, and with it anything queued on
-                // them: a flood after this comes over a new connection and is a new eviction.
-                non_member_votes.disconnected(&peer_id);
             }
             ping_failures.remove(&connection_id);
             // The mesh hint (`can_broadcast`) is recomputed in the run loop after every event —
@@ -1783,7 +1783,7 @@ fn charge_non_member_vote(
 ) -> bool {
     if swarm.behaviour().admission.is_reserved(&peer)
         || budget.spend(peer, now)
-        || !budget.mark_evicted(&peer)
+        || !budget.mark_evicted(&peer, now)
     {
         return false;
     }
@@ -3752,10 +3752,14 @@ mod tests {
             "queued messages after an eviction are not a second eviction"
         );
 
-        // Reconnecting does not buy a new burst: once the evicted connections have closed, the
-        // next non-member vote over a new one evicts again.
-        budget.disconnected(&flooder);
-        assert!(charge_non_member_vote(&mut swarm, &mut budget, flooder, t0));
+        // A reconnect does not buy a new burst: once the grace for queued messages has passed,
+        // the flooder's next vote over budget evicts it again (the refill since then is spent
+        // first).
+        let later = t0 + super::EVICTION_GRACE;
+        let again = (0..NON_MEMBER_VOTE_BURST as usize)
+            .filter(|_| charge_non_member_vote(&mut swarm, &mut budget, flooder, later))
+            .count();
+        assert_eq!(again, 1);
         assert!(routing_addrs_of(&mut swarm, &flooder).is_empty());
         assert!(!routing_addrs_of(&mut swarm, &member).is_empty());
         assert!(swarm.behaviour().admission.is_reserved(&member));
