@@ -393,6 +393,8 @@ impl Metrics {
         for failed_state in [
             labels::FailedState::BalanceFetch,
             labels::FailedState::UnknownAttestorVotes,
+            labels::FailedState::NonMemberMessageVotes,
+            labels::FailedState::NonMemberMessageVoteFlood,
         ] {
             drop(
                 metrics
@@ -711,6 +713,27 @@ impl Metrics {
             .inc();
     }
 
+    /// Count a gossiped message vote dropped because its signer is outside our view of the
+    /// attestor set. Counted rather than logged per vote: anyone on the topic can send them.
+    pub fn increase_non_member_message_vote_count(&self) {
+        self.0
+            .metrics_error
+            .get_or_create(&labels::LabelFailedState {
+                failed_state: labels::FailedState::NonMemberMessageVotes,
+            })
+            .inc();
+    }
+
+    /// Count a peer disconnected for relaying more non-member message votes than its budget.
+    pub fn increase_non_member_message_vote_flood_count(&self) {
+        self.0
+            .metrics_error
+            .get_or_create(&labels::LabelFailedState {
+                failed_state: labels::FailedState::NonMemberMessageVoteFlood,
+            })
+            .inc();
+    }
+
     /// Count a failed or timed-out attestor balance read.
     pub fn increase_balance_fetch_failure_count(&self) {
         self.0
@@ -845,6 +868,10 @@ mod labels {
         BalanceFetch,
         /// A gossiped vote dropped because no BLS key is known for the attestor it names.
         UnknownAttestorVotes,
+        /// A gossiped message vote dropped because its signer is outside our attestor-set view.
+        NonMemberMessageVotes,
+        /// A peer disconnected for relaying more non-member message votes than its budget.
+        NonMemberMessageVoteFlood,
     }
 
     #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -924,5 +951,23 @@ mod tests {
         metrics.increase_unknown_attestor_vote_count();
         let encoded = metrics.encode();
         assert!(encoded.contains(&format!("{dropped} 2\n")), "{encoded}");
+    }
+
+    #[test]
+    fn non_member_message_vote_series_start_at_zero_and_count() {
+        let metrics = metrics();
+        let dropped = "failed_states_total{failed_state=\"NonMemberMessageVotes\"}";
+        let flood = "failed_states_total{failed_state=\"NonMemberMessageVoteFlood\"}";
+
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{dropped} 0\n")), "{encoded}");
+        assert!(encoded.contains(&format!("{flood} 0\n")), "{encoded}");
+
+        metrics.increase_non_member_message_vote_count();
+        metrics.increase_non_member_message_vote_count();
+        metrics.increase_non_member_message_vote_flood_count();
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{dropped} 2\n")), "{encoded}");
+        assert!(encoded.contains(&format!("{flood} 1\n")), "{encoded}");
     }
 }

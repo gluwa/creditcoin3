@@ -59,6 +59,83 @@ const MAX_SET_UPDATE_FRAME_BYTES: usize = common::constants::MAX_ATTESTORS * 20 
 /// fire immediately when gossip publishing first becomes possible again (mesh regained).
 const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Message votes from signers outside our attestor-set view that one neighbour may relay in a burst
+/// before [`NON_MEMBER_VOTE_REFILL_PER_SEC`] applies. Honest relays only forward votes they
+/// accepted, so they send these only while our set view (polled every 30 s) trails theirs: one
+/// vote per new signer per message. Screening one costs a decode and a set lookup, no signature
+/// recovery, so a generous burst costs little.
+const NON_MEMBER_VOTE_BURST: f64 = 256.0;
+
+/// Steady rate at which a neighbour's [`NON_MEMBER_VOTE_BURST`] budget refills.
+const NON_MEMBER_VOTE_REFILL_PER_SEC: f64 = 8.0;
+
+/// After an eviction, how long further spent votes from the same peer are taken to be what was
+/// already queued on its closing connections rather than a new flood.
+const EVICTION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Peers tracked by [`NonMemberVoteBudget`] before entries whose budget has refilled are dropped.
+const NON_MEMBER_VOTE_TRACKED_PEERS: usize = 1024;
+
+/// Per-neighbour token bucket for gossiped message votes whose signer is outside our attestor-set
+/// view. Such a vote is ignored, not rejected (our view may lag the chain), so gossipsub scoring
+/// never sees it; this budget is what stops an unregistered peer from sending them without limit.
+/// A peer keeps its spent budget across a disconnect, so reconnecting does not buy a new burst.
+#[derive(Default)]
+struct NonMemberVoteBudget(std::collections::HashMap<libp2p::PeerId, PeerVoteBudget>);
+
+struct PeerVoteBudget {
+    tokens: f64,
+    at: Instant,
+    /// When the peer was last evicted. Within [`EVICTION_GRACE`] after it, further spent votes are
+    /// what was already queued on the closing connections, not a new flood.
+    evicted_at: Option<Instant>,
+}
+
+impl NonMemberVoteBudget {
+    fn refilled(tokens: f64, at: Instant, now: Instant) -> f64 {
+        (tokens + now.saturating_duration_since(at).as_secs_f64() * NON_MEMBER_VOTE_REFILL_PER_SEC)
+            .min(NON_MEMBER_VOTE_BURST)
+    }
+
+    /// Charges one non-member vote to `peer` at `now`; false once its budget is spent.
+    fn spend(&mut self, peer: libp2p::PeerId, now: Instant) -> bool {
+        if self.0.len() >= NON_MEMBER_VOTE_TRACKED_PEERS && !self.0.contains_key(&peer) {
+            self.0
+                .retain(|_, b| Self::refilled(b.tokens, b.at, now) < NON_MEMBER_VOTE_BURST);
+        }
+        let b = self.0.entry(peer).or_insert(PeerVoteBudget {
+            tokens: NON_MEMBER_VOTE_BURST,
+            at: now,
+            evicted_at: None,
+        });
+        b.tokens = Self::refilled(b.tokens, b.at, now);
+        b.at = now;
+        if b.tokens >= 1.0 {
+            b.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records that `peer` is evicted at `now`; returns false if it already was within
+    /// [`EVICTION_GRACE`], so what was queued on the closing connections is not a second eviction.
+    /// Time-based rather than tied to connection events: a reconnect racing the close must neither
+    /// reopen the guard early nor hold it shut.
+    fn mark_evicted(&mut self, peer: &libp2p::PeerId, now: Instant) -> bool {
+        let Some(b) = self.0.get_mut(peer) else {
+            return false;
+        };
+        if b.evicted_at
+            .is_some_and(|at| now.saturating_duration_since(at) < EVICTION_GRACE)
+        {
+            return false;
+        }
+        b.evicted_at = Some(now);
+        true
+    }
+}
+
 #[derive(builder::Builder)]
 pub struct Config {
     pub boot_nodes: Vec<libp2p::Multiaddr>,
@@ -340,6 +417,8 @@ pub async fn run(
 
     // Per-peer + global rate limit for inbound reobservation requests (audit P1-4).
     let mut reobs_admission = ReobsAdmission::new(Instant::now());
+    // Per-neighbour budget for message votes from signers outside our attestor-set view.
+    let mut non_member_votes = NonMemberVoteBudget::default();
 
     let mut local_produced_rx = shared.local_produced_rx.clone();
     let mut latest_finalized_rx = shared.latest_finalized_rx.clone();
@@ -490,6 +569,7 @@ pub async fn run(
                     &boot_peers,
                     &mut peers_by_attestor,
                     &mut reobs_admission,
+                    &mut non_member_votes,
                     &peer_registry,
                     event,
                 ).await;
@@ -901,6 +981,7 @@ async fn handle_swarm(
     boot_peers: &std::collections::HashSet<libp2p::PeerId>,
     peers_by_attestor: &mut Vec<(AttestorId, libp2p::PeerId)>,
     reobs_admission: &mut ReobsAdmission,
+    non_member_votes: &mut NonMemberVoteBudget,
     peer_registry: &crate::peer_registry::Registry,
     event: libp2p::swarm::SwarmEvent<behavior::P2PBehaviorEvent>,
 ) {
@@ -993,8 +1074,11 @@ async fn handle_swarm(
             let is_message_vote = mv_topic.is_some_and(|t| message.topic == t.hash());
             let is_reobs = reobs_topic.is_some_and(|t| message.topic == t.hash());
             let is_set_update = set_update_topic.is_some_and(|t| message.topic == t.hash());
+            let mut non_member = false;
             let decision = if is_message_vote {
-                handle_message_vote(shared, &message.data)
+                let (decision, from_non_member) = handle_message_vote(shared, &message.data);
+                non_member = from_non_member;
+                decision
             } else if is_reobs {
                 handle_reobservation_request(
                     shared,
@@ -1059,6 +1143,18 @@ async fn handle_swarm(
                 .report_message_validation_result(&message_id, &propagation_source, decision)
             {
                 tracing::warn!(%message_id, %err, "gossipsub validation-result report failed");
+            }
+            if non_member
+                && charge_non_member_vote(
+                    swarm,
+                    non_member_votes,
+                    propagation_source,
+                    Instant::now(),
+                )
+            {
+                shared
+                    .metrics
+                    .increase_non_member_message_vote_flood_count();
             }
         }
         // Subscription and gossipsub-support events. These carry no vote, but the absence of
@@ -1640,13 +1736,16 @@ enum Acceptance {
 /// Validate + count an incoming message vote (write-ability), mapping the result to a gossipsub
 /// acceptance. Delegates the real work to [`ingest::validate_and_count`]; we only translate the
 /// decision and surface a reached-threshold milestone.
-fn handle_message_vote(shared: &Arc<Shared>, bytes: &[u8]) -> libp2p::gossipsub::MessageAcceptance {
+fn handle_message_vote(
+    shared: &Arc<Shared>,
+    bytes: &[u8],
+) -> (libp2p::gossipsub::MessageAcceptance, bool) {
     use libp2p::gossipsub::MessageAcceptance;
     let Some(state) = &shared.message_votes else {
         // Topic isn't subscribed when disabled, so this is unreachable in practice.
-        return MessageAcceptance::Ignore;
+        return (MessageAcceptance::Ignore, false);
     };
-    match ingest::validate_and_count(state, shared.chain_key, bytes) {
+    let decision = match ingest::validate_and_count(state, shared.chain_key, bytes) {
         ingest::Acceptance::Accept {
             reached_threshold,
             message_id,
@@ -1658,11 +1757,42 @@ fn handle_message_vote(shared: &Arc<Shared>, bytes: &[u8]) -> libp2p::gossipsub:
             MessageAcceptance::Accept
         }
         ingest::Acceptance::Ignore => MessageAcceptance::Ignore,
+        ingest::Acceptance::NonMember => {
+            shared.metrics.increase_non_member_message_vote_count();
+            return (MessageAcceptance::Ignore, true);
+        }
         ingest::Acceptance::Reject => {
             shared.metrics.increase_invalid_gossipsub_count();
             MessageAcceptance::Reject
         }
+    };
+    (decision, false)
+}
+
+/// Charges a message vote from a non-member signer to the neighbour that relayed it, and evicts
+/// that neighbour once its [`NonMemberVoteBudget`] is spent. Reserved peers (boot, configured and
+/// committee peers) are never charged: their relays are the votes we need once our set view
+/// catches up. Returns whether the neighbour was evicted. Messages already queued on the closing
+/// connection are dropped without another eviction; a neighbour that reconnects keeps its spent
+/// budget, so its next non-member vote evicts it again.
+fn charge_non_member_vote(
+    swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
+    budget: &mut NonMemberVoteBudget,
+    peer: libp2p::PeerId,
+    now: Instant,
+) -> bool {
+    if swarm.behaviour().admission.is_reserved(&peer)
+        || budget.spend(peer, now)
+        || !budget.mark_evicted(&peer, now)
+    {
+        return false;
     }
+    tracing::warn!(
+        peer_id = %peer,
+        "🌊 peer keeps relaying message votes from non-members — disconnecting"
+    );
+    evict_peer(swarm, peer);
+    true
 }
 
 /// Decode a reobservation request and hand it to the write-ability task to verify + re-sign. The
@@ -3537,5 +3667,101 @@ mod tests {
             None,
             300
         ));
+    }
+
+    // ---------------------------* non-member message votes *--------------------------- //
+
+    fn routing_addrs_of(
+        swarm: &mut libp2p::Swarm<super::behavior::P2PBehavior>,
+        peer: &libp2p::PeerId,
+    ) -> Vec<libp2p::Multiaddr> {
+        swarm
+            .behaviour_mut()
+            .kad
+            .kbucket(*peer)
+            .and_then(|bucket| {
+                bucket
+                    .iter()
+                    .find(|e| e.node.key.preimage() == peer)
+                    .map(|e| e.node.value.iter().cloned().collect())
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_non_member_vote_budget_allows_a_burst_then_refills() {
+        use super::{NonMemberVoteBudget, NON_MEMBER_VOTE_BURST, NON_MEMBER_VOTE_REFILL_PER_SEC};
+        let peer = libp2p::PeerId::random();
+        let other = libp2p::PeerId::random();
+        let t0 = Instant::now();
+        let mut budget = NonMemberVoteBudget::default();
+        for _ in 0..NON_MEMBER_VOTE_BURST as usize {
+            assert!(budget.spend(peer, t0));
+        }
+        assert!(!budget.spend(peer, t0));
+        // Budgets are per peer.
+        assert!(budget.spend(other, t0));
+        // One token back after 1/rate seconds.
+        let later = t0 + std::time::Duration::from_secs_f64(1.0 / NON_MEMBER_VOTE_REFILL_PER_SEC);
+        assert!(budget.spend(peer, later));
+        assert!(!budget.spend(peer, later));
+    }
+
+    #[test]
+    fn honest_set_lag_stays_within_the_non_member_vote_budget() {
+        // While our set view trails a neighbour's (up to one 30 s poll), it relays one accepted
+        // vote per new signer per message. Ten new signers on a message every 2 s, for a lag
+        // ten times longer than the poll, stays inside the budget.
+        use super::NonMemberVoteBudget;
+        let t0 = Instant::now();
+        let mut budget = NonMemberVoteBudget::default();
+        let peer = libp2p::PeerId::random();
+        for message in 0..150u64 {
+            let at = t0 + std::time::Duration::from_secs(2 * message);
+            for _ in 0..10 {
+                assert!(budget.spend(peer, at), "message {message}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flooding_unreserved_peer_is_evicted_once_but_a_reserved_peer_never() {
+        use super::{charge_non_member_vote, NonMemberVoteBudget, NON_MEMBER_VOTE_BURST};
+        let mut swarm = swarm();
+        let flooder = libp2p::PeerId::random();
+        let member = libp2p::PeerId::random();
+        let addr: libp2p::Multiaddr = "/ip4/10.0.0.1/tcp/1".parse().unwrap();
+        swarm
+            .behaviour_mut()
+            .kad
+            .add_address(&flooder, addr.clone());
+        swarm.behaviour_mut().kad.add_address(&member, addr);
+        swarm.behaviour_mut().admission.reserve(member);
+
+        let t0 = Instant::now();
+        let mut budget = NonMemberVoteBudget::default();
+        let mut evicted = 0;
+        for _ in 0..(NON_MEMBER_VOTE_BURST as usize * 2) {
+            assert!(!charge_non_member_vote(&mut swarm, &mut budget, member, t0));
+            if charge_non_member_vote(&mut swarm, &mut budget, flooder, t0) {
+                evicted += 1;
+            }
+        }
+        assert_eq!(
+            evicted, 1,
+            "queued messages after an eviction are not a second eviction"
+        );
+
+        // A reconnect does not buy a new burst: once the grace for queued messages has passed,
+        // the flooder's next vote over budget evicts it again (the refill since then is spent
+        // first).
+        let later = t0 + super::EVICTION_GRACE;
+        let again = (0..NON_MEMBER_VOTE_BURST as usize)
+            .filter(|_| charge_non_member_vote(&mut swarm, &mut budget, flooder, later))
+            .count();
+        assert_eq!(again, 1);
+        assert!(routing_addrs_of(&mut swarm, &flooder).is_empty());
+        assert!(!routing_addrs_of(&mut swarm, &member).is_empty());
+        assert!(swarm.behaviour().admission.is_reserved(&member));
     }
 }
