@@ -12744,6 +12744,13 @@ mod audit_attestation_bounds {
 }
 
 fn build_chain_genesis(configuration: attestor_primitives::AttestationChainConfiguration) {
+    build_chain_genesis_with_policies(configuration, vec![]);
+}
+
+fn build_chain_genesis_with_policies(
+    configuration: attestor_primitives::AttestationChainConfiguration,
+    election_policies: Vec<(ChainKey, AttestorElectionPolicy)>,
+) -> sp_io::TestExternalities {
     use sp_runtime::BuildStorage;
     let mut storage = frame_system::GenesisConfig::<Test>::default()
         .build_storage()
@@ -12751,9 +12758,61 @@ fn build_chain_genesis(configuration: attestor_primitives::AttestationChainConfi
     crate::pallet::GenesisConfig::<Test> {
         invulnerables: vec![],
         attestation_chain_configurations: vec![configuration],
+        election_policies,
     }
     .assimilate_storage(&mut storage)
     .unwrap();
+    storage.into()
+}
+
+#[test]
+fn genesis_chain_without_a_policy_is_authorized_only() {
+    build_chain_genesis_with_policies(chain_genesis_configuration(), vec![]).execute_with(|| {
+        assert_eq!(
+            ChainElectionPolicy::<Test>::get(SUPPORTED_CHAIN_KEY),
+            AttestorElectionPolicy::AuthorizedOnly
+        );
+        assert!(ChainElectionPolicy::<Test>::contains_key(
+            SUPPORTED_CHAIN_KEY
+        ));
+    });
+}
+
+#[test]
+fn genesis_chain_takes_the_configured_policy() {
+    for policy in [
+        AttestorElectionPolicy::OpenToAny,
+        AttestorElectionPolicy::AuthorizedOnly,
+        AttestorElectionPolicy::DeniedToAll,
+    ] {
+        build_chain_genesis_with_policies(
+            chain_genesis_configuration(),
+            vec![(SUPPORTED_CHAIN_KEY, policy)],
+        )
+        .execute_with(|| {
+            assert_eq!(
+                ChainElectionPolicy::<Test>::get(SUPPORTED_CHAIN_KEY),
+                policy
+            );
+        });
+    }
+}
+
+#[test]
+#[should_panic(expected = "which has no attestation configuration")]
+fn genesis_rejects_a_policy_for_an_unconfigured_chain() {
+    build_chain_genesis_with_policies(
+        chain_genesis_configuration(),
+        vec![(SUPPORTED_CHAIN_KEY + 1, AttestorElectionPolicy::OpenToAny)],
+    );
+}
+
+#[test]
+fn genesis_config_without_election_policies_still_parses() {
+    let config: crate::GenesisConfig<Test> =
+        serde_json::from_str(r#"{"invulnerables":[],"attestationChainConfigurations":[]}"#)
+            .expect("a plain spec without electionPolicies must load");
+    assert!(config.election_policies.is_empty());
 }
 
 fn chain_genesis_configuration() -> attestor_primitives::AttestationChainConfiguration {
