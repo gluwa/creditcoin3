@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .github
       - name: Send a test message to Slack
@@ -110,7 +110,7 @@ jobs:
             echo "url=$url"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.pr.outputs.head }}
           fetch-depth: 0
@@ -129,7 +129,7 @@ jobs:
         # Step-level so that hitting it fails the step instead of cancelling
         # the job, and Slack still hears that the review did not finish.
         timeout-minutes: 55
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -199,7 +199,7 @@ jobs:
       # because the main checkout cleans the workspace.
       - name: Get the Slack script
         if: ${{ !cancelled() && steps.pr.outputs.url != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: .workflow-scripts
           sparse-checkout: .github/security-review-slack.sh
