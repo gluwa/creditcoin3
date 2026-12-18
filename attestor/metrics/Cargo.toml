@@ -23,4 +23,3 @@ sysinfo = { workspace = true }
 libp2p = { workspace = true }
 
 # Async & Parallelism
-tokio = { workspace = true, features = ["signal"] }
