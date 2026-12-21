@@ -5,7 +5,7 @@ use frame_support::{
 };
 use log::debug;
 use sp_runtime::{
-    traits::{CheckedAdd, CheckedSub, SaturatedConversion, Saturating, Zero},
+    traits::{CheckedAdd, SaturatedConversion, Saturating, Zero},
     ArithmeticError,
 };
 use sp_staking::StakingInterface;
@@ -678,10 +678,10 @@ impl<T: Config> Pallet<T> {
         let mut ledger = Self::ledger(stash.clone()).ok_or(Error::<T>::NotStash)?;
 
         // Bond the full requirement or fail, so the recorded stake is always backed.
-        let available = T::Currency::free_balance(stash)
-            .checked_sub(&ledger.total_staked)
-            .ok_or(ArithmeticError::Overflow)?;
-        ensure!(available >= bond, Error::<T>::InsufficientBalance);
+        ensure!(
+            Self::get_free_balance(stash) >= bond,
+            Error::<T>::InsufficientBalance
+        );
         let extra = bond;
 
         // Update total staked and active amount
@@ -840,8 +840,27 @@ impl<T: Config> Pallet<T> {
         locked_balance
     }
 
-    /// Get the free balance of an account
-    /// This is the total balance minus the locked balance
+    /// The largest amount of an account's balance frozen by anything other than this module's
+    /// bond: another pallet's lock, or a freeze.
+    fn frozen_by_others(account_id: &T::AccountId) -> BalanceOf<T> {
+        let locks = pallet_balances::Pallet::<T>::locks(account_id)
+            .into_iter()
+            .filter(|lock| lock.id != crate::ledger::BOND_LOCK_ID)
+            .map(|lock| lock.amount);
+        let freezes = pallet_balances::Freezes::<T>::get(account_id)
+            .into_iter()
+            .map(|freeze| freeze.amount);
+
+        locks
+            .chain(freezes)
+            .max()
+            .map(|amount| BalanceOf::<T>::saturated_from(amount.saturated_into::<u128>()))
+            .unwrap_or_default()
+    }
+
+    /// Get the balance of an account that can back a new bond
+    /// This is the free balance minus the existential deposit, the balance already bonded by
+    /// this module, and the balance frozen by anything else
     pub fn get_free_balance(account_id: &T::AccountId) -> BalanceOf<T> {
         // This is the existential deposit
         let min_b = T::Currency::minimum_balance();
@@ -850,8 +869,12 @@ impl<T: Config> Pallet<T> {
         // Locked balance of the account
         let locked_balance = Self::get_locked_balance(account_id);
 
-        // Free balance is the total balance minus the minimum balance and the locked balance
-        free_b.saturating_sub(min_b).saturating_sub(locked_balance)
+        // Locks and freezes overlap (the effective freeze is their maximum, not their sum), so
+        // balance another pallet has already frozen must not back a bond as well.
+        free_b
+            .saturating_sub(min_b)
+            .saturating_sub(locked_balance)
+            .saturating_sub(Self::frozen_by_others(account_id))
     }
 
     /// The chain's `MaxCatchup` once pending updates apply.
