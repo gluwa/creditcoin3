@@ -673,11 +673,9 @@ async fn scan_range<P: Provider>(
     let Some(discovery) = discovery else {
         return Ok(());
     };
-    let outboxes = with_timeout(
-        resolver::candidate_outboxes(provider, resolved, discovery, from_block, to_block),
-        "candidate Outbox lookup timed out",
-    )
-    .await?;
+    // Deadline-bounded per RPC inside.
+    let outboxes =
+        resolver::candidate_outboxes(provider, resolved, discovery, from_block, to_block).await?;
     let logs = fetch_message_logs(provider, from_block, to_block, &outboxes).await?;
 
     // Cache only within this bounded chunk, and key every decision by its historical block.
@@ -768,7 +766,10 @@ async fn scan_range<P: Provider>(
     Ok(())
 }
 
-async fn with_timeout<T>(call: impl Future<Output = Result<T>>, what: &'static str) -> Result<T> {
+pub(super) async fn with_timeout<T>(
+    call: impl Future<Output = Result<T>>,
+    what: &'static str,
+) -> Result<T> {
     tokio::time::timeout(RPC_TIMEOUT, call)
         .await
         .context(what)?

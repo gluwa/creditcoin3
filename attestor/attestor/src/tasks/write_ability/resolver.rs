@@ -15,6 +15,8 @@ use anyhow::{Context, Result};
 use attestor_primitives::ChainKey;
 use write_ability::abi::{IChainInfo, IOutboxDiscovery};
 
+use super::listener::with_timeout;
+
 /// `chain-info` precompile address (`0x…0fD3`, 4051).
 pub const CHAIN_INFO_PRECOMPILE: Address = Address::new([
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0f, 0xd3,
@@ -58,17 +60,31 @@ fn registry_chain_key(chain_key: ChainKey) -> Result<u32> {
 
 /// Find the governance-registered Discovery at a particular source block. An RPC error is never
 /// equivalent to an empty registry: callers must retry without advancing their cursor.
+///
+/// A revert or empty return is different: it is the block's own deterministic answer. Before the
+/// runtime added this getter to chain-info (#1292) the call reverts, and at such a block no
+/// Discovery exists to authorize any Outbox. Erroring there would stall a replay from genesis or an
+/// early `start_block` on every range.
 pub async fn discovery_at<P: Provider>(
     provider: &P,
     route: &ResolvedRoute,
     block: u64,
 ) -> Result<Option<Address>> {
-    let discovery = IChainInfo::new(CHAIN_INFO_PRECOMPILE, provider)
+    let discovery = match IChainInfo::new(CHAIN_INFO_PRECOMPILE, provider)
         .get_outbox_discovery_address(route.chain_key)
         .block(BlockNumberOrTag::Number(block).into())
         .call()
         .await
-        .context("historical chain-info Discovery lookup failed")?;
+    {
+        Ok(discovery) => discovery,
+        Err(err)
+            if matches!(err, alloy::contract::Error::ZeroData(..))
+                || err.as_revert_data().is_some() =>
+        {
+            return Ok(None)
+        }
+        Err(err) => return Err(err).context("historical chain-info Discovery lookup failed"),
+    };
     Ok((discovery.exists && !discovery.discoveryAddr.is_zero()).then_some(discovery.discoveryAddr))
 }
 
@@ -102,23 +118,37 @@ pub async fn candidate_outboxes<P: Provider>(
     to_block: u64,
 ) -> Result<Vec<Address>> {
     let chain_key = registry_chain_key(route.chain_key)?;
-    let mut outboxes = IOutboxDiscovery::new(discovery, provider)
+    let registry = IOutboxDiscovery::new(discovery, provider);
+    let active = registry
         .activeOutboxes(chain_key)
-        .block(BlockNumberOrTag::Number(from_block).into())
-        .call()
-        .await
-        .context("historical Discovery activeOutboxes lookup failed")?;
+        .block(BlockNumberOrTag::Number(from_block).into());
+    let mut outboxes = with_timeout(
+        async {
+            active
+                .call()
+                .await
+                .context("historical Discovery activeOutboxes lookup failed")
+        },
+        "historical Discovery activeOutboxes lookup timed out",
+    )
+    .await?;
     let registered = Filter::new()
         .address(discovery)
         .event_signature(IOutboxDiscovery::OutboxRegistered::SIGNATURE_HASH)
         .topic1(B256::from(U256::from(chain_key)))
         .from_block(from_block)
         .to_block(to_block);
-    for log in provider
-        .get_logs(&registered)
-        .await
-        .context("Discovery OutboxRegistered lookup failed")?
-    {
+    let registered = with_timeout(
+        async {
+            provider
+                .get_logs(&registered)
+                .await
+                .context("Discovery OutboxRegistered lookup failed")
+        },
+        "Discovery OutboxRegistered lookup timed out",
+    )
+    .await?;
+    for log in registered {
         let event = IOutboxDiscovery::OutboxRegistered::decode_log_validate(&log.inner)
             .context("malformed OutboxRegistered log")?;
         anyhow::ensure!(

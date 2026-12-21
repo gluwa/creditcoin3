@@ -60,6 +60,8 @@ struct Scenario {
     /// Receipts the provider refuses as too big.
     oversized_receipts: Vec<B256>,
     ignore_log_filter: bool,
+    /// Below this block the chain-info getter does not exist yet and reverts, as before #1292.
+    discovery_getter_from: u64,
     calls: Vec<Value>,
 }
 
@@ -132,6 +134,7 @@ impl Rpc {
             oversized_emitter: None,
             oversized_receipts: vec![],
             ignore_log_filter: false,
+            discovery_getter_from: 0,
             calls: vec![],
         }));
         let app = Router::new()
@@ -268,6 +271,16 @@ async fn handle(
                 .unwrap();
             let data = hex::decode(raw.trim_start_matches("0x")).unwrap();
             let expected_registry = if block < 130 { REGISTRY } else { REPLACEMENT };
+            if to == resolver::CHAIN_INFO_PRECOMPILE && block < state.discovery_getter_from {
+                // Frontier's eth_call revert: precompile-utils' "Unknown selector".
+                let reason = ("Unknown selector".to_string(),).abi_encode_params();
+                let data = format!("0x08c379a0{}", hex::encode(reason));
+                return Json(
+                    json!({"jsonrpc":"2.0", "id":request["id"], "error":{"code":-32603,
+                    "message":"VM Exception while processing transaction: revert Unknown selector",
+                    "data":data}}),
+                );
+            }
             let encoded = if to == resolver::CHAIN_INFO_PRECOMPILE {
                 let call = IChainInfo::get_outbox_discovery_addressCall::abi_decode(&data).unwrap();
                 assert_eq!(call.chainKey, 7);
@@ -611,6 +624,21 @@ async fn a_receipt_too_big_to_serve_is_skipped_instead_of_stalling_its_block() {
         state.log_cap = Some(1);
         state.oversized_receipts = vec![B256::repeat_byte(1)];
     }
+    let mut cursor = 100;
+    let found = poll(&rpc, &mut cursor).await.unwrap();
+    assert_eq!(
+        found.iter().map(|m| m.message_id[0]).collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(cursor, 140);
+}
+
+#[tokio::test]
+async fn replay_from_before_the_discovery_getter_existed_advances() {
+    // Blocks before the runtime added chain-info's Discovery getter answer with a revert. That is
+    // "no Discovery here", not an RPC failure, so an early replay moves past them.
+    let rpc = Rpc::new(vec![message(ROGUE, 103, 9), message(B, 115, 2)]).await;
+    rpc.state.lock().unwrap().discovery_getter_from = 110;
     let mut cursor = 100;
     let found = poll(&rpc, &mut cursor).await.unwrap();
     assert_eq!(
