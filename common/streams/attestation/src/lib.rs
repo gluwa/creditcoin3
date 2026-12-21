@@ -13,6 +13,21 @@ mod prelude {
 pub type Attestation =
     attestor_primitives::Attestation<attestor_primitives::Digest, attestor_primitives::AttestorId>;
 
+/// Whether `height` is on the schedule a [`StreamAttestation`] anchored at `anchor` (the last
+/// finalized attestation, or the start height before any) produces targets on.
+///
+/// Targets descend by `interval` from where a catch-up round stops. That is either the
+/// interval-aligned tip, or the anchor plus the interval-aligned max catchup, which is off the
+/// absolute interval grid whenever the anchor is. Anything that predicts which heights production
+/// can reach (the P2P pending-vote buffer) must use this, not a bare `height % interval`.
+pub fn on_schedule(
+    height: attestor_primitives::Height,
+    anchor: attestor_primitives::Height,
+    interval: attestor_primitives::Height,
+) -> bool {
+    height % interval == 0 || height.abs_diff(anchor) % interval == 0
+}
+
 #[derive(builder::Builder)]
 pub struct Config {
     signer: cc_client::signer::CC3Signer,

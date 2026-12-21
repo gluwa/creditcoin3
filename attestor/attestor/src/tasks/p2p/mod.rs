@@ -1685,10 +1685,12 @@ fn is_bufferable(
     finalized: Option<attestor_primitives::Height>,
     start_height: attestor_primitives::Height,
 ) -> bool {
-    // `StreamAttestation` emits the genesis attestation once and every later attestation at an
-    // absolute multiple of the interval (`next - next % interval`). A height that is neither can
-    // never gain local data.
-    if height != genesis && height % interval != 0 {
+    // `StreamAttestation` emits the genesis attestation once and every later attestation on its
+    // schedule: an absolute multiple of the interval, or a whole number of intervals above the
+    // finalized anchor (a catch-up from an anchor that is off the interval grid stops off it
+    // too). A height that is none of these can never gain local data.
+    let anchor = finalized.unwrap_or(start_height);
+    if height != genesis && !stream::attestation::on_schedule(height, anchor, interval) {
         return false;
     }
     // Bound to the window the pool would admit (see `ValidateQuorum::height_admissible`):
@@ -3272,6 +3274,49 @@ mod tests {
             INTERVAL,
             MAX_CATCHUP,
             Some(90),
+            GENESIS
+        ));
+    }
+
+    #[test]
+    fn catchup_target_above_an_off_grid_anchor_is_bufferable() {
+        // Finalized at 125 (off the 30-block grid): a catch-up stops at 125 + k * 30, so peers
+        // vote for 155, 185, ... before we may have built them ourselves.
+        for height in [155, 185, 605] {
+            assert!(is_bufferable(
+                height,
+                GENESIS,
+                INTERVAL,
+                MAX_CATCHUP,
+                Some(125),
+                GENESIS
+            ));
+        }
+        // Grid targets stay bufferable (a peer that reached the tip stops there), anything
+        // else still is not.
+        assert!(is_bufferable(
+            150,
+            GENESIS,
+            INTERVAL,
+            MAX_CATCHUP,
+            Some(125),
+            GENESIS
+        ));
+        assert!(!is_bufferable(
+            156,
+            GENESIS,
+            INTERVAL,
+            MAX_CATCHUP,
+            Some(125),
+            GENESIS
+        ));
+        // Same before anything finalized, anchored on the start height.
+        assert!(is_bufferable(
+            130,
+            GENESIS,
+            INTERVAL,
+            MAX_CATCHUP,
+            None,
             GENESIS
         ));
     }
