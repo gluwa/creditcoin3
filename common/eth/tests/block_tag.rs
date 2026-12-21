@@ -367,11 +367,12 @@ async fn erroring_primary_falls_through_to_the_fallback_provider() {
     assert!(backup.tag_reads.load(Ordering::SeqCst) >= 2);
 }
 
-/// The primary's answer leads. A fallback whose tag is elsewhere, ahead or behind, is asked for the
-/// block at the candidate height and confirms the candidate's identity by hash; a fallback that is
-/// behind never drags the boundary down. Both providers are asked the tag each time.
+/// The primary's answer leads when a fallback's own tag is at or above it: the fallback is asked
+/// for the block at the candidate height and confirms it by hash. A primary ahead of every synced
+/// fallback is not taken at its word; the highest fallback tag is used. Both providers are asked
+/// the tag each time.
 #[tokio::test]
-async fn the_primary_leads_and_fallbacks_confirm_or_step_aside() {
+async fn the_primary_leads_only_up_to_what_a_fallback_tag_backs() {
     // Fallback ahead of the primary: it confirms the primary's block by hash.
     let primary = Mock::start(Some(88), Some(66), false);
     let ahead = Mock::start(Some(90), Some(70), false);
@@ -388,8 +389,8 @@ async fn the_primary_leads_and_fallbacks_confirm_or_step_aside() {
     assert_eq!(primary.tag_reads.load(Ordering::SeqCst), 1);
     assert_eq!(ahead.tag_reads.load(Ordering::SeqCst), 1);
 
-    // Fallback whose tag is behind the primary: its tag cannot confirm, so it is asked for the
-    // block at the primary's height and confirms that by hash. It does not hold the primary back.
+    // Fallback that holds the primary's block but reports the tag below it: the block exists, yet
+    // nothing but the primary says it carries the tag, so the fallback's answer is used.
     let primary = Mock::start(Some(90), Some(70), false);
     let behind = Mock::start(Some(88), Some(66), false);
     let client = Client::new_with_fallbacks(&primary.url, std::slice::from_ref(&behind.url), None)
@@ -400,7 +401,49 @@ async fn the_primary_leads_and_fallbacks_confirm_or_step_aside() {
             .get_block_number_by_tag(BlockTag::Finalized)
             .await
             .unwrap(),
-        70
+        66
+    );
+}
+
+/// A primary that maps `safe` to `latest` names a block every synced fallback holds, so the hash
+/// check alone passes. The fallbacks' own tag answers must bound it; one that backs the primary is
+/// enough, so a single fallback with a stuck tag does not hold an honest primary back.
+#[tokio::test]
+async fn an_over_reporting_primary_is_bounded_by_the_fallbacks_tags() {
+    let over_reporting = Mock::start(Some(100), Some(100), false);
+    let honest = Mock::start(Some(88), Some(66), false);
+    let honest_behind = Mock::start(Some(86), Some(64), false);
+    let client = Client::new_with_fallbacks(
+        &over_reporting.url,
+        &[honest_behind.url.clone(), honest.url.clone()],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client.get_block_by_tag(BlockTag::Safe).await.unwrap(),
+        TaggedBlock {
+            number: 88,
+            hash: block_hash(88, 0).parse().unwrap(),
+        }
+    );
+
+    let primary = Mock::start(Some(90), Some(70), false);
+    let stuck_tag = Mock::start(Some(40), Some(20), false);
+    let backing = Mock::start(Some(90), Some(70), false);
+    let client = Client::new_with_fallbacks(
+        &primary.url,
+        &[stuck_tag.url.clone(), backing.url.clone()],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client
+            .get_block_number_by_tag(BlockTag::Safe)
+            .await
+            .unwrap(),
+        90
     );
 }
 
