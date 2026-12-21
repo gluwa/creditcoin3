@@ -483,10 +483,11 @@ async fn poll_once_inner<P: Provider>(
                 // oversized query on every step.
                 span = span.saturating_mul(2).min(MAX_LOG_BLOCK_RANGE);
             }
-            Err(err) if err.is::<LogRangeTooLarge>() => {
+            Err(err) if err.is::<SplitRange>() => {
                 // Process and persist each smaller prefix before fetching the next. Collecting
                 // every split result into a single original-range Vec would let spam bypass the
                 // provider's cap into unbounded memory growth across thousands of source blocks.
+                // `SplitRange` is never returned for a single block, so `span` stays >= 1.
                 span = (chunk_to - from_block).div_ceil(2);
             }
             Err(err) => return Err(err),
@@ -495,14 +496,16 @@ async fn poll_once_inner<P: Provider>(
     Ok(())
 }
 
+/// A multi-block range that must be scanned in smaller pieces: the provider refused its logs as too
+/// many or too large, or the governance-selected Discovery differs between its ends.
 #[derive(Debug)]
-struct LogRangeTooLarge;
-impl std::fmt::Display for LogRangeTooLarge {
+struct SplitRange;
+impl std::fmt::Display for SplitRange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("source log range exceeds the provider result limit")
+        f.write_str("source log range must be split (provider result limit or Discovery change)")
     }
 }
-impl std::error::Error for LogRangeTooLarge {}
+impl std::error::Error for SplitRange {}
 
 /// Result of one filtered `MessagePublished` query: the logs, or the provider's own signal that the
 /// range holds more than it will return.
@@ -512,13 +515,18 @@ pub(super) enum LogQuery {
 }
 
 /// One `eth_getLogs` for `MessagePublished` over `[from_block, to_block]`, optionally narrowed to a
-/// `message_id`. A provider log-limit error is reported as [`LogQuery::LimitExceeded`] and the caller
-/// decides what to do; this function never falls back to anything more expensive.
+/// `message_id` and to the emitting `outboxes`. A provider log-limit or response-size error is
+/// reported as [`LogQuery::LimitExceeded`] and the caller decides what to do; this function never
+/// falls back to anything more expensive.
+///
+/// `Some(&[])` matches nothing and sends no request: an empty address list in an `eth_getLogs`
+/// filter means "any contract", which would let any contract's logs into the scan.
 pub(super) async fn query_message_logs<P: Provider>(
     provider: &P,
     from_block: u64,
     to_block: u64,
     message_id: Option<B256>,
+    outboxes: Option<&[Address]>,
 ) -> Result<LogQuery> {
     let mut filter = Filter::new()
         .event_signature(IOutbox::MessagePublished::SIGNATURE_HASH)
@@ -526,6 +534,12 @@ pub(super) async fn query_message_logs<P: Provider>(
         .to_block(to_block);
     if let Some(id) = message_id {
         filter = filter.topic1(id);
+    }
+    if let Some(outboxes) = outboxes {
+        if outboxes.is_empty() {
+            return Ok(LogQuery::Logs(Vec::new()));
+        }
+        filter = filter.address(outboxes.to_vec());
     }
     match tokio::time::timeout(RPC_TIMEOUT, provider.get_logs(&filter))
         .await
@@ -537,28 +551,28 @@ pub(super) async fn query_message_logs<P: Provider>(
     }
 }
 
-/// Fetch one bounded candidate range. The caller shrinks a capped multi-block range and drains
-/// each successful prefix before continuing. A single block uses receipts, avoiding a permanent
-/// stall on unauthorized spam while keeping the fallback bounded to one source block.
-pub(super) async fn fetch_message_logs<P: Provider>(
+/// Fetch one bounded candidate range, restricted to logs emitted by `outboxes`. The caller shrinks
+/// a capped multi-block range and drains each successful prefix before continuing. A capped single
+/// block (only possible from dense genuine Outbox traffic) reads that block's receipts.
+async fn fetch_message_logs<P: Provider>(
     provider: &P,
     from_block: u64,
     to_block: u64,
-    message_id: Option<B256>,
+    outboxes: &[Address],
 ) -> Result<Vec<Log>> {
-    match query_message_logs(provider, from_block, to_block, message_id).await? {
+    match query_message_logs(provider, from_block, to_block, None, Some(outboxes)).await? {
         LogQuery::Logs(found) => Ok(found),
-        LogQuery::LimitExceeded if from_block < to_block => Err(LogRangeTooLarge.into()),
-        LogQuery::LimitExceeded => {
-            message_logs_from_receipts(provider, from_block, message_id).await
-        }
+        LogQuery::LimitExceeded if from_block < to_block => Err(SplitRange.into()),
+        LogQuery::LimitExceeded => message_logs_from_receipts(provider, from_block, outboxes).await,
     }
 }
 
 fn log_limit_error(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
-    // Frontier's max_past_logs error, plus common hosted-provider equivalents.
+    // Frontier's max_past_logs error, the node RPC server's response cap (-32008, 15 MiB by
+    // default), plus common hosted-provider equivalents.
     message.contains("query returned more than")
+        || message.contains("response is too big")
         || message.contains("too many results")
         || message.contains("too many logs")
         || message.contains("log response size exceeded")
@@ -567,7 +581,7 @@ fn log_limit_error(message: &str) -> bool {
 async fn message_logs_from_receipts<P: Provider>(
     provider: &P,
     number: u64,
-    message_id: Option<B256>,
+    outboxes: &[Address],
 ) -> Result<Vec<Log>> {
     let block = tokio::time::timeout(
         RPC_TIMEOUT,
@@ -582,10 +596,25 @@ async fn message_logs_from_receipts<P: Provider>(
     );
     let mut logs = Vec::new();
     for hash in block.transactions.hashes() {
-        let receipt = tokio::time::timeout(RPC_TIMEOUT, provider.get_transaction_receipt(hash))
-            .await
-            .context("receipt fallback lookup timed out")??
-            .context("receipt fallback transaction receipt missing")?;
+        let receipt =
+            match tokio::time::timeout(RPC_TIMEOUT, provider.get_transaction_receipt(hash))
+                .await
+                .context("receipt fallback lookup timed out")?
+            {
+                // A receipt the provider will never serve would otherwise stall this block forever.
+                // Its log is far too large to deliver to any destination anyway; reobservation can
+                // still pull a genuine message in it by transaction hash.
+                Err(err) if log_limit_error(&err.to_string()) => {
+                    tracing::error!(
+                        block = number,
+                        tx = %hash,
+                        %err,
+                        "receipt exceeds the provider response limit; skipping its logs"
+                    );
+                    continue;
+                }
+                receipt => receipt?.context("receipt fallback transaction receipt missing")?,
+            };
         anyhow::ensure!(
             receipt.transaction_hash == hash
                 && receipt.block_number == Some(number)
@@ -601,7 +630,7 @@ async fn message_logs_from_receipts<P: Provider>(
                 "receipt fallback log has inconsistent provenance"
             );
             if log.topic0() == Some(&IOutbox::MessagePublished::SIGNATURE_HASH)
-                && message_id.is_none_or(|id| log.topics().get(1) == Some(&id))
+                && outboxes.contains(&log.address())
             {
                 logs.push(log.clone());
             }
@@ -621,7 +650,33 @@ async fn scan_range<P: Provider>(
     tx: &mpsc::Sender<IndexedMessage>,
     pending: Option<&pending::Store>,
 ) -> Result<()> {
-    let logs = fetch_message_logs(provider, from_block, to_block, None).await?;
+    // Fetch only logs from Outboxes the range's Discovery can authorize, so a log from any other
+    // contract can never make the response too large to serve. One Discovery must
+    // cover the whole range for that list to be complete; split the range where it changes.
+    // shortcut: a Discovery change and change back inside one range is not detected (its Outboxes'
+    // logs are skipped, never wrongly signed); needs two governance actions within MAX_LOG_BLOCK_RANGE.
+    let discovery = with_timeout(
+        resolver::discovery_at(provider, resolved, from_block),
+        "historical Discovery lookup timed out",
+    )
+    .await?;
+    if from_block < to_block
+        && with_timeout(
+            resolver::discovery_at(provider, resolved, to_block),
+            "historical Discovery lookup timed out",
+        )
+        .await?
+            != discovery
+    {
+        return Err(SplitRange.into());
+    }
+    let Some(discovery) = discovery else {
+        return Ok(());
+    };
+    // Deadline-bounded per RPC inside.
+    let outboxes =
+        resolver::candidate_outboxes(provider, resolved, discovery, from_block, to_block).await?;
+    let logs = fetch_message_logs(provider, from_block, to_block, &outboxes).await?;
 
     // Cache only within this bounded chunk, and key every decision by its historical block.
     // Querying all candidate emitters avoids missing an Outbox's complete registration/removal
@@ -711,6 +766,15 @@ async fn scan_range<P: Provider>(
     Ok(())
 }
 
+pub(super) async fn with_timeout<T>(
+    call: impl Future<Output = Result<T>>,
+    what: &'static str,
+) -> Result<T> {
+    tokio::time::timeout(RPC_TIMEOUT, call)
+        .await
+        .context(what)?
+}
+
 #[cfg(test)]
 pub(super) mod test_rpc {
     use super::*;
@@ -718,6 +782,8 @@ pub(super) mod test_rpc {
     use parking_lot::Mutex;
     use serde_json::{json, Value};
     use std::sync::Arc;
+
+    pub const MOCK_DISCOVERY: Address = Address::repeat_byte(0x11);
 
     #[derive(Default)]
     pub struct RpcState {
@@ -747,6 +813,18 @@ pub(super) mod test_rpc {
                     // The old fallback would fetch this high tip and then scan unfinalized logs.
                     "eth_blockNumber" => json!({"result": "0x2710"}),
                     "eth_getLogs" => json!({"result": []}),
+                    // Chain-info names Discovery `MOCK_DISCOVERY`, which has no active Outboxes.
+                    "eth_call" => {
+                        use alloy::sol_types::SolValue;
+                        let encoded = if request["params"][0]["to"]
+                            == json!(resolver::CHAIN_INFO_PRECOMPILE)
+                        {
+                            (MOCK_DISCOVERY, true).abi_encode()
+                        } else {
+                            Vec::<Address>::new().abi_encode()
+                        };
+                        json!({"result": format!("0x{}", hex::encode(encoded))})
+                    }
                     "eth_getTransactionReceipt" => json!({"result": null}),
                     method => panic!("unexpected method {method}"),
                 };
@@ -969,10 +1047,24 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(last_seen, 100);
-        let scan = rpc.state.lock().requests.last().unwrap().clone();
-        assert_eq!(scan["method"], "eth_getLogs");
-        assert_eq!(scan["params"][0]["fromBlock"], "0x5b");
-        assert_eq!(scan["params"][0]["toBlock"], "0x64");
+        // The range's only log query is Discovery's registrations over exactly 91..=100. With no
+        // candidate Outbox, no MessagePublished query is sent at all (an empty address list would
+        // match every contract).
+        let logs: Vec<_> = rpc
+            .state
+            .lock()
+            .requests
+            .iter()
+            .filter(|r| r["method"] == "eth_getLogs")
+            .cloned()
+            .collect();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(
+            logs[0]["params"][0]["address"],
+            json!(test_rpc::MOCK_DISCOVERY)
+        );
+        assert_eq!(logs[0]["params"][0]["fromBlock"], "0x5b");
+        assert_eq!(logs[0]["params"][0]["toBlock"], "0x64");
 
         // A later stale provider response cannot authorize scanning against that provider.
         rpc.set_finalized(99);

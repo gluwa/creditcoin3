@@ -448,6 +448,7 @@ pub async fn reobserve<P: Provider>(
         request.block_height,
         request.block_height,
         Some(requested_id),
+        None,
     )
     .await?
     {
