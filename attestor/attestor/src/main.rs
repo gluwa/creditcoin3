@@ -16,6 +16,7 @@ struct Config {
     mode: RunMode,
     chain_key: attestor_primitives::ChainKey,
     public_addr: Option<String>,
+    api_host: std::net::IpAddr,
     api_port: u16,
     boot_nodes: Vec<libp2p::Multiaddr>,
     reserved_peers: Vec<libp2p::PeerId>,
@@ -70,6 +71,7 @@ fn default_logs() -> std::path::PathBuf {
 
 #[derive(Debug, Default, serde::Deserialize)]
 struct ConfigFileApi {
+    host: Option<std::net::IpAddr>,
     port: Option<u16>,
 }
 
@@ -187,6 +189,18 @@ impl Config {
                     .env("ATTESTOR_API_PORT")
                     .required(false)
                     .value_parser(clap::value_parser!(u16))
+            )
+            .arg(
+                clap::arg!(--"api-host" <IP>)
+                    .help("Attestor api bind address")
+                    .long_help(
+                        "Address the /metrics and /health endpoint binds to. Defaults to 0.0.0.0 \
+                        (all interfaces). Set 127.0.0.1 or a private interface address to keep \
+                        the endpoint off public networks."
+                    )
+                    .env("ATTESTOR_API_HOST")
+                    .required(false)
+                    .value_parser(clap::value_parser!(std::net::IpAddr))
             )
             .arg(
                 clap::arg!(-b --"boot-nodes" [MULTIADDR] ...)
@@ -466,6 +480,12 @@ impl Config {
             },
         };
 
+        let api_host = matches
+            .get_one::<std::net::IpAddr>("api-host")
+            .cloned()
+            .or(config_file.api.host)
+            .unwrap_or(common::constants::DEFAULT_API_HOST);
+
         let api_port = matches
             .get_one::<u16>("api-port")
             .cloned()
@@ -602,6 +622,7 @@ impl Config {
             boot_nodes,
             reserved_peers,
             public_addr,
+            api_host,
             api_port,
             p2p_port,
             eth_rps,
@@ -830,6 +851,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .with_api(
             attestor::tasks::api::ConfigBuilder::new()
+                .with_host(args.api_host)
                 .with_port(args.api_port)
                 .build(),
         )

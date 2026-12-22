@@ -43,6 +43,10 @@ pub const DEFAULT_P2P_PORT: u16 = 9000;
 /// [`api worker`]: crate::worker::api
 pub const DEFAULT_API_PORT: u16 = 9100;
 
+/// Default bind address of the api endpoint: all interfaces, so probes and scrapers can reach it.
+pub const DEFAULT_API_HOST: std::net::IpAddr =
+    std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+
 /// Header used for the `/metrics` enpoint in the [`api worker`].
 ///
 /// [`api worker`]: crate::worker::api
