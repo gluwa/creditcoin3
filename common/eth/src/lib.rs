@@ -2376,14 +2376,23 @@ impl Client {
     /// different chain and fails the lookup with [`Error::BlockTagDisagreement`] rather than
     /// picking a side; callers retry on the next head.
     ///
+    /// Agreeing on the hash only says the block exists, not that it carries the tag: a primary
+    /// that over-reports (a proxy or misconfigured node that maps `safe` to `latest`) names a
+    /// block every synced provider holds. So the candidate also needs one other provider whose
+    /// own tag answer is at or above it. When no provider gives that, and some provider holds the
+    /// candidate block while reporting the tag below it, the highest such answer becomes the
+    /// candidate and is confirmed the same way. In normal operation providers sit a step apart
+    /// and this costs at most that step.
+    ///
     /// A provider that has not reached the candidate height cannot confirm it and cannot veto it
     /// either. It is logged at warn and skipped. This is what keeps a stale or lagging fallback
     /// harmless: taking the lowest height instead would let one backup that stopped syncing pin
     /// maturity for the whole pipeline at the height it froze on, since its block there hashes
     /// identically to the canonical one. Providers that error, time out (see
     /// [`Client::with_call_timeout`]) or answer `null` do not take part either; every provider
-    /// answering `null` counts as "not found", as before. With a single provider the whole thing
-    /// degenerates to that provider's answer, which is why per-replica provider diversity is the
+    /// answering `null` counts as "not found", as before. With a single provider, or when no other
+    /// provider holds the candidate block, the whole thing degenerates to that provider's answer,
+    /// which is why per-replica provider diversity is the
     /// deployment change that gives this check its teeth.
     pub async fn get_block_by_tag(&self, tag: BlockTag) -> Result<TaggedBlock, Error> {
         use futures::future::join_all;
@@ -2423,7 +2432,7 @@ impl Client {
             .or_else(|| reported.iter().max_by_key(|(_, block)| block.number))
             .cloned();
 
-        if let Some((candidate_label, candidate)) = candidate {
+        if let Some((mut candidate_label, mut candidate)) = candidate {
             for (err_label, err) in errors {
                 tracing::warn!(
                     provider = %err_label,
@@ -2434,114 +2443,144 @@ impl Client {
                 );
             }
 
-            let mut agreed = 1usize;
-            let checks = reported
-                .iter()
-                .filter(|(label, _)| *label != candidate_label)
-                .map(|(label, block)| {
-                    let provider = providers
-                        .iter()
-                        .find(|(l, _)| l == label)
-                        .map(|(_, p)| *p)
-                        .expect("label came from this provider list");
-                    async move {
-                        if block.number == candidate.number {
-                            return (label.clone(), Confirmation::Hash(block.hash));
-                        }
-                        // A different tag height says nothing about whether this provider holds
-                        // the candidate block: `safe` and `finalized` trail the head by dozens of
-                        // blocks, so a peer whose tag is a step behind almost always has the
-                        // candidate height already, and a forked primary that sits slightly ahead
-                        // of honest fallbacks must not escape the hash check on that account.
-                        // Ask for the block and let the hash decide; only a provider with no block
-                        // at that height gets to abstain.
-                        pacer.acquire().await;
-                        let read = timed(
-                            timeout,
-                            provider.get_block(BlockId::Number(BlockNumberOrTag::Number(
-                                candidate.number,
-                            ))),
-                        )
-                        .await;
-                        let confirmation = match read {
-                            Ok(Some(b)) => Confirmation::Hash(b.header.hash),
-                            Ok(None) if block.number < candidate.number => {
-                                Confirmation::Behind(block.number)
+            loop {
+                let mut agreed = 1usize;
+                // Whether another provider's own tag answer is at or above the candidate.
+                let mut corroborated = false;
+                // The highest tag answer among providers that hold the candidate block but report
+                // the tag below it.
+                let mut lower: Option<(String, TaggedBlock)> = None;
+                let checks = reported
+                    .iter()
+                    .filter(|(label, _)| *label != candidate_label)
+                    .map(|(label, block)| {
+                        let provider = providers
+                            .iter()
+                            .find(|(l, _)| l == label)
+                            .map(|(_, p)| *p)
+                            .expect("label came from this provider list");
+                        async move {
+                            if block.number == candidate.number {
+                                return (label, block, Confirmation::Hash(block.hash));
                             }
-                            Ok(None) => Confirmation::Missing,
-                            Err(e) => Confirmation::Failed(e),
-                        };
-                        (label.clone(), confirmation)
-                    }
-                });
-            for (label, confirmation) in join_all(checks).await {
-                match confirmation {
-                    Confirmation::Hash(hash) if hash == candidate.hash => agreed += 1,
-                    Confirmation::Hash(actual) => {
-                        return Err(Error::BlockTagDisagreement {
-                            tag,
-                            number: candidate.number,
-                            reported_by: candidate_label,
-                            expected: candidate.hash,
-                            disagreeing: label,
-                            actual,
-                        });
-                    }
-                    Confirmation::Behind(at) => {
-                        // Has not reached the candidate height at all: cannot confirm, must not
-                        // veto. Loud, because a fallback that is persistently behind is a stale
-                        // fallback.
-                        tracing::warn!(
-                            provider = %label,
-                            %tag,
-                            reports = at,
-                            candidate = candidate.number,
-                            behind_by = candidate.number - at,
-                            "block tag lookup: provider has no block at the candidate height yet and cannot confirm it"
-                        );
-                    }
-                    Confirmation::Missing => {
-                        // Reports the tag past a height it cannot serve: a broken provider, not a
-                        // fork. It does not get to hold the lookup up either.
-                        tracing::warn!(
-                            provider = %label,
-                            %tag,
-                            number = candidate.number,
-                            "block tag lookup: provider reports the tag past a height it cannot serve; ignored"
-                        );
-                    }
-                    Confirmation::Failed(err) => {
-                        tracing::warn!(
-                            provider = %label,
-                            %tag,
-                            number = candidate.number,
-                            error = %err,
-                            "block tag lookup: could not confirm the candidate with this provider"
-                        );
+                            // A different tag height says nothing about whether this provider holds
+                            // the candidate block: `safe` and `finalized` trail the head by dozens of
+                            // blocks, so a peer whose tag is a step behind almost always has the
+                            // candidate height already, and a forked primary that sits slightly ahead
+                            // of honest fallbacks must not escape the hash check on that account.
+                            // Ask for the block and let the hash decide; only a provider with no block
+                            // at that height gets to abstain.
+                            pacer.acquire().await;
+                            let read = timed(
+                                timeout,
+                                provider.get_block(BlockId::Number(BlockNumberOrTag::Number(
+                                    candidate.number,
+                                ))),
+                            )
+                            .await;
+                            let confirmation = match read {
+                                Ok(Some(b)) => Confirmation::Hash(b.header.hash),
+                                Ok(None) if block.number < candidate.number => {
+                                    Confirmation::Behind(block.number)
+                                }
+                                Ok(None) => Confirmation::Missing,
+                                Err(e) => Confirmation::Failed(e),
+                            };
+                            (label, block, confirmation)
+                        }
+                    });
+                for (label, block, confirmation) in join_all(checks).await {
+                    match confirmation {
+                        Confirmation::Hash(hash) if hash == candidate.hash => {
+                            agreed += 1;
+                            if block.number >= candidate.number {
+                                corroborated = true;
+                            } else if lower.as_ref().is_none_or(|(_, l)| block.number > l.number) {
+                                lower = Some((label.clone(), *block));
+                            }
+                        }
+                        Confirmation::Hash(actual) => {
+                            return Err(Error::BlockTagDisagreement {
+                                tag,
+                                number: candidate.number,
+                                reported_by: candidate_label,
+                                expected: candidate.hash,
+                                disagreeing: label.clone(),
+                                actual,
+                            });
+                        }
+                        Confirmation::Behind(at) => {
+                            // Has not reached the candidate height at all: cannot confirm, must not
+                            // veto. Loud, because a fallback that is persistently behind is a stale
+                            // fallback.
+                            tracing::warn!(
+                                provider = %label,
+                                %tag,
+                                reports = at,
+                                candidate = candidate.number,
+                                behind_by = candidate.number - at,
+                                "block tag lookup: provider has no block at the candidate height yet and cannot confirm it"
+                            );
+                        }
+                        Confirmation::Missing => {
+                            // Reports the tag past a height it cannot serve: a broken provider, not a
+                            // fork. It does not get to hold the lookup up either.
+                            tracing::warn!(
+                                provider = %label,
+                                %tag,
+                                number = candidate.number,
+                                "block tag lookup: provider reports the tag past a height it cannot serve; ignored"
+                            );
+                        }
+                        Confirmation::Failed(err) => {
+                            tracing::warn!(
+                                provider = %label,
+                                %tag,
+                                number = candidate.number,
+                                error = %err,
+                                "block tag lookup: could not confirm the candidate with this provider"
+                            );
+                        }
                     }
                 }
-            }
 
-            if agreed < reported.len() {
-                tracing::warn!(
-                    %tag,
-                    number = candidate.number,
-                    agreed,
-                    answered = reported.len(),
-                    configured = providers.len(),
-                    "block tag resolved without full agreement"
-                );
-            } else {
-                tracing::debug!(
-                    %tag,
-                    number = candidate.number,
-                    hash = ?candidate.hash,
-                    agreed,
-                    configured = providers.len(),
-                    "block tag resolved"
-                );
+                if !corroborated {
+                    if let Some((lower_label, lower)) = lower {
+                        // The candidate block exists, but nobody else reports the tag that high.
+                        tracing::warn!(
+                            %tag,
+                            reported_by = %candidate_label,
+                            candidate = candidate.number,
+                            provider = %lower_label,
+                            reports = lower.number,
+                            "block tag lookup: no other provider reports the tag at the candidate height; using the highest one that does"
+                        );
+                        (candidate_label, candidate) = (lower_label, lower);
+                        continue;
+                    }
+                }
+
+                if agreed < reported.len() {
+                    tracing::warn!(
+                        %tag,
+                        number = candidate.number,
+                        agreed,
+                        answered = reported.len(),
+                        configured = providers.len(),
+                        "block tag resolved without full agreement"
+                    );
+                } else {
+                    tracing::debug!(
+                        %tag,
+                        number = candidate.number,
+                        hash = ?candidate.hash,
+                        agreed,
+                        configured = providers.len(),
+                        "block tag resolved"
+                    );
+                }
+                return Ok(candidate);
             }
-            return Ok(candidate);
         }
 
         match merge_provider_lookup(got_definitive_none, errors) {
