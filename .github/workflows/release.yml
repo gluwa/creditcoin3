@@ -276,6 +276,20 @@ jobs:
             --previous-tag "${{ needs.setup.outputs.previous_release }}" \
             --changelog changelog.md
 
+      - name: Append runtime info to changelog
+        shell: bash
+        run: |
+          # download-artifact does not preserve the executable bit
+          chmod a+x artifact/subwasm
+          {
+            printf '\n### Runtime info\n\n'
+            # subwasm's own "authorizeUpgrade hash" is for a parachain call, which this chain does not have
+            printf 'To authorize this upgrade, pass the **Blake2-256 hash** to system.authorizeUpgrade, not the "authorizeUpgrade hash".\n\n'
+            printf '```\n'
+            artifact/subwasm info "artifact/creditcoin-${{ needs.sanity-check.outputs.TAG_NAME }}-runtime.wasm"
+            printf '```\n'
+          } >> changelog.md
+
       - name: Compress native binaries
         shell: bash
         working-directory: artifact/
