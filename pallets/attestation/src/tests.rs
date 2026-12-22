@@ -648,6 +648,46 @@ fn register_attestor_requires_funds_for_bond_and_controller_funding() {
 }
 
 #[test]
+fn balance_locked_by_another_pallet_cannot_back_a_bond() {
+    use frame_support::traits::{LockableCurrency, WithdrawReasons};
+
+    ExtBuilder.build_and_execute(|| {
+        let free = Balances::free_balance(STASH_3);
+        let before = Attestation::get_free_balance(&STASH_3);
+
+        // Another pallet (staking, say) locks the whole stash.
+        Balances::set_lock(*b"otherlck", &STASH_3, free, WithdrawReasons::all());
+        assert_eq!(Attestation::get_free_balance(&STASH_3), 0);
+
+        let att = Attestor::new(STASH_3, ATTESTOR_1);
+        assert_noop!(
+            Attestation::register_attestor(att.stash, SUPPORTED_CHAIN_KEY, att.attestor_id),
+            Error::<Test>::InsufficientBalance
+        );
+
+        // With half of it locked elsewhere, only the other half can back bonds, and the
+        // bond's own lock does not hide the foreign one from the next registration.
+        Balances::set_lock(*b"otherlck", &STASH_3, free / 2, WithdrawReasons::all());
+        assert_eq!(Attestation::get_free_balance(&STASH_3), before - free / 2);
+        assert_ok!(Attestation::set_min_bond_requirement(
+            RuntimeOrigin::root(),
+            SUPPORTED_CHAIN_KEY,
+            free / 4
+        ));
+        let att = Attestor::new(STASH_3, ATTESTOR_1);
+        assert_ok!(Attestation::register_attestor(
+            att.stash,
+            SUPPORTED_CHAIN_KEY,
+            att.attestor_id
+        ));
+        assert_noop!(
+            Attestation::bond_extra(SUPPORTED_CHAIN_KEY, &STASH_3),
+            Error::<Test>::InsufficientBalance
+        );
+    })
+}
+
+#[test]
 fn bond_extra_never_records_a_partial_bond() {
     ExtBuilder.build_and_execute(|| {
         let att = Attestor::new(STASH_3, ATTESTOR_1);
