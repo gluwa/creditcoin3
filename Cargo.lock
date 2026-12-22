@@ -15217,7 +15217,6 @@ dependencies = [
 [[package]]
 name = "sp-trie"
 version = "42.0.1"
-source = "git+https://github.com/paritytech/polkadot-sdk?branch=stable2512#3b3ed75847d0c761b41dd778304b611a54f0f228"
 dependencies = [
  "ahash 0.8.12",
  "foldhash 0.1.5",

@@ -704,13 +704,11 @@ fn test_gas_costs_scale_correctly() {
         let small_continuity = create_valid_continuity_chain(99, 3);
 
         // Test 2: Many siblings and blocks
-        // Note: Transaction size doesn't affect precompile gas (calldata pre-charged by EVM)
+        // Same transaction size in both, so only siblings and continuity blocks differ
         let large_siblings = vec![H256::random(); 20];
         let large_continuity = create_valid_continuity_chain(99, 11);
 
         // Calculate expected gas differences
-        // Note: Transaction data (calldata) gas is pre-charged by EVM, not by precompile
-        // Only merkle siblings and continuity blocks affect precompile gas costs
         let siblings_diff = (large_siblings.len() - small_siblings.len()) as u64;
         let continuity_diff = (large_continuity.len() - small_continuity.len()) as u64;
 
@@ -722,7 +720,7 @@ fn test_gas_costs_scale_correctly() {
         assert_eq!(
             expected_gas_diff,
             siblings_diff * 48 + continuity_diff * 48,
-            "Gas should scale correctly with input sizes (48 per hash operation, calldata pre-charged by EVM)"
+            "Gas should scale correctly with input sizes (48 per hash operation)"
         );
     });
 }

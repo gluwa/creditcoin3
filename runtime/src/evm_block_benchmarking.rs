@@ -75,18 +75,79 @@ const SSTORE_CHANGE: &[u8] = &[0x80, 0x80, 0x55];
 /// the first calldata word says. The counter stays on top of the stack, so a
 /// body may read it with `DUP1`, but must leave the stack as it found it.
 fn looped(body: &[u8], unroll: usize) -> Vec<u8> {
+    looped_after(&[], body, unroll)
+}
+
+/// `looped`, with `prefix` run once before the loop. `prefix` must leave the
+/// stack empty.
+fn looped_after(prefix: &[u8], body: &[u8], unroll: usize) -> Vec<u8> {
+    let mut code = prefix.to_vec();
     // PUSH0 CALLDATALOAD; loop: JUMPDEST DUP1 ISZERO PUSH2 <end> JUMPI
-    let mut code = vec![0x5f, 0x35, 0x5b, 0x80, 0x15, 0x61, 0, 0, 0x57];
+    let loop_at = u8::try_from(code.len() + 2).expect("short prefix; qed");
+    let end_at = code.len() + 6;
+    code.extend_from_slice(&[0x5f, 0x35, 0x5b, 0x80, 0x15, 0x61, 0, 0, 0x57]);
     for _ in 0..unroll {
         code.extend_from_slice(body);
     }
     // PUSH1 1 SWAP1 SUB PUSH1 <loop> JUMP; end: JUMPDEST STOP
-    code.extend_from_slice(&[0x60, 0x01, 0x90, 0x03, 0x60, 0x02, 0x56]);
+    code.extend_from_slice(&[0x60, 0x01, 0x90, 0x03, 0x60, loop_at, 0x56]);
     let end = code.len();
     code.extend_from_slice(&[0x5b, 0x00]);
-    code[6..8].copy_from_slice(&(end as u16).to_be_bytes());
+    code[end_at..end_at + 2].copy_from_slice(&(end as u16).to_be_bytes());
     code
 }
+
+/// Input to the modexp precompile at `0x05`: a 1024-byte base, the exponent 1
+/// and an odd 1024-byte modulus. The largest operands the precompile accepts
+/// with the shortest exponent: almost all of the work is the fixed setup per
+/// call, which its price has to cover.
+fn modexp_input() -> Vec<u8> {
+    let mut input = Vec::with_capacity(MODEXP_INPUT_LEN);
+    for len in [1024u32, 1, 1024] {
+        input.extend_from_slice(&U256::from(len).to_big_endian());
+    }
+    input.extend_from_slice(&[0xff; 1024]);
+    input.push(0x01);
+    let mut modulus = [0xff; 1024];
+    modulus[0] = 0xfd;
+    modulus[1023] = 0xfd;
+    input.extend_from_slice(&modulus);
+    input
+}
+
+/// The length of `modexp_input`: three length words and the operands.
+const MODEXP_INPUT_LEN: usize = 96 + 1024 + 1 + 1024;
+
+/// `PUSH2 <len> PUSH1 32 PUSH0 CALLDATACOPY`: copies the modexp input, which
+/// follows the iteration count in calldata, to memory offset 0.
+const MODEXP_PREFIX: &[u8] = &[
+    0x61,
+    (MODEXP_INPUT_LEN >> 8) as u8,
+    MODEXP_INPUT_LEN as u8,
+    0x60,
+    0x20,
+    0x5f,
+    0x37,
+];
+/// `STATICCALL(GAS, 0x05, 0, <len>, 0x0880, 1024) POP`: one modexp call on the
+/// input in memory, with the result written past it.
+const MODEXP_CALL: &[u8] = &[
+    0x61,
+    0x04,
+    0x00,
+    0x61,
+    0x08,
+    0x80,
+    0x61,
+    (MODEXP_INPUT_LEN >> 8) as u8,
+    MODEXP_INPUT_LEN as u8,
+    0x5f,
+    0x60,
+    0x05,
+    0x5a,
+    0xfa,
+    0x50,
+];
 
 fn transaction<T: Config>(
     nonce: u32,
@@ -176,6 +237,7 @@ pub mod shapes {
     pub const SSTORE_NEW_MAX: u32 = 3_300;
     pub const SSTORE_CHANGE_MAX: u32 = 14_400;
     pub const CALLDATA_MAX_KIB: u32 = 5_000;
+    pub const MODEXP_MAX: u32 = 150;
 
     /// `n` plain value transfers, each from its own sender to a new account.
     /// 75M gas / 21k gas caps a block at 3571.
@@ -223,6 +285,21 @@ pub mod shapes {
 
     pub fn run_looped<T: Config>(iterations: u32) {
         call_looped::<T>(iterations);
+    }
+
+    pub fn modexp_setup<T: Config>() {
+        prepare::<T>();
+        deploy::<T>(looped_after(MODEXP_PREFIX, MODEXP_CALL, 1));
+    }
+
+    /// One transaction making `i` modexp calls on `modexp_input`.
+    pub fn modexp_run<T: Config>(i: u32) {
+        let mut input = U256::from(i).to_big_endian().to_vec();
+        input.extend_from_slice(&modexp_input());
+        T::transact(
+            SENDER,
+            transaction::<T>(0, BLOCK_GAS_LIMIT, CONTRACT, U256::zero(), input),
+        );
     }
 
     pub fn calldata_setup<T: Config>() {
@@ -348,6 +425,20 @@ mod benchmarks {
         block_gas::<T>();
     }
 
+    /// `i` modexp calls at ~492k gas each, so 150 is ~74M gas.
+    #[benchmark]
+    fn evm_block_modexp(i: Linear<1, MODEXP_MAX>) {
+        modexp_setup::<T>();
+
+        #[block]
+        {
+            modexp_run::<T>(i);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
     impl_benchmark_test_suite!(
         Pallet,
         crate::evm_block_benchmarking::new_test_ext(),
@@ -390,6 +481,10 @@ mod tests {
                     calldata_setup::<Runtime>();
                     calldata_run::<Runtime>(x)
                 }
+                "modexp" => {
+                    modexp_setup::<Runtime>();
+                    modexp_run::<Runtime>(x)
+                }
                 _ => unreachable!(),
             }
             finalize::<Runtime>();
@@ -410,7 +505,7 @@ mod tests {
 
         let per_gas = crate::WeightPerGas::get().ref_time();
 
-        let shapes: [Shape; 6] = [
+        let shapes: [Shape; 7] = [
             ("transfers", TRANSFERS_MAX, W::evm_block_transfers),
             ("log0", LOG0_MAX, W::evm_block_log0),
             ("log4", LOG4_MAX, W::evm_block_log4),
@@ -421,6 +516,7 @@ mod tests {
                 W::evm_block_sstore_change,
             ),
             ("calldata", CALLDATA_MAX_KIB, W::evm_block_calldata),
+            ("modexp", MODEXP_MAX, W::evm_block_modexp),
         ];
         for (shape, max, weight) in shapes {
             let (gas_low, gas_high) = (shape_gas(shape, 1), shape_gas(shape, max));

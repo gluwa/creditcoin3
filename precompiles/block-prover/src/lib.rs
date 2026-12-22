@@ -110,14 +110,15 @@ where
     Runtime::AccountId: From<[u8; 32]>,
     <Runtime as pallet_evm::Config>::AddressMapping: AddressMapping<Runtime::AccountId>,
 {
-    /// Charge for the raw input, per 32-byte word, before any entry point runs.
+    /// Charge for the raw input before any entry point runs: the copy rate plus EVM memory
+    /// expansion for the buffer it is decoded into (see `verify::input_decode_gas`).
     #[precompile::pre_check]
     fn charge_input_decode(handle: &mut impl PrecompileHandle) -> EvmResult<()> {
-        let gas = crate::verify::INPUT_DECODE_WORD_COST
-            .checked_mul(crate::verify::words(handle.input().len()))
-            .ok_or(PrecompileFailure::Error {
+        let gas = crate::verify::input_decode_gas(handle.input().len()).ok_or(
+            PrecompileFailure::Error {
                 exit_status: ExitError::OutOfGas,
-            })?;
+            },
+        )?;
         handle.record_cost(gas)?;
         Ok(())
     }

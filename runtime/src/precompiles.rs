@@ -1,13 +1,12 @@
 //! EVM [`pallet_evm::PrecompileSet`] wiring with delegate-call and caller checks (Frontier /
 //! Moonbeam [`precompile_utils::precompile_set`] pattern).
 
-use crate::Runtime;
+use crate::{modexp::Modexp, Runtime};
 use pallet_evm_precompile_attestor_stash::AttestorStashPrecompile;
 use pallet_evm_precompile_block_prover::BlockProverPrecompile;
 use pallet_evm_precompile_bn128::{Bn128Add, Bn128Mul, Bn128Pairing};
 use pallet_evm_precompile_chain_info::ChainInfoPrecompile;
 use pallet_evm_precompile_ed25519_verifier::Ed25519VerifierPrecompile;
-use pallet_evm_precompile_modexp::Modexp;
 use pallet_evm_precompile_sha3fips::Sha3FIPS256;
 use pallet_evm_precompile_simple::{ECRecover, ECRecoverPublicKey, Identity, Ripemd160, Sha256};
 use pallet_evm_precompile_sr25519_verifier::Sr25519VerifierPrecompile;

@@ -11,6 +11,7 @@ extern crate alloc;
 include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 
 mod check_sender;
+mod ethereum_create;
 mod evm_origin;
 pub use check_sender::CheckSender;
 mod output;
@@ -22,8 +23,8 @@ use sp_core::{crypto::KeyTypeId, OpaqueMetadata, H160, H256, U256};
 use sp_runtime::{
     generic, impl_opaque_keys,
     traits::{
-        BlakeTwo256, Block as BlockT, Convert, DispatchInfoOf, Dispatchable, Get, IdentifyAccount,
-        NumberFor, One, OpaqueKeys, PostDispatchInfoOf, StaticLookup, Verify,
+        BlakeTwo256, Block as BlockT, Convert, DispatchInfoOf, Get, IdentifyAccount, NumberFor,
+        One, OpaqueKeys, PostDispatchInfoOf, StaticLookup, Verify,
     },
     transaction_validity::{
         InvalidTransaction, TransactionPriority, TransactionSource, TransactionValidity,
@@ -79,6 +80,7 @@ use pallet_transaction_payment::Multiplier;
 use randomness_primitives::provider::RandomnessPalletProvider;
 use supported_chains_primitives::{provider::SupportedChainsProvider, MATURITY_EVM_SAFE};
 
+mod modexp;
 mod precompiles;
 pub use precompiles::{used_addresses, GluwaPrecompiles};
 
@@ -1477,6 +1479,9 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
             {
                 Some(Err(InvalidTransaction::Call.into()))
             }
+            RuntimeCall::Ethereum(_) if ethereum_create::exceeds_init_code_limit(self) => {
+                Some(Err(InvalidTransaction::Call.into()))
+            }
             RuntimeCall::Ethereum(call) => call.validate_self_contained(info, dispatch_info, len),
             _ => None,
         }
@@ -1494,6 +1499,9 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
             {
                 Some(Err(InvalidTransaction::Call.into()))
             }
+            RuntimeCall::Ethereum(_) if ethereum_create::exceeds_init_code_limit(self) => {
+                Some(Err(InvalidTransaction::Call.into()))
+            }
             RuntimeCall::Ethereum(call) => {
                 call.pre_dispatch_self_contained(info, dispatch_info, len)
             }
@@ -1507,9 +1515,7 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
     ) -> Option<sp_runtime::DispatchResultWithInfo<PostDispatchInfoOf<Self>>> {
         match self {
             call @ RuntimeCall::Ethereum(pallet_ethereum::Call::transact { .. }) => {
-                Some(call.dispatch(RuntimeOrigin::from(
-                    pallet_ethereum::RawOrigin::EthereumTransaction(info),
-                )))
+                Some(ethereum_create::apply(call, info))
             }
             _ => None,
         }
@@ -2722,6 +2728,7 @@ mod grandpa_equivocation_tests {
         sr25519, Pair,
     };
     use sp_runtime::{
+        traits::Dispatchable,
         transaction_validity::{InvalidTransaction, TransactionSource},
         BuildStorage, Digest, DigestItem,
     };
