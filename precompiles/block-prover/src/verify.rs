@@ -21,8 +21,9 @@ use merkle::TransactionMerkleProof;
 // - SLOAD: 2,100 (warm) / 2,600 (cold)
 //
 // Gas Model:
-// - Raw input: charged per word (INPUT_DECODE_WORD_COST)
-// - Transaction data: the Merkle leaf hash is charged at the Keccak-256 rate
+// - Raw input: copy per word (INPUT_DECODE_WORD_COST) plus EVM memory expansion
+//   (3 per word + words²/512), whoever the caller is
+// - Transaction data: the leaf copy (LEAF_COPY_WORD_COST) plus the Keccak-256 rate
 // - Hash operations: Keccak-256 hash cost = 30 base + 6 per word
 //   - Merkle sibling: hash_inner(left, right) = 65 bytes = 3 words = 48 gas
 //   - Continuity block: hash_payload(height, root, prev_digest) = 72 bytes = 3 words = 48 gas
@@ -41,9 +42,50 @@ pub const KECCAK_WORD_COST: u64 = 6;
 /// Matches the EVM copy rate (`CALLDATACOPY`/`MCOPY`: 3 gas per word).
 pub const INPUT_DECODE_WORD_COST: u64 = 3;
 
+/// Linear part of the EVM memory expansion cost: 3 gas per 32-byte word.
+pub const MEMORY_WORD_COST: u64 = 3;
+
+/// Quadratic part of the EVM memory expansion cost: `words² / 512`.
+pub const MEMORY_QUADRATIC_DIVISOR: u64 = 512;
+
+/// Gas charged per 32-byte word for copying the transaction bytes into the prefixed
+/// leaf buffer in `hash_leaf` (an `MCOPY` in EVM terms: 3 gas per word).
+pub const LEAF_COPY_WORD_COST: u64 = 3;
+
 /// Number of 32-byte words needed to hold `len` bytes.
 pub(crate) fn words(len: usize) -> u64 {
     (len as u64).div_ceil(32)
+}
+
+/// EVM memory expansion cost for a fresh region of `words` words:
+/// `3 * words + words² / 512`, as charged by the EVM when a call frame grows its memory.
+pub fn memory_expansion_gas(words: u64) -> Option<u64> {
+    let linear = MEMORY_WORD_COST.checked_mul(words)?;
+    let quadratic = words.checked_mul(words)? / MEMORY_QUADRATIC_DIVISOR;
+    linear.checked_add(quadratic)
+}
+
+/// Gas for receiving and decoding `input_len` bytes of raw input.
+///
+/// The node copies the input into its own buffers before decoding. A contract doing the same
+/// work would pay `CALLDATACOPY` (3 gas per word) plus memory expansion for the buffer, so the
+/// precompile charges the same. This is what a caller pays even when it passes a buffer from
+/// its own memory, where the transaction's calldata charge does not apply.
+pub fn input_decode_gas(input_len: usize) -> Option<u64> {
+    let words = words(input_len);
+    INPUT_DECODE_WORD_COST
+        .checked_mul(words)?
+        .checked_add(memory_expansion_gas(words)?)
+}
+
+/// Gas for `hash_leaf` over `tx_bytes_len` bytes: copying the bytes behind a one-byte prefix
+/// (3 gas per word) and Keccak-256 over the result (30 + 6 per word).
+pub fn leaf_hash_gas(tx_bytes_len: usize) -> Option<u64> {
+    let words = words(tx_bytes_len.saturating_add(1));
+    LEAF_COPY_WORD_COST
+        .checked_add(KECCAK_WORD_COST)?
+        .checked_mul(words)?
+        .checked_add(KECCAK_BASE_COST)
 }
 
 /// Hard upper bound on the number of continuity roots accepted in a single proof.
@@ -97,11 +139,8 @@ where
             exit_status: ExitError::OutOfGas,
         };
 
-        // `hash_leaf` hashes a one-byte prefix followed by the transaction bytes.
-        let leaf_gas = KECCAK_WORD_COST
-            .checked_mul(words(tx_bytes_len.saturating_add(1)))
-            .and_then(|gas| gas.checked_add(KECCAK_BASE_COST))
-            .ok_or(out_of_gas.clone())?;
+        // `hash_leaf` copies the transaction bytes behind a one-byte prefix and hashes them.
+        let leaf_gas = leaf_hash_gas(tx_bytes_len).ok_or(out_of_gas.clone())?;
         let siblings_gas = CONTINUITY_BLOCK_HASH_COST
             .checked_mul(merkle_siblings_len as u64)
             .ok_or(out_of_gas.clone())?;

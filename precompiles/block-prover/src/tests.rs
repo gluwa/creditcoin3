@@ -13,8 +13,6 @@ use precompile_utils::{evm::logs::log3, solidity, testing::*};
 use sp_core::{H256, U256};
 use utils::block_item_traits::BlockItem;
 
-use crate::verify::{CONTINUITY_BLOCK_HASH_COST, GAS_STORAGE_LOOKUP};
-
 /// Simple test transaction item for merkle tree construction
 #[derive(Debug, Clone)]
 pub(crate) struct TestTransaction {
@@ -942,16 +940,16 @@ fn test_gas_calculation_base() {
 #[test]
 fn test_gas_scales_with_tx_size() {
     ExtBuilder::default().build().execute_with(|| {
-        // Note: Transaction data (calldata) gas is pre-charged by EVM before reaching the precompile
-        // Precompile gas costs are the same regardless of tx size (only merkle/continuity matter)
-        let gas_cost =
-            CONTINUITY_BLOCK_HASH_COST + CONTINUITY_BLOCK_HASH_COST + (GAS_STORAGE_LOOKUP * 2);
+        use crate::verify::{input_decode_gas, leaf_hash_gas};
 
-        // Gas cost should be independent of tx size (calldata handled by EVM)
-        assert!(gas_cost > 0, "Should have some gas cost");
-        assert_eq!(
-            GAS_STORAGE_LOOKUP, 2_600,
-            "Storage lookup should match SLOAD"
+        // The precompile charges for the transaction bytes itself: a contract can pass a buffer
+        // from its own memory, which the transaction's calldata charge does not cover.
+        let gas = |len: usize| input_decode_gas(len).unwrap() + leaf_hash_gas(len).unwrap();
+        assert!(gas(1_000) > gas(100), "Gas should grow with tx size");
+        // Memory expansion is quadratic: twice the bytes costs more than twice the gas.
+        assert!(
+            gas(2 << 20) > 2 * gas(1 << 20),
+            "Large inputs should grow faster than linearly"
         );
     });
 }

@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["attestor/vendor/libp2p-gossipsub"]
+exclude = ["attestor/vendor/libp2p-gossipsub", "vendor/sp-trie"]
 members = [
     "archiver",
     "node",
@@ -380,3 +380,7 @@ lto = "fat"
 # sc-network pins libp2p 0.54. Drop once the workspace moves past libp2p 0.54.
 [patch.crates-io]
 libp2p-gossipsub = { path = "attestor/vendor/libp2p-gossipsub" }
+
+# sp-trie with the shared value cache bounded for large values (see vendor/README.md).
+[patch."https://github.com/paritytech/polkadot-sdk"]
+sp-trie = { path = "vendor/sp-trie" }

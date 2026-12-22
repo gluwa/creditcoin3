@@ -102,19 +102,17 @@ The precompile implements a critical security check: query block digest verifica
 
 ## Gas Costs
 
-The precompile uses the following gas cost model (aligned with standard Ethereum precompiles):
+The precompile charges the following, on top of the caller's own transaction costs
+(constants in `src/verify.rs`):
 
-| Operation | Gas Cost | Description | Comparison |
-|-----------|----------|-------------|------------|
-| Base | 21,000 | Base transaction cost | Matches Ethereum standard transaction cost |
-| Per TX byte | 16 | Per byte of transaction data | Matches EVM calldata cost |
-| Per sibling | 200 | Per Merkle sibling hash verification | Native efficiency vs ~166 in Solidity |
-| Per continuity block | 400 | Per block verification (hash + overhead) | Covers hash computation (~48 gas) + comparisons/overhead (~350 gas) |
-| Hash computation | 48 | Keccak-256 hash (72 bytes = 3 words) | 30 base + 6 per word (matches Ethereum KECCAK256) |
-| Storage lookup | 2,600 | Each attestation/checkpoint read | Matches cold SLOAD |
-| Merkle verification weight | 100,000 | Fixed weight for Merkle tree traversal | Converted to gas via runtime weight-to-gas mapping |
-| Continuity verification weight | 50,000 | Fixed weight for continuity validation | Converted to gas via runtime weight-to-gas mapping |
-| Event emission (non-view only) | ~1,000 | Per event log (3 topics × 32 bytes) | Charged only for non-view functions |
+| Operation | Gas Cost | Description |
+|-----------|----------|-------------|
+| Input decode | 3 per word + memory expansion (3 per word + words² / 512) | Charged on the raw input before any entry point runs. Batch calls also pay the same rate on the summed item lengths, less what the input charge covered |
+| Merkle leaf | 30 + 9 per word | Copying the transaction bytes behind a one-byte prefix (3 per word) and Keccak-256 over the result (30 + 6 per word) |
+| Per Merkle sibling | 48 | Keccak-256 over 65 bytes (30 + 6 × 3 words) |
+| Per continuity root | 48 | Keccak-256 over 72 bytes (30 + 6 × 3 words) |
+| Storage lookup | 2,600 | Each attestation/checkpoint read (cold `SLOAD`) |
+| Event emission (non-view only) | EVM `LOG3` rate | Per verified transaction |
 
 ## Status Codes
 

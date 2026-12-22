@@ -48,6 +48,11 @@ fn over_batch_cap(i: usize) -> String {
     format!("encodedTransactions[{i}]: Value is too large for batch length")
 }
 
+/// The revert for batch item `i` taking the summed item lengths past the array data.
+fn overlaps(i: usize) -> String {
+    format!("encodedTransactions[{i}]: Items overlap in the input")
+}
+
 fn merkle_proof_with(siblings: usize) -> TransactionMerkleProof {
     TransactionMerkleProof {
         root: sp_core::H256::zero(),
@@ -214,7 +219,7 @@ fn aliased_batch_input(tx_len: usize) -> Vec<u8> {
 }
 
 fn input_decode_gas(input: &[u8]) -> u64 {
-    crate::verify::INPUT_DECODE_WORD_COST * crate::verify::words(input.len())
+    crate::verify::input_decode_gas(input.len()).expect("no overflow")
 }
 
 fn batch_call(txs: Vec<Vec<u8>>) -> PCall {
@@ -233,10 +238,9 @@ fn repeated_offsets_count_towards_the_batch_cap() {
     ExtBuilder::default().build().execute_with(|| {
         // Every offset is counted, whether or not it points at an item already seen. The
         // index in the error is the item that takes the running total past the cap:
-        //   4 MiB   -> the second item,
-        //   3 MiB   -> counts as 4 MiB, so also the second,
-        //   512 KiB -> the ninth (4.5 MiB).
-        for (tx_len, first_over) in [(MAX_TX, 1), (3 * MIB, 1), (MIB / 2, 8)] {
+        //   4 MiB -> the second item,
+        //   3 MiB -> counts as 4 MiB, so also the second.
+        for (tx_len, first_over) in [(MAX_TX, 1), (3 * MIB, 1)] {
             precompiles()
                 .prepare_test(
                     Account::Alice,
@@ -249,17 +253,39 @@ fn repeated_offsets_count_towards_the_batch_cap() {
 }
 
 #[test]
-fn repeated_offsets_within_the_batch_cap_decode() {
+fn repeated_offsets_within_the_batch_cap_are_rejected_before_copying() {
     ExtBuilder::default().build().execute_with(|| {
-        // Ten offsets at one 256 KiB item count as 2.5 MiB: under the batch cap.
+        // Ten offsets at one 256 KiB item count as 2.5 MiB: under the batch cap, but the
+        // input holds the bytes once. The second item would be a copy the caller has not
+        // paid for, so decode stops there and the call costs the input charge alone.
+        let input = aliased_batch_input(MIB / 4);
+        let decode_gas = input_decode_gas(&input);
+
         precompiles()
-            .prepare_test(
-                Account::Alice,
-                Account::Precompile,
-                aliased_batch_input(MIB / 4),
-            )
-            .execute_reverts(reverts_with(DECODED));
+            .prepare_test(Account::Alice, Account::Precompile, input)
+            .expect_cost(decode_gas)
+            .execute_reverts(reverts_with(&overlaps(1)));
     });
+}
+
+#[test]
+fn item_lengths_may_fill_the_array_data_but_not_exceed_it() {
+    use precompile_utils::solidity::codec::Reader;
+
+    // Two offsets at one 64-byte item, with 64 further bytes after it: 128 bytes of items
+    // against 224 of array data (two offsets, the length, the item, the padding) decode.
+    let word = |n: usize| sp_core::U256::from(n).to_big_endian();
+    let mut input = [word(32), word(2), word(64), word(64), word(64)].concat();
+    input.extend([0x55u8; 128]);
+    let decoded: BatchEncodedTxs = Reader::new(&input).read().expect("decodes");
+    assert_eq!(Vec::from(decoded).len(), 2);
+
+    // Three offsets at one 96-byte item: the third takes the items to 288 bytes against 224
+    // of array data.
+    let mut input = [word(32), word(3), word(96), word(96), word(96), word(96)].concat();
+    input.extend([0x55u8; 96]);
+    let err = Reader::new(&input).read::<BatchEncodedTxs>().unwrap_err();
+    assert_eq!(err.to_string(), "[2]: Items overlap in the input");
 }
 
 #[test]
@@ -378,7 +404,7 @@ fn batch_encoded_txs_round_trips_as_bytes_array() {
 #[test]
 fn input_is_charged_before_decode() {
     ExtBuilder::default().build().execute_with(|| {
-        // Ten offsets at one 1 MiB item: the fifth takes the batch over the cap.
+        // Ten offsets at one 1 MiB item: the second is a copy the input does not hold.
         let input = aliased_batch_input(MIB);
         let decode_gas = input_decode_gas(&input);
 
@@ -389,11 +415,11 @@ fn input_is_charged_before_decode() {
             .with_target_gas(Some(decode_gas - 1))
             .execute_error(ExitError::OutOfGas);
 
-        // Exactly the input charge: the pre-check passes and decode reports the batch cap.
+        // Exactly the input charge: the pre-check passes and decode rejects the repeat.
         precompiles()
             .prepare_test(Account::Alice, Account::Precompile, input)
             .with_target_gas(Some(decode_gas))
-            .execute_reverts(reverts_with(&over_batch_cap(4)));
+            .execute_reverts(reverts_with(&overlaps(1)));
     });
 }
 
@@ -402,6 +428,7 @@ fn leaf_hash_is_charged_by_transaction_size() {
     ExtBuilder::default().build().execute_with(|| {
         use crate::verify::{
             words, CONTINUITY_BLOCK_HASH_COST, KECCAK_BASE_COST, KECCAK_WORD_COST,
+            LEAF_COPY_WORD_COST,
         };
 
         // A 1 MiB transaction with a one-sibling proof that does not verify: the call pays
@@ -416,13 +443,48 @@ fn leaf_hash_is_charged_by_transaction_size() {
         .encode();
         let expected = input_decode_gas(&input)
             + KECCAK_BASE_COST
-            + KECCAK_WORD_COST * words(MIB + 1)
+            + (LEAF_COPY_WORD_COST + KECCAK_WORD_COST) * words(MIB + 1)
             + CONTINUITY_BLOCK_HASH_COST;
 
         precompiles()
             .prepare_test(Account::Alice, Account::Precompile, input)
             .expect_cost(expected)
             .execute_reverts(|output| output.ends_with(b"Merkle proof validation failed"));
+    });
+}
+
+#[test]
+fn transaction_bytes_cost_grows_like_evm_memory() {
+    ExtBuilder::default().build().execute_with(|| {
+        use crate::verify::{leaf_hash_gas, CONTINUITY_BLOCK_HASH_COST};
+
+        // A contract can send the same buffer from its own memory on every call, so the
+        // transaction's calldata charge does not cover it. The precompile's own charge has to
+        // grow with the size, and faster than linearly, like EVM memory expansion.
+        let run = |len: usize| {
+            let input = PCall::verify {
+                chain_key: 1,
+                height: 2,
+                encoded_transaction: vec![0x55u8; len].into(),
+                merkle_proof: small_merkle_proof(),
+                continuity_proof: small_continuity_proof(),
+            }
+            .encode();
+            let expected =
+                input_decode_gas(&input) + leaf_hash_gas(len).unwrap() + CONTINUITY_BLOCK_HASH_COST;
+            precompiles()
+                .prepare_test(Account::Alice, Account::Precompile, input)
+                .expect_cost(expected)
+                .execute_reverts(|output| output.ends_with(b"Merkle proof validation failed"));
+            expected
+        };
+
+        let one = run(MIB);
+        let two = run(2 * MIB);
+        assert!(
+            two > 2 * one,
+            "2 MiB ({two}) should cost more than twice 1 MiB ({one})"
+        );
     });
 }
 
@@ -449,7 +511,8 @@ impl Rng {
 
 type StockBatch = BoundedVec<BoundedBytes<MaxEncodedTxBytes>, MaxBatchSize>;
 
-/// Decode `input` with both decoders and check they agree wherever the batch cap allows.
+/// Decode `input` with both decoders and check they agree wherever the batch cap and the
+/// overlap check allow.
 fn check_against_stock(case: usize, input: &[u8]) {
     use precompile_utils::solidity::codec::Reader;
 
@@ -467,9 +530,14 @@ fn check_against_stock(case: usize, input: &[u8]) {
                 .filter(|len| *len > 0)
                 .map(usize::next_power_of_two)
                 .sum();
+            // The stock decoder accepted, so the first word is a valid offset to the array
+            // length; the array data is everything after that length.
+            let copied: usize = stock.iter().map(|tx| tx.as_bytes().len()).sum();
+            let data = input.len() - word_at(input, 0) - 32;
             assert!(
-                total > MAX_BATCH,
-                "case {case}: rejected a batch the stock decoder accepts, total {total}"
+                total > MAX_BATCH || copied > data,
+                "case {case}: rejected a batch the stock decoder accepts, total {total}, \
+                 {copied} bytes of items in {data} of array data"
             );
         }
         (Err(_), Ok(_)) => panic!("case {case}: accepted an input the stock decoder rejects"),
@@ -541,6 +609,6 @@ fn batch_decoder_matches_stock_decoder_on_fuzzed_input() {
     assert!(accepted > 500, "only {accepted} mutated inputs decoded");
     assert!(
         over_cap > 0,
-        "no mutated input was rejected by the batch cap alone"
+        "no mutated input was rejected by the batch cap or the overlap check alone"
     );
 }

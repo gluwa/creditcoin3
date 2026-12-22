@@ -2,48 +2,48 @@
 // Ensures gas costs prevent DoS attacks and align with Ethereum standards
 use crate::mock::ExtBuilder;
 use crate::verify::{
-    CALCULATE_TX_INDEX_BASE_COST, CALCULATE_TX_INDEX_ITERATION_COST, CONTINUITY_BLOCK_HASH_COST,
-    GAS_STORAGE_LOOKUP,
+    input_decode_gas, leaf_hash_gas, memory_expansion_gas, words, CALCULATE_TX_INDEX_BASE_COST,
+    CALCULATE_TX_INDEX_ITERATION_COST, CONTINUITY_BLOCK_HASH_COST, GAS_STORAGE_LOOKUP,
 };
+use crate::MaxEncodedTxBytes;
+use frame_support::traits::Get;
 // ============================================================================
 // GAS SECURITY AND DOS PREVENTION TESTS
 // ============================================================================
 
+/// Gas the precompile itself charges for a transaction byte string of `len` bytes: receiving
+/// and decoding it (ignoring the few ABI head words) plus the leaf copy and hash.
+fn tx_bytes_gas(len: usize) -> u64 {
+    input_decode_gas(len).expect("no overflow") + leaf_hash_gas(len).expect("no overflow")
+}
+
 #[test]
 fn test_gas_prevents_dos_with_large_tx_data() {
     ExtBuilder::default().build().execute_with(|| {
-        // Note: Transaction data (calldata) gas is pre-charged by EVM before reaching the precompile
-        // This test verifies that large transactions are still handled correctly
-        // The actual calldata gas cost is handled by EVM, not the precompile
-        let test_cases = vec![
-            (1_000, "1KB"),       // Small transaction
-            (10_000, "10KB"),     // Medium transaction
-            (100_000, "100KB"),   // Large transaction
-            (1_000_000, "1MB"),   // Very large transaction
-            (10_485_760, "10MB"), // Maximum allowed
-        ];
-
-        for (size, label) in test_cases {
-            // Calldata gas is pre-charged by EVM (16 gas per byte)
-            // Precompile only charges for merkle proof and continuity verification
-            println!("{label} transaction: calldata gas pre-charged by EVM (not in precompile)");
-
-            // For 10MB (max size), EVM calldata gas would be prohibitively expensive
-            if size == 10_485_760 {
-                // EVM calldata cost: 16 * 10,485,760 = 167,772,160 gas (pre-charged by EVM)
-                let evm_calldata_cost = 16 * 10_485_760;
-                assert_eq!(
-                    evm_calldata_cost, 167_772_160,
-                    "10MB should cost ~168M gas in EVM"
-                );
-
-                // This exceeds typical block gas limits (30M), preventing DoS
-                assert!(
-                    evm_calldata_cost > 30_000_000,
-                    "Should exceed block gas limit"
-                );
-            }
+        // The transaction's calldata charge does not cover the input when a contract calls the
+        // precompile with a buffer from its own memory, so the precompile charges for the bytes
+        // itself, at least what the same work costs in EVM opcodes:
+        // CALLDATACOPY (3/word) + memory expansion (3/word + words²/512) + KECCAK256 (30 + 6/word).
+        let max = <MaxEncodedTxBytes as Get<u32>>::get() as usize;
+        let mut previous = 0;
+        for size in [1_000, 10_000, 100_000, 1 << 20, max] {
+            let w = words(size);
+            let evm_equivalent = 3 * w + memory_expansion_gas(w).unwrap() + 30 + 6 * w;
+            let charged = tx_bytes_gas(size);
+            println!("{size} byte transaction: {charged} gas (EVM opcodes: {evm_equivalent})");
+            assert!(
+                charged >= evm_equivalent,
+                "{size}: below the EVM opcode cost"
+            );
+            assert!(charged > previous, "{size}: gas must grow with size");
+            previous = charged;
         }
+
+        // The largest transaction takes a large share of the 75M block gas limit.
+        assert!(
+            tx_bytes_gas(max) > 30_000_000,
+            "4 MiB should cost over 30M gas"
+        );
     });
 }
 
@@ -121,8 +121,6 @@ fn test_gas_comparison_with_ethereum_precompiles() {
         // ecrecover costs 3,000 gas
         let ecrecover_gas = 3_000u64;
 
-        // Note: Calldata gas is pre-charged by EVM (16 gas per byte), not charged by precompile
-
         // Storage lookup should match SLOAD
         assert_eq!(GAS_STORAGE_LOOKUP, 2_600, "Should match cold SLOAD");
 
@@ -140,10 +138,11 @@ fn test_gas_for_typical_use_cases() {
         // Test gas costs for typical real-world scenarios
 
         // Scenario 1: Simple ERC20 transfer verification
-        // - 200 byte transaction (calldata gas pre-charged by EVM)
+        // - 200 byte transaction
         // - 4 siblings (2 levels)
         // - 3 continuity blocks
-        let erc20_gas = (4 * CONTINUITY_BLOCK_HASH_COST)
+        let erc20_gas = tx_bytes_gas(200)
+            + (4 * CONTINUITY_BLOCK_HASH_COST)
             + (3 * CONTINUITY_BLOCK_HASH_COST)
             + (GAS_STORAGE_LOOKUP * 2); // Attestation + checkpoint lookups
 
@@ -151,10 +150,11 @@ fn test_gas_for_typical_use_cases() {
         assert!(erc20_gas < 50_000, "Simple transfers should be < 50k gas");
 
         // Scenario 2: Complex DeFi transaction
-        // - 1000 byte transaction (calldata gas pre-charged by EVM)
+        // - 1000 byte transaction
         // - 20 siblings (10 levels)
         // - 10 continuity blocks
-        let defi_gas = (20 * CONTINUITY_BLOCK_HASH_COST)
+        let defi_gas = tx_bytes_gas(1000)
+            + (20 * CONTINUITY_BLOCK_HASH_COST)
             + (10 * CONTINUITY_BLOCK_HASH_COST)
             + (GAS_STORAGE_LOOKUP * 2); // Attestation + checkpoint lookups
 
@@ -162,10 +162,11 @@ fn test_gas_for_typical_use_cases() {
         assert!(defi_gas < 100_000, "Complex DeFi should be < 100k gas");
 
         // Scenario 3: NFT mint verification
-        // - 500 byte transaction (calldata gas pre-charged by EVM)
+        // - 500 byte transaction
         // - 8 siblings (4 levels)
         // - 5 continuity blocks
-        let nft_gas = (8 * CONTINUITY_BLOCK_HASH_COST)
+        let nft_gas = tx_bytes_gas(500)
+            + (8 * CONTINUITY_BLOCK_HASH_COST)
             + (5 * CONTINUITY_BLOCK_HASH_COST)
             + (GAS_STORAGE_LOOKUP * 2); // Attestation + checkpoint lookups
 
@@ -180,18 +181,17 @@ fn test_gas_cost_boundaries() {
         // Test minimum and maximum gas costs
 
         // Minimum: smallest possible query
-        // Note: 1 byte tx calldata gas (16) is pre-charged by EVM
-        let min_gas = // No siblings (single tx block)
+        let min_gas = tx_bytes_gas(1) + // 1 byte transaction, no siblings (single tx block)
                      CONTINUITY_BLOCK_HASH_COST + // 1 block
                      (GAS_STORAGE_LOOKUP * 2); // Attestation + checkpoint lookups
 
         println!("Minimum gas cost: {min_gas}");
-        assert_eq!(min_gas, 48 + (2_600 * 2));
-        assert_eq!(min_gas, 5248, "Minimum should be ~5.2k gas");
+        assert_eq!(min_gas, (6 + 39) + 48 + (2_600 * 2));
+        assert_eq!(min_gas, 5293, "Minimum should be ~5.3k gas");
 
         // Reasonable maximum: large but valid query
-        // Note: 100KB tx calldata gas (1.6M) is pre-charged by EVM
-        let reasonable_max = (40 * CONTINUITY_BLOCK_HASH_COST) +        // 20 level tree
+        let reasonable_max = tx_bytes_gas(100_000) + // 100 KB transaction
+                           (40 * CONTINUITY_BLOCK_HASH_COST) +        // 20 level tree
                            (50 * CONTINUITY_BLOCK_HASH_COST) + // 50 blocks
                            (GAS_STORAGE_LOOKUP * 2); // Attestation + checkpoint lookups
 
@@ -208,14 +208,12 @@ fn test_gas_incentivizes_efficient_queries() {
         // Verify that gas costs incentivize efficient query design
 
         // Inefficient: Extracting many small segments
-        // Note: 1000 byte tx calldata gas is pre-charged by EVM
         let _inefficient_segments = 20; // 20 segments to extract
         let inefficient_gas = (10 * CONTINUITY_BLOCK_HASH_COST)
             + (10 * CONTINUITY_BLOCK_HASH_COST)
             + (GAS_STORAGE_LOOKUP * 2); // Attestation + checkpoint lookups
 
         // Efficient: Extracting fewer, well-designed segments
-        // Note: 1000 byte tx calldata gas is pre-charged by EVM
         let _efficient_segments = 3; // Only 3 segments
         let efficient_gas = (10 * CONTINUITY_BLOCK_HASH_COST) +
                           (5 * CONTINUITY_BLOCK_HASH_COST) + // Shorter chain

@@ -331,4 +331,20 @@ impl<T: frame_system::Config> WeightInfo<T> {
 			.saturating_add(T::DbWeight::get().reads(15))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
+	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
+	/// machine above; it was 1.33x slower than the reference on `evm_block_transfers`. Replace on
+	/// the next reference benchmark run.
+	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
+	pub fn evm_block_modexp(i: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `2389`
+		//  Estimated: `10804`
+		// Minimum execution time: 12_123_000_000 picoseconds.
+		Weight::from_parts(315_504_633_415, 0)
+			.saturating_add(Weight::from_parts(0, 10804))
+			// Standard Error: 688_636_083
+			.saturating_add(Weight::from_parts(8_755_151_342, 0).saturating_mul(i.into()))
+			.saturating_add(T::DbWeight::get().reads(19))
+			.saturating_add(T::DbWeight::get().writes(11))
+	}
 }
