@@ -88,6 +88,86 @@ impl RedialBackoff {
     }
 }
 
+/// Votes for attestors with no known BLS key that one neighbour may relay in a burst before
+/// [`UNKNOWN_VOTE_REFILL_PER_SEC`] applies. Honest relays only forward votes they verified, so
+/// they send these only while our key store trails an election: at most one per new attestor per
+/// height. A relay can also hand over a backlog at once: gossipsub keeps ~50 s of messages
+/// (5 heartbeats of 10 s) for IHAVE/IWANT. The burst covers that window for a full 100-member
+/// committee at the fastest (~1 s) heights net of refill (5,000 - 50 x 32 = 3,400). Screening such a
+/// vote costs only its header decode, so a generous burst costs little.
+const UNKNOWN_VOTE_BURST: f64 = 4096.0;
+
+/// Steady rate at which a neighbour's [`UNKNOWN_VOTE_BURST`] budget refills: above a full
+/// 100-member committee unknown to us at 5 s heights, or 25 members at the fastest (~1 s) heights.
+const UNKNOWN_VOTE_REFILL_PER_SEC: f64 = 32.0;
+
+/// After an eviction, how long further spent votes from the same peer are taken to be what was
+/// already queued on its closing connections rather than a new flood.
+const EVICTION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Peers tracked by [`UnknownVoteBudget`] before entries whose budget has refilled are dropped.
+const UNKNOWN_VOTE_TRACKED_PEERS: usize = 1024;
+
+/// Per-neighbour token bucket for gossiped votes naming an attestor we hold no BLS key for. Such
+/// a vote is ignored, not rejected (our key store may lag an election), so gossipsub scoring never
+/// sees it; this budget is what stops an unregistered peer from sending them without limit.
+/// A peer keeps its spent budget across a disconnect, so reconnecting does not buy a new burst.
+#[derive(Default)]
+struct UnknownVoteBudget(std::collections::HashMap<libp2p::PeerId, PeerVoteBudget>);
+
+struct PeerVoteBudget {
+    tokens: f64,
+    at: std::time::Instant,
+    /// When the peer was last evicted. Within [`EVICTION_GRACE`] after it, further spent votes are
+    /// what was already queued on the closing connections, not a new flood.
+    evicted_at: Option<std::time::Instant>,
+}
+
+impl UnknownVoteBudget {
+    fn refilled(tokens: f64, at: std::time::Instant, now: std::time::Instant) -> f64 {
+        (tokens + now.saturating_duration_since(at).as_secs_f64() * UNKNOWN_VOTE_REFILL_PER_SEC)
+            .min(UNKNOWN_VOTE_BURST)
+    }
+
+    /// Charges one unknown-attestor vote to `peer` at `now`; false once its budget is spent.
+    fn spend(&mut self, peer: libp2p::PeerId, now: std::time::Instant) -> bool {
+        if self.0.len() >= UNKNOWN_VOTE_TRACKED_PEERS && !self.0.contains_key(&peer) {
+            self.0
+                .retain(|_, b| Self::refilled(b.tokens, b.at, now) < UNKNOWN_VOTE_BURST);
+        }
+        let b = self.0.entry(peer).or_insert(PeerVoteBudget {
+            tokens: UNKNOWN_VOTE_BURST,
+            at: now,
+            evicted_at: None,
+        });
+        b.tokens = Self::refilled(b.tokens, b.at, now);
+        b.at = now;
+        if b.tokens >= 1.0 {
+            b.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records that `peer` is evicted at `now`; returns false if it already was within
+    /// [`EVICTION_GRACE`], so what was queued on the closing connections is not a second eviction.
+    /// Time-based rather than tied to connection events: a reconnect racing the close must neither
+    /// reopen the guard early nor hold it shut.
+    fn mark_evicted(&mut self, peer: &libp2p::PeerId, now: std::time::Instant) -> bool {
+        let Some(b) = self.0.get_mut(peer) else {
+            return false;
+        };
+        if b.evicted_at
+            .is_some_and(|at| now.saturating_duration_since(at) < EVICTION_GRACE)
+        {
+            return false;
+        }
+        b.evicted_at = Some(now);
+        true
+    }
+}
+
 #[derive(builder::Builder)]
 pub struct Config {
     pub boot_nodes: Vec<libp2p::Multiaddr>,
@@ -255,6 +335,7 @@ pub async fn run(
     let mut dial_failures: std::collections::HashMap<libp2p::PeerId, u32> =
         std::collections::HashMap::new();
     let mut redial_backoff = RedialBackoff::default();
+    let mut unknown_votes = UnknownVoteBudget::default();
 
     // Finalized controller → networking identity bindings take priority over gossip. During
     // rollout, BLS-verified votes may supply a temporary binding only for active controllers
@@ -392,6 +473,7 @@ pub async fn run(
                     &mut ping_failures,
                     &mut dial_failures,
                     &mut redial_backoff,
+                    &mut unknown_votes,
                     &boot_peers,
                     &mut peers_by_attestor,
                     &peer_registry,
@@ -648,6 +730,7 @@ async fn handle_swarm(
     ping_failures: &mut std::collections::HashMap<libp2p::swarm::ConnectionId, u32>,
     dial_failures: &mut std::collections::HashMap<libp2p::PeerId, u32>,
     redial_backoff: &mut RedialBackoff,
+    unknown_votes: &mut UnknownVoteBudget,
     boot_peers: &std::collections::HashSet<libp2p::PeerId>,
     peers_by_attestor: &mut Vec<(AttestorId, libp2p::PeerId)>,
     peer_registry: &crate::peer_registry::Registry,
@@ -738,7 +821,7 @@ async fn handle_swarm(
         })) => {
             shared.metrics.increase_gossipsub_message_count();
 
-            let (acceptance, learned) = handle_vote_msg(
+            let (acceptance, learned, unknown_attestor) = handle_vote_msg(
                 shared,
                 pending_votes,
                 max_pending_per_height,
@@ -781,6 +864,17 @@ async fn handle_swarm(
                 .report_message_validation_result(&message_id, &propagation_source, decision)
             {
                 tracing::warn!(%message_id, %err, "gossipsub validation-result report failed");
+            }
+
+            if unknown_attestor
+                && charge_unknown_vote(
+                    swarm,
+                    unknown_votes,
+                    propagation_source,
+                    std::time::Instant::now(),
+                )
+            {
+                shared.metrics.increase_unknown_attestor_vote_flood_count();
             }
         }
         // Subscription and gossipsub-support events. These carry no vote, but the absence of
@@ -1201,6 +1295,32 @@ fn is_peer_denied(
     )
 }
 
+/// Charges a vote for an unknown attestor to the neighbour that relayed it, and evicts that
+/// neighbour once its [`UnknownVoteBudget`] is spent. Reserved peers (boot, configured and
+/// committee peers) are never charged: their relays are the votes we need when our key store
+/// catches up after an election. Returns whether the neighbour was evicted. Messages already
+/// queued on the closing connection are dropped without another eviction; a neighbour that
+/// reconnects keeps its spent budget, so its next unknown-attestor vote evicts it again.
+fn charge_unknown_vote(
+    swarm: &mut libp2p::Swarm<behavior::P2PBehavior>,
+    budget: &mut UnknownVoteBudget,
+    peer: libp2p::PeerId,
+    now: std::time::Instant,
+) -> bool {
+    if swarm.behaviour().admission.is_reserved(&peer)
+        || budget.spend(peer, now)
+        || !budget.mark_evicted(&peer, now)
+    {
+        return false;
+    }
+    tracing::warn!(
+        peer_id = %peer,
+        "🌊 peer keeps relaying votes for unknown attestors — disconnecting"
+    );
+    evict_peer(swarm, peer);
+    true
+}
+
 /// Remove a peer from the Kademlia routing table and force-close any live connection to it.
 /// Only the vote-learned reservation is released: the deny gate reads `bls_store`, which can
 /// trail the finalized registry, so finalized committee capacity is revoked solely by
@@ -1379,17 +1499,34 @@ async fn handle_vote_msg(
     peers_by_attestor: &[(AttestorId, libp2p::PeerId)],
     source: Option<libp2p::PeerId>,
     bytes: &[u8],
-) -> (Acceptance, Option<AttestorId>) {
-    // `decode_all` enforces canonical SCALE consumption — payloads with trailing bytes are
-    // malformed gossip and rejected outright rather than silently accepted.
-    let Ok(vote) = Vote::decode_all(&mut &bytes[..]) else {
-        tracing::warn!("⛔ failed to decode vote");
-        return (Acceptance::Reject, None);
+) -> (Acceptance, Option<AttestorId>, bool) {
+    let (vote, pubkey) = match screen_vote(bytes, shared.chain_key, |attestor| {
+        shared.bls_store.pubkey(attestor.account_id())
+    }) {
+        Screened::Malformed => {
+            tracing::warn!("⛔ failed to decode vote");
+            return (Acceptance::Reject, None, false);
+        }
+        Screened::WrongChain(chain_key) => {
+            tracing::warn!(?chain_key, "🌐 wrong chain key");
+            return (Acceptance::Reject, None, false);
+        }
+        Screened::UnknownAttestor { attestor, height } => {
+            // Ignore, NOT Reject: "unknown" means *our* bls_store has no pubkey for the claimed
+            // attestor, which is just as often our own staleness (an election we haven't
+            // processed, a missing on-chain BLS key registration) as a bogus identity. Rejecting
+            // would P4-penalize whoever relayed it (see the pool-error arm below). Debug plus a
+            // counter, not a WARN per vote: anyone on the topic can send these; the caller
+            // charges them to the relaying peer's `UnknownVoteBudget`.
+            shared.metrics.increase_unknown_attestor_vote_count();
+            tracing::debug!(%attestor, height, "👤 unknown attestor — dropping");
+            return (Acceptance::Ignore, None, true);
+        }
+        Screened::Known(vote, pubkey) => (*vote, pubkey),
     };
 
     let local = shared.proof_cache.local_data(vote.height);
-    let pubkey = shared.bls_store.pubkey(vote.attestor.account_id());
-    let result = verify_vote(&vote, shared.chain_key, local.as_ref(), pubkey.as_ref());
+    let result = verify_vote(&vote, shared.chain_key, local.as_ref(), Some(&pubkey));
 
     // Only trust (and later act on) the peer → attestor binding for the first copy of a vote that
     // BLS-verified as genuinely this attestor's and that the pool took in. A re-publish of a vote
@@ -1457,10 +1594,9 @@ async fn handle_vote_msg(
         VerifyResult::NoLocal => {
             // We haven't produced at this height yet. Before buffering, gate on cheap checks
             // so a peer can't grow this map without bound:
-            //   * membership — we can't BLS-verify without local data, but we CAN check the sender
-            //     is in the active attestor set. `verify_vote` returns `NoLocal` *before* its
-            //     membership check, so do it here; an unknown sender is rejected outright rather
-            //     than buffered.
+            //   * membership — we can't BLS-verify without local data, but the sender is in the
+            //     active attestor set: `screen_vote` already dropped votes naming an attestor we
+            //     hold no key for, so none of them is buffered.
             //   * producible height — the height must be one we could actually produce locally
             //     (on the attestation schedule and within the catch-up window). Off-schedule or
             //     far-future heights never gain local data, so buffering them is pure memory-
@@ -1474,21 +1610,7 @@ async fn handle_vote_msg(
             //     rejected. Without a binding yet we can't authenticate, so we admit
             //     first-come per `(height, attestor)` — the per-attestor keying still bounds
             //     the damage to one contested slot per claimed identity.
-            if pubkey.is_none() {
-                // Ignore, NOT Reject: "unknown" means *our* bls_store has no pubkey for the
-                // claimed attestor — which is just as often our own staleness (an election we
-                // haven't processed, a missing on-chain BLS key registration) as a bogus
-                // identity. Rejecting would P4-penalize whoever relayed it (see the pool-error
-                // arm above). Not buffered either: without a pubkey the vote can never verify.
-                // Debug plus a counter, not a WARN per vote: anyone on the topic can send these.
-                shared.metrics.increase_unknown_attestor_vote_count();
-                tracing::debug!(
-                    attestor = %vote.attestor,
-                    height = vote.height,
-                    "👤 unknown attestor at no-local height — dropping"
-                );
-                Acceptance::Ignore
-            } else if !worth_buffering(shared, vote.height) {
+            if !worth_buffering(shared, vote.height) {
                 tracing::debug!(
                     digest = ?vote.digest,
                     height = vote.height,
@@ -1529,21 +1651,66 @@ async fn handle_vote_msg(
             tracing::warn!(digest = ?vote.digest, height = vote.height, "🔏 bad bls sig");
             Acceptance::Reject
         }
-        VerifyResult::WrongChain => {
-            tracing::warn!(?vote.chain_key, "🌐 wrong chain key");
-            Acceptance::Reject
-        }
-        VerifyResult::UnknownAttestor => {
-            // Ignore, NOT Reject — same reasoning as the no-local unknown-attestor arm: this
-            // verdict reflects our local bls_store view, not provable message invalidity.
-            // Debug plus a counter, as in the no-local arm.
-            shared.metrics.increase_unknown_attestor_vote_count();
-            tracing::debug!(attestor = %vote.attestor, "👤 unknown attestor — dropping");
-            Acceptance::Ignore
-        }
+        // `screen_vote` already returned for both (it only hands over votes on our chain from an
+        // attestor whose key we hold); kept with the same verdicts so the match stays total.
+        VerifyResult::WrongChain => Acceptance::Reject,
+        VerifyResult::UnknownAttestor => Acceptance::Ignore,
     };
 
-    (acceptance, learned)
+    (acceptance, learned, false)
+}
+
+/// The fields a [`Vote`] encodes before its signature, in the same order, so a gossiped vote can
+/// be checked against our chain and key store before the signature bytes are touched.
+#[derive(parity_scale_codec::Decode)]
+struct VoteHeader {
+    chain_key: attestor_primitives::ChainKey,
+    height: attestor_primitives::Height,
+    #[allow(dead_code)]
+    digest: attestor_primitives::Digest,
+    attestor: AttestorId,
+}
+
+enum Screened {
+    /// Not a canonically encoded vote.
+    Malformed,
+    /// A vote for another chain.
+    WrongChain(attestor_primitives::ChainKey),
+    /// A vote naming an attestor we hold no BLS key for; its signature was never decoded.
+    UnknownAttestor {
+        attestor: AttestorId,
+        height: attestor_primitives::Height,
+    },
+    /// A fully decoded vote and the key of the attestor it names.
+    Known(Box<Vote>, bls_signatures::PublicKey),
+}
+
+/// Decodes a gossiped vote in two steps. Decoding the BLS signature decompresses a G2 point,
+/// which costs far more than the rest of the message, so the chain and the attestor's key are
+/// checked on the header first and only votes we could verify pay for the signature.
+/// `decode_all` then enforces canonical SCALE consumption: trailing bytes are malformed gossip.
+fn screen_vote(
+    bytes: &[u8],
+    chain_key: attestor_primitives::ChainKey,
+    pubkey_of: impl FnOnce(&AttestorId) -> Option<bls_signatures::PublicKey>,
+) -> Screened {
+    use parity_scale_codec::Decode;
+    let Ok(header) = VoteHeader::decode(&mut &bytes[..]) else {
+        return Screened::Malformed;
+    };
+    if header.chain_key != chain_key {
+        return Screened::WrongChain(header.chain_key);
+    }
+    let Some(pubkey) = pubkey_of(&header.attestor) else {
+        return Screened::UnknownAttestor {
+            attestor: header.attestor,
+            height: header.height,
+        };
+    };
+    match Vote::decode_all(&mut &bytes[..]) {
+        Ok(vote) => Screened::Known(Box::new(vote), pubkey),
+        Err(_) => Screened::Malformed,
+    }
 }
 
 /// The peer `attestor` is bound to: its registered networking identity, or during rollout the
@@ -3493,5 +3660,150 @@ mod tests {
             duplicate_relay(&[], &local, &local, Some(author)),
             DuplicateRelay::Drop
         );
+    }
+
+    // ---------------------------* vote screening *--------------------------- //
+
+    use super::{charge_unknown_vote, screen_vote, Screened, UnknownVoteBudget};
+    use super::{UNKNOWN_VOTE_BURST, UNKNOWN_VOTE_REFILL_PER_SEC};
+    use parity_scale_codec::Encode as _;
+
+    fn signer() -> bls_signatures::PrivateKey {
+        bls_signatures::PrivateKey::new([1u8; 32])
+    }
+
+    #[test]
+    fn a_known_attestors_vote_decodes_in_full() {
+        let vote = vote_at(100);
+        let bytes = vote.encode();
+        let pubkey = signer().public_key();
+        match screen_vote(&bytes, 1, |a| (*a == att(1)).then_some(pubkey)) {
+            Screened::Known(decoded, key) => {
+                assert_eq!(decoded.encode(), bytes);
+                assert_eq!(key, pubkey);
+            }
+            _ => panic!("expected Known"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_attestors_vote_never_reaches_the_signature() {
+        // Bytes that are not a G2 point: decoding the signature would fail, so an `Ignore`
+        // verdict proves the signature was never decoded.
+        let mut bytes = vote_at(100).encode();
+        let sig_start = bytes.len() - 96;
+        bytes[sig_start..].fill(0xFF);
+        match screen_vote(&bytes, 1, |_| None) {
+            Screened::UnknownAttestor { attestor, height } => {
+                assert_eq!(attestor, att(1));
+                assert_eq!(height, 100);
+            }
+            _ => panic!("expected UnknownAttestor"),
+        }
+        // The same bytes from a known attestor are malformed gossip.
+        let pubkey = signer().public_key();
+        assert!(matches!(
+            screen_vote(&bytes, 1, |_| Some(pubkey)),
+            Screened::Malformed
+        ));
+    }
+
+    #[test]
+    fn wrong_chain_truncated_and_padded_votes_are_screened_out() {
+        let bytes = vote_at(100).encode();
+        let pubkey = signer().public_key();
+        assert!(matches!(
+            screen_vote(&bytes, 2, |_| Some(pubkey)),
+            Screened::WrongChain(1)
+        ));
+        assert!(matches!(
+            screen_vote(&bytes[..10], 1, |_| Some(pubkey)),
+            Screened::Malformed
+        ));
+        let mut padded = bytes.clone();
+        padded.push(0);
+        assert!(matches!(
+            screen_vote(&padded, 1, |_| Some(pubkey)),
+            Screened::Malformed
+        ));
+    }
+
+    #[test]
+    fn the_unknown_vote_budget_allows_a_burst_then_refills() {
+        let peer = libp2p::PeerId::random();
+        let other = libp2p::PeerId::random();
+        let t0 = std::time::Instant::now();
+        let mut budget = UnknownVoteBudget::default();
+        for _ in 0..UNKNOWN_VOTE_BURST as usize {
+            assert!(budget.spend(peer, t0));
+        }
+        assert!(!budget.spend(peer, t0));
+        // Budgets are per peer.
+        assert!(budget.spend(other, t0));
+        // One token back after 1/rate seconds.
+        let later = t0 + std::time::Duration::from_secs_f64(1.0 / UNKNOWN_VOTE_REFILL_PER_SEC);
+        assert!(budget.spend(peer, later));
+        assert!(!budget.spend(peer, later));
+    }
+
+    #[test]
+    fn honest_relay_traffic_stays_within_the_unknown_vote_budget() {
+        // While our key store trails an election, a relay forwards one verified vote per new
+        // attestor per height. A whole 100-member committee unknown to us at 5 s heights stays
+        // inside the budget indefinitely, and so does a 25-member one at 1 s heights.
+        let t0 = std::time::Instant::now();
+        let mut budget = UnknownVoteBudget::default();
+        for (interval, members) in [(5u64, 100), (1, 25)] {
+            let peer = libp2p::PeerId::random();
+            for height in 0..200u64 {
+                let at = t0 + std::time::Duration::from_secs(interval * height);
+                for _ in 0..members {
+                    assert!(
+                        budget.spend(peer, at),
+                        "{members} @ {interval}s, height {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flooding_unreserved_peer_is_evicted_but_a_reserved_peer_is_not() {
+        let mut swarm = swarm();
+        let flooder = libp2p::PeerId::random();
+        let member = libp2p::PeerId::random();
+        let addr: libp2p::Multiaddr = "/ip4/10.0.0.1/tcp/1".parse().unwrap();
+        swarm
+            .behaviour_mut()
+            .kad
+            .add_address(&flooder, addr.clone());
+        swarm.behaviour_mut().kad.add_address(&member, addr);
+        swarm.behaviour_mut().admission.reserve(member);
+
+        let t0 = std::time::Instant::now();
+        let mut budget = UnknownVoteBudget::default();
+        let mut evicted = 0;
+        for _ in 0..(UNKNOWN_VOTE_BURST as usize * 2) {
+            assert!(!charge_unknown_vote(&mut swarm, &mut budget, member, t0));
+            if charge_unknown_vote(&mut swarm, &mut budget, flooder, t0) {
+                evicted += 1;
+            }
+        }
+        assert_eq!(
+            evicted, 1,
+            "queued messages after an eviction are not a second eviction"
+        );
+
+        // A reconnect does not buy a new burst: once the grace for queued messages has passed,
+        // the flooder's next vote over budget evicts it again (the refill since then is spent
+        // first).
+        let later = t0 + super::EVICTION_GRACE;
+        let again = (0..UNKNOWN_VOTE_BURST as usize)
+            .filter(|_| charge_unknown_vote(&mut swarm, &mut budget, flooder, later))
+            .count();
+        assert_eq!(again, 1);
+        assert!(routing_addrs_of(&mut swarm, &flooder).is_empty());
+        assert!(!routing_addrs_of(&mut swarm, &member).is_empty());
+        assert!(swarm.behaviour().admission.is_reserved(&member));
     }
 }
