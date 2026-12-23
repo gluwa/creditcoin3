@@ -433,18 +433,8 @@ async fn handle_submission_result(
     }
 }
 
-/// Re-check a stashed or retried quorum against the *live* chain state immediately before
-/// submission:
-///
-/// 1. Drop votes whose signer left the active attestor set (the runtime filters `attestors` to
-///    `ActiveAttestors`; a stale signer in the aggregate yields `InvalidBlsSignature`).
-/// 2. Re-fetch the live quorum (`2/3+1` of `|ActiveAttestors|`) and require the surviving vote
-///    count to still satisfy it (otherwise the runtime rejects with `MajorityNotReached`).
-///
-/// If signers were dropped but the quorum still stands, the BLS aggregate and attestor list are
-/// rebuilt from the surviving votes. Returns `None` when the quorum no longer satisfies the live
-/// threshold (or the threshold fetch was cancelled at shutdown) — the caller drops the stash and
-/// unlocks the height.
+/// Re-check a stashed quorum against the *live* chain state immediately before submission: its
+/// anchor must be the finalized digest, and its votes must pass [`revalidate_votes`].
 async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Option<Aggregated> {
     // Anchor check first (cheap, no RPC). A stash was continuity-validated *at stash time*,
     // where `validate_proof_chain`'s pipeline case accepts a proof tail linking to the
@@ -466,13 +456,28 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
                     height = stashed.height,
                     ?anchor,
                     ?finalized,
-                    "⚓ held quorum's continuity anchor is not the finalized digest — dropping"
+                    "⚓ stashed quorum's continuity anchor is not the finalized digest — dropping"
                 );
                 return None;
             }
         }
     }
 
+    revalidate_votes(shared, stashed).await
+}
+
+/// Re-check the votes of a stashed or retried quorum against the *live* chain state:
+///
+/// 1. Drop votes whose signer left the active attestor set (the runtime filters `attestors` to
+///    `ActiveAttestors`; a stale signer in the aggregate yields `InvalidBlsSignature`).
+/// 2. Re-fetch the live quorum (`2/3+1` of `|ActiveAttestors|`) and require the surviving vote
+///    count to still satisfy it (otherwise the runtime rejects with `MajorityNotReached`).
+///
+/// If signers were dropped but the quorum still stands, the BLS aggregate and attestor list are
+/// rebuilt from the surviving votes. Returns `None` when the quorum no longer satisfies the live
+/// threshold (or the threshold fetch was cancelled at shutdown) — the caller drops the quorum and
+/// unlocks the height.
+async fn revalidate_votes(shared: &Arc<Shared>, held: SignedQuorum) -> Option<Aggregated> {
     let chain_key = shared.chain_key;
     // `Client::quorum` reads the active set and the target from one storage snapshot. Deriving
     // from the target alone would overshoot on any chain whose target sits above the
@@ -483,7 +488,7 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
     .await
     .ok()? as usize;
 
-    let votes: Vec<Vote> = stashed
+    let votes: Vec<Vote> = held
         .votes
         .iter()
         .filter(|v| shared.bls_store.pubkey(v.attestor.account_id()).is_some())
@@ -492,8 +497,8 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
 
     if votes.len() < threshold {
         tracing::warn!(
-            digest = ?stashed.digest,
-            height = stashed.height,
+            digest = ?held.digest,
+            height = held.height,
             needed = threshold,
             got = votes.len(),
             "🗳️ held quorum below live threshold"
@@ -501,8 +506,8 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
         return None;
     }
 
-    let mut signed = stashed.signed;
-    if votes.len() < stashed.votes.len() {
+    let mut signed = held.signed;
+    if votes.len() < held.votes.len() {
         // Some signers went inactive — rebuild the aggregate from the surviving votes.
         let sigs = votes.iter().map(|v| v.signature_bls.0).collect::<Vec<_>>();
         let agg_sig = bls_signatures::aggregate(&sigs)
@@ -514,8 +519,8 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
     }
 
     Some(Aggregated {
-        height: stashed.height,
-        digest: stashed.digest,
+        height: held.height,
+        digest: held.digest,
         attestation_signed: signed,
         votes,
     })
@@ -1007,6 +1012,20 @@ fn quorum_anchor(signed: &common::types::AttestationSigned) -> Option<Digest> {
         .or_else(|| signed.prev_digest())
 }
 
+/// Whether the chain finalized something other than the quorum's anchor at or above the anchor's
+/// height, so the proof can no longer extend it. A lower finalized height is not a conflict: the
+/// anchor may be a pending parent, or the finalized watch may lag.
+fn anchor_superseded(
+    signed: &common::types::AttestationSigned,
+    height: Height,
+    finalized: Option<AttestationInfo>,
+) -> bool {
+    let start = signed.continuity_proof.start_block_number(height);
+    finalized.is_some_and(|info| {
+        info.height >= start.saturating_sub(1) && Some(info.digest) != quorum_anchor(signed)
+    })
+}
+
 /// Submission states shared between the validation loop and a submission task.
 const SUBMISSION_PENDING: u8 = 0;
 const SUBMISSION_BROADCAST: u8 = 1;
@@ -1189,7 +1208,7 @@ async fn submit_one(
                 votes: agg.votes,
             };
             let fresh =
-                tokio::time::timeout_at(submit_deadline, revalidate_stashed(shared, quorum)).await;
+                tokio::time::timeout_at(submit_deadline, revalidate_votes(shared, quorum)).await;
             let Ok(Some(fresh)) = fresh else {
                 tracing::info!(
                     height,
@@ -1200,6 +1219,18 @@ async fn submit_one(
             agg = fresh;
             if !*shared.can_attest_rx.borrow() {
                 tracing::info!(height, "⏳ chilled, skipping resubmission");
+                return OutcomeInternal::Unresolved;
+            }
+            let finalized = *shared.latest_finalized_rx.borrow();
+            if finalized.is_some_and(|info| info.height >= height) {
+                return OutcomeInternal::Finalized;
+            }
+            if anchor_superseded(&agg.attestation_signed, height, finalized) {
+                tracing::info!(
+                    height,
+                    ?finalized,
+                    "⚓ another attestation finalized past the anchor, not resubmitting"
+                );
                 return OutcomeInternal::Unresolved;
             }
         }
@@ -1712,6 +1743,38 @@ mod tests {
             continuity_proof: Default::default(),
         };
         assert_eq!(quorum_anchor(&signed), Some(prev));
+    }
+
+    #[test]
+    fn anchor_is_superseded_only_by_another_digest_at_or_above_its_height() {
+        let anchor = Digest::from([0x22; 32]);
+        let other = Digest::from([0x33; 32]);
+        let mut signed = attestor_primitives::SignedAttestation {
+            attestation: cached(Some(anchor)).attestation_data,
+            signature: [0u8; 96],
+            attestors: vec![],
+            continuity_proof: Default::default(),
+        };
+        let superseded = |signed: &_, height, digest| {
+            super::anchor_superseded(signed, 10, Some(AttestationInfo { height, digest }))
+        };
+
+        // An empty proof puts the anchor at height 9.
+        assert!(!super::anchor_superseded(&signed, 10, None));
+        assert!(!superseded(&signed, 9, anchor));
+        // The parent is still pending, or the watch lags.
+        assert!(!superseded(&signed, 8, other));
+        assert!(superseded(&signed, 9, other));
+
+        // Three proof blocks put it at height 6.
+        signed.continuity_proof = attestor_primitives::block::ContinuityProof {
+            lower_endpoint_digest: anchor,
+            roots: vec![Digest::zero(); 3],
+        };
+        assert!(!superseded(&signed, 6, anchor));
+        assert!(!superseded(&signed, 5, other));
+        assert!(superseded(&signed, 6, other));
+        assert!(superseded(&signed, 7, other));
     }
 
     #[test]
