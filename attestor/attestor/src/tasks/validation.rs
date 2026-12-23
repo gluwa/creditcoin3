@@ -24,7 +24,7 @@ use attestor_primitives::{Digest, Height};
 use bls_signatures::Serialize as _;
 
 use crate::error::Error;
-use crate::shared::Shared;
+use crate::shared::{AttestationInfo, Shared};
 
 pub async fn run(shared: Arc<Shared>, pool_rx: Receiver) -> Result<(), Error> {
     let mut in_flight: Option<tokio::task::JoinHandle<Submission>> = None;
@@ -1152,11 +1152,11 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     // `PrevalidateAttestationCommit` tags every admitted commit with
     // `provides = (chain_key, digest)` precisely so the pool keeps one submission per
     // attestation and the every-attestor-submits race is deduplicated at admission. All copies
-    // carry the default priority 0, and replacement needs strictly-greater priority, so
-    // whichever attestor arrives first wins and the rest land here. Resubmitting cannot succeed
-    // while that tx is pending — retrying would spin at wire speed against a healthy node.
-    // Losing this race costs nothing: we are rejected before fees, and the winner's stored
-    // `SignedAttestation` credits every signer in `attestors`, including us.
+    // carry the same priority, and replacement needs strictly-greater priority, so whichever
+    // attestor arrives first wins and the rest land here. Losing this race costs nothing: we are
+    // rejected before fees, and the winner's stored `SignedAttestation` credits every signer in
+    // `attestors`, including us. We keep retrying at `RESUBMIT_PAUSE` until that is settled:
+    // once the winner's tx is in a block our copy is refused as stale (1010).
     const POOL_TOO_LOW_PRIORITY: i32 = 1014;
     // Pace the generic rpc-error retry arm. `Client::reconnect` succeeds instantly against a
     // healthy node (and a success resets its shared backoff), so without a pause a
@@ -1174,6 +1174,7 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     // finalizes it externally).
     let submit_deadline = tokio::time::Instant::now() + common::constants::ATTESTATION_TIMEOUT;
 
+    let mut waiting_for_slot = false;
     let submit_handle = loop {
         match shared
             .cc3
@@ -1214,19 +1215,6 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
                             );
                             return OutcomeInternal::Unresolved;
                         }
-                        if obj.code == POOL_TOO_LOW_PRIORITY {
-                            // A commit for this same `(chain_key, digest)` — normally a peer's,
-                            // see POOL_TOO_LOW_PRIORITY — already holds the pool slot. Same shape
-                            // as the 1010 race: Unresolved lets the handler's bounded wait
-                            // observe it landing, and unlocks the height if it never does.
-                            tracing::info!(
-                                height,
-                                code = obj.code,
-                                "🚦 attestation already pending in txpool — lost the submit race, awaiting its resolution"
-                            );
-                            let _ = reconnect(shared).await;
-                            return OutcomeInternal::Unresolved;
-                        }
                         // Usually "another attestor won the race" — but that competing tx
                         // hasn't finalized yet, so classify as Unresolved: if it does land,
                         // the handler's bounded wait observes it; if not, the height is
@@ -1240,16 +1228,28 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
                         return OutcomeInternal::Unresolved;
                     }
                     if obj.code == POOL_TOO_LOW_PRIORITY {
-                        // A same-nonce tx (ours, still pending) already occupies the pool
-                        // slot — see POOL_TOO_LOW_PRIORITY. Same shape as the 1010 race:
-                        // Unresolved lets the handler's bounded wait observe it landing,
-                        // and unlocks the height if it never does.
-                        tracing::info!(
+                        // A peer's commit for this attestation, or a same-nonce tx of ours,
+                        // holds the slot — see POOL_TOO_LOW_PRIORITY.
+                        if !waiting_for_slot {
+                            waiting_for_slot = true;
+                            tracing::info!(
+                                height,
+                                code = obj.code,
+                                "🚦 attestation already pending in txpool — retrying until it lands or leaves the pool"
+                            );
+                        }
+                        if let Some(outcome) = wait_for_slot(
+                            &shared.token,
+                            shared.latest_finalized_rx.clone(),
                             height,
-                            code = obj.code,
-                            "🚦 same-nonce tx already pending in txpool — awaiting its resolution"
-                        );
-                        return OutcomeInternal::Unresolved;
+                            submit_deadline,
+                            RESUBMIT_PAUSE,
+                        )
+                        .await
+                        {
+                            return outcome;
+                        }
+                        continue;
                     }
                 }
                 tracing::warn!(height, ?err, "submission rpc error");
@@ -1322,6 +1322,32 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
             );
             OutcomeInternal::Unresolved
         }
+    }
+}
+
+/// Pause before retrying a submission whose pool slot is taken. `Some` ends the submission
+/// instead: `height` finalized, the retry window closed, or we are shutting down.
+async fn wait_for_slot(
+    token: &tokio_util::sync::CancellationToken,
+    mut finalized: tokio::sync::watch::Receiver<Option<AttestationInfo>>,
+    height: Height,
+    deadline: tokio::time::Instant,
+    pause: std::time::Duration,
+) -> Option<OutcomeInternal> {
+    tokio::select! {
+        biased;
+        () = token.cancelled() => Some(OutcomeInternal::Unresolved),
+        landed = finalized.wait_for(|info| info.as_ref().is_some_and(|i| i.height >= height)) => {
+            Some(match landed {
+                Ok(_) => OutcomeInternal::Finalized,
+                Err(_) => OutcomeInternal::Unresolved,
+            })
+        }
+        () = tokio::time::sleep_until(deadline) => {
+            tracing::warn!(height, "⏰ txpool slot still taken at the end of the retry window");
+            Some(OutcomeInternal::Unresolved)
+        }
+        () = tokio::time::sleep(pause) => None,
     }
 }
 
@@ -1401,8 +1427,9 @@ mod tests {
 
     use super::{
         carry_heads, cleanup_marker, quorum_anchor, should_unlock_if_unfinalized,
-        take_reinject_budget, validate_proof_chain, wait_out_cleanup, Outcome, Preemptable,
-        QueueHeads, CLEANUP_NO_PROGRESS_TIMEOUT, CLEANUP_POLL_INTERVAL, MAX_REINJECTS_PER_HEIGHT,
+        take_reinject_budget, validate_proof_chain, wait_for_slot, wait_out_cleanup,
+        AttestationInfo, Outcome, OutcomeInternal, Preemptable, QueueHeads,
+        CLEANUP_NO_PROGRESS_TIMEOUT, CLEANUP_POLL_INTERVAL, MAX_REINJECTS_PER_HEIGHT,
         SUBMISSION_BROADCAST, SUBMISSION_PENDING,
     };
     use crate::proof_cache::CachedProof;
@@ -1484,6 +1511,44 @@ mod tests {
         .await;
         assert_eq!(reads.load(Ordering::SeqCst), 4);
         assert_eq!(start.elapsed(), 3 * CLEANUP_POLL_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_slot_retries_until_the_height_lands_or_the_window_closes() {
+        let token = tokio_util::sync::CancellationToken::new();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let pause = std::time::Duration::from_secs(2);
+        let start = tokio::time::Instant::now();
+        let deadline = start + 10 * pause;
+        let wait = |deadline| wait_for_slot(&token, rx.clone(), 7, deadline, pause);
+        let landed = |height| {
+            Some(AttestationInfo {
+                height,
+                digest: Digest::zero(),
+            })
+        };
+
+        // Slot still taken, and a lower height landing changes nothing: retry after the pause.
+        tx.send_replace(landed(6));
+        assert!(wait(deadline).await.is_none());
+        assert_eq!(start.elapsed(), pause);
+
+        assert!(matches!(
+            wait(tokio::time::Instant::now()).await,
+            Some(OutcomeInternal::Unresolved)
+        ));
+
+        tx.send_replace(landed(7));
+        assert!(matches!(
+            wait(deadline).await,
+            Some(OutcomeInternal::Finalized)
+        ));
+
+        token.cancel();
+        assert!(matches!(
+            wait(deadline).await,
+            Some(OutcomeInternal::Unresolved)
+        ));
     }
 
     // A long cleanup that keeps moving is waited out however long it takes.
