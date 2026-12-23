@@ -433,7 +433,8 @@ async fn handle_submission_result(
     }
 }
 
-/// Re-check a stashed quorum against the *live* chain state immediately before submission:
+/// Re-check a stashed or retried quorum against the *live* chain state immediately before
+/// submission:
 ///
 /// 1. Drop votes whose signer left the active attestor set (the runtime filters `attestors` to
 ///    `ActiveAttestors`; a stale signer in the aggregate yields `InvalidBlsSignature`).
@@ -465,7 +466,7 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
                     height = stashed.height,
                     ?anchor,
                     ?finalized,
-                    "⚓ stashed quorum's continuity anchor is not the finalized digest — dropping"
+                    "⚓ held quorum's continuity anchor is not the finalized digest — dropping"
                 );
                 return None;
             }
@@ -495,7 +496,7 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
             height = stashed.height,
             needed = threshold,
             got = votes.len(),
-            "🗳️ stashed quorum below live threshold"
+            "🗳️ held quorum below live threshold"
         );
         return None;
     }
@@ -505,7 +506,7 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
         // Some signers went inactive — rebuild the aggregate from the surviving votes.
         let sigs = votes.iter().map(|v| v.signature_bls.0).collect::<Vec<_>>();
         let agg_sig = bls_signatures::aggregate(&sigs)
-            .map_err(|err| tracing::warn!(?err, "bls re-aggregation of stashed quorum failed"))
+            .map_err(|err| tracing::warn!(?err, "bls re-aggregation of held quorum failed"))
             .ok()?;
         let agg_bytes = agg_sig.as_bytes();
         signed.signature = agg_bytes[..].first_chunk::<96>().copied()?;
@@ -1080,7 +1081,11 @@ enum OutcomeInternal {
     Unresolved,
 }
 
-async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> OutcomeInternal {
+async fn submit_one(
+    shared: &Arc<Shared>,
+    mut agg: Aggregated,
+    state: &AtomicU8,
+) -> OutcomeInternal {
     let height = agg.height;
 
     if !*shared.can_attest_rx.borrow() {
@@ -1143,9 +1148,6 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     }
 
     // Submit.
-    let call = cc_client::cc3::tx()
-        .attestation()
-        .commit_attestation(agg.attestation_signed.into());
     const POOL_INVALID_TX: i32 = 1010;
     // Txpool refused to admit our tx alongside an in-pool one ("Priority is too low"). That
     // in-pool tx is normally a *peer's* commit_attestation for the same attestation, not ours:
@@ -1175,7 +1177,37 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     let submit_deadline = tokio::time::Instant::now() + common::constants::ATTESTATION_TIMEOUT;
 
     let mut waiting_for_slot = false;
+    let mut retrying = false;
     let submit_handle = loop {
+        // Eligibility, the active set or the threshold may have changed since the last attempt,
+        // and a stale submission would only burn fees.
+        if retrying {
+            let quorum = SignedQuorum {
+                height,
+                digest: agg.digest,
+                signed: agg.attestation_signed,
+                votes: agg.votes,
+            };
+            let fresh =
+                tokio::time::timeout_at(submit_deadline, revalidate_stashed(shared, quorum)).await;
+            let Ok(Some(fresh)) = fresh else {
+                tracing::info!(
+                    height,
+                    "🗑️ quorum went stale before the retry, not resubmitting"
+                );
+                return OutcomeInternal::Unresolved;
+            };
+            agg = fresh;
+            if !*shared.can_attest_rx.borrow() {
+                tracing::info!(height, "⏳ chilled, skipping resubmission");
+                return OutcomeInternal::Unresolved;
+            }
+        }
+        retrying = true;
+
+        let call = cc_client::cc3::tx()
+            .attestation()
+            .commit_attestation(agg.attestation_signed.clone().into());
         match shared
             .cc3
             .api()
