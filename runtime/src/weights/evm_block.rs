@@ -347,4 +347,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
+	/// Measured on an Intel i9-14900K (`--steps=4 --repeat=3`) and scaled by 3.1, the ratio between
+	/// the reference machine above and that one on `evm_block_log4` and `evm_block_transfers`.
+	/// Replace on the next reference benchmark run.
+	/// The range of component `i` is `[1, 100]`.
+	pub fn evm_block_ed25519(i: u32, ) -> Weight {
+		Weight::from_parts(2_297_000_000, 0)
+			.saturating_add(Weight::from_parts(4_514_000_000, 0).saturating_mul(i.into()))
+			.saturating_add(T::DbWeight::get().reads(19))
+			.saturating_add(T::DbWeight::get().writes(11))
+	}
 }
