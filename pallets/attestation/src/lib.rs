@@ -550,9 +550,8 @@ pub mod pallet {
         T::DefaultMinBondRequirement::get().into()
     }
 
-    /// Stake bonded for each attestor at registration, settled on unregistration. Attestors
-    /// registered before this map existed have no entry and fall back to the current
-    /// [`MinBondRequirement`].
+    /// Stake bonded for each attestor at registration, settled on unregistration. Every
+    /// registered attestor has an entry.
     #[pallet::storage]
     #[pallet::getter(fn attestor_collateral)]
     pub type AttestorCollateral<T: Config> = StorageDoubleMap<
@@ -692,7 +691,7 @@ pub mod pallet {
     >;
 
     /// The in-code storage version.
-    const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+    const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
 
     #[pallet::pallet]
     #[pallet::storage_version(STORAGE_VERSION)]

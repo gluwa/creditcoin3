@@ -11087,6 +11087,102 @@ mod force_apply_updates {
     }
 }
 
+#[test]
+fn an_attestor_without_a_recorded_bond_cannot_be_settled() {
+    ExtBuilder.build_and_execute(|| {
+        let att = Attestor::new(STASH_1, ATTESTOR_1);
+        assert_ok!(Attestation::register_attestor(
+            att.stash.clone(),
+            SUPPORTED_CHAIN_KEY,
+            att.attestor_id,
+        ));
+        AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+
+        assert_noop!(
+            Attestation::unregister_attestor(att.stash, SUPPORTED_CHAIN_KEY, att.attestor_id),
+            sp_runtime::DispatchError::Corruption
+        );
+    })
+}
+
+#[cfg(test)]
+mod backfill_attestor_collateral_v2_to_v3 {
+    use super::*;
+    use crate::migrations::BackfillAttestorCollateralV2ToV3;
+    use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+
+    fn register(stash: AccountId, attestor_id: AccountId) -> Attestor {
+        let attestor = Attestor::new(stash, attestor_id);
+        assert_ok!(Attestation::register_attestor(
+            attestor.stash.clone(),
+            SUPPORTED_CHAIN_KEY,
+            attestor.attestor_id,
+        ));
+        attestor
+    }
+
+    fn set_min_bond(bond: u128) {
+        assert_ok!(Attestation::set_min_bond_requirement(
+            RuntimeOrigin::root(),
+            SUPPORTED_CHAIN_KEY,
+            bond
+        ));
+    }
+
+    fn recorded(attestor_id: AccountId) -> Option<u128> {
+        Attestation::attestor_collateral(SUPPORTED_CHAIN_KEY, attestor_id)
+    }
+
+    #[test]
+    fn unrecorded_attestors_share_the_stake_the_records_do_not_cover() {
+        ExtBuilder.build_and_execute(|| {
+            let bond = Attestation::min_bond_requirement(SUPPORTED_CHAIN_KEY);
+            // Odd total for the two unrecorded attestors, so the split has a remainder.
+            let first = register(STASH_1, ATTESTOR_1);
+            set_min_bond(bond + 1);
+            register(STASH_1, ATTESTOR_2);
+            set_min_bond(bond * 3);
+            register(STASH_1, ATTESTOR_3);
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_2);
+            StorageVersion::new(2).put::<Pallet<Test>>();
+
+            BackfillAttestorCollateralV2ToV3::<Test>::on_runtime_upgrade();
+
+            assert_eq!(recorded(ATTESTOR_3), Some(bond * 3));
+            let shares = [ATTESTOR_1, ATTESTOR_2].map(|id| recorded(id).unwrap());
+            assert_eq!(shares.iter().sum::<u128>(), bond * 2 + 1);
+            assert!(shares.iter().all(|share| *share >= bond));
+            assert_eq!(
+                Pallet::<Test>::on_chain_storage_version(),
+                StorageVersion::new(3)
+            );
+
+            // Unregistering releases the recorded amount.
+            assert_ok!(Attestation::unregister_attestor(
+                first.stash,
+                SUPPORTED_CHAIN_KEY,
+                first.attestor_id,
+            ));
+            let ledger = Ledger::<Test>::get(STASH_1).unwrap();
+            assert_eq!(ledger.active, bond * 5 + 1 - shares[0]);
+        })
+    }
+
+    #[test]
+    fn runs_once() {
+        ExtBuilder.build_and_execute(|| {
+            register(STASH_1, ATTESTOR_1);
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+            StorageVersion::new(3).put::<Pallet<Test>>();
+
+            BackfillAttestorCollateralV2ToV3::<Test>::on_runtime_upgrade();
+
+            assert_eq!(recorded(ATTESTOR_1), None);
+        })
+    }
+}
+
 #[cfg(test)]
 mod migrate_attestors_count_v1_to_v2 {
     use super::*;
