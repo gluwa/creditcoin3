@@ -21,7 +21,8 @@ use sp_runtime::{
     impl_tx_ext_default,
     traits::{DispatchInfoOf, TransactionExtension, ValidateResult},
     transaction_validity::{
-        InvalidTransaction, TransactionSource, TransactionValidityError, ValidTransaction,
+        InvalidTransaction, TransactionPriority, TransactionSource, TransactionValidityError,
+        ValidTransaction,
     },
 };
 
@@ -56,6 +57,9 @@ use crate::pallet::{Call, Config, MaxCatchup, Pallet};
 /// broadcast and racing to dispatch. Submissions from non-active signers are admitted **without**
 /// that tag, so they cannot reserve or evict the pool slot belonging to a legitimate attestation
 /// (ATTESTOR-V2-008).
+///
+/// A tagged submission also gets the highest pool priority, so the pool keeps the first valid
+/// copy of an attestation. Priorities saturate when the extensions are combined.
 ///
 /// Other calls are passed through untouched. The extension carries no implicit payload and no
 /// state between `validate` and dispatch, so `Implicit`, `Val` and `Pre` are all `()` and all the
@@ -244,8 +248,10 @@ where
                 // `commit_attestation` submissions for the same `(chain_key, digest)` then conflict
                 // in the pool and only one is kept, deduplicating the every-attestor-submits race at
                 // admission time instead of letting all copies broadcast and race to dispatch.
+                // The priority makes the pool keep the first copy.
                 return Ok((
                     ValidTransaction {
+                        priority: TransactionPriority::MAX,
                         provides: sp_std::vec![
                             (Self::IDENTIFIER, chain_key, attestation.digest()).encode()
                         ],

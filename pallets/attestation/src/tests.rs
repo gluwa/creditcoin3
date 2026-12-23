@@ -11742,6 +11742,39 @@ mod prevalidate_attestation_commit_extension {
         })
     }
 
+    /// The extensions' priorities add up saturating, so every tagged commit has the same one.
+    #[test]
+    fn prevalidate_gives_only_the_tagged_commit_the_highest_priority() {
+        ExtBuilder.build_and_execute(|| {
+            let attestor = Attestor::new(STASH_1, ATTESTOR_1);
+            activate(&attestor);
+            assert_ok!(Attestation::force_election(
+                RuntimeOrigin::root(),
+                SUPPORTED_CHAIN_KEY
+            ));
+            let (valid, forged) = valid_and_same_digest_forgery(vec![attestor.clone()]);
+            let other = ValidTransaction {
+                priority: 1_000_000,
+                ..Default::default()
+            };
+
+            let tagged = prevalidate(attestor.attestor_id, &valid);
+            assert_eq!(tagged.priority, u64::MAX);
+            assert_eq!(other.clone().combine_with(tagged).priority, u64::MAX);
+
+            // Without the tag the extension adds no priority.
+            for untagged in [
+                prevalidate(attestor.attestor_id, &forged),
+                prevalidate(ATTESTOR_2, &valid),
+            ] {
+                assert_eq!(
+                    other.clone().combine_with(untagged).priority,
+                    other.priority
+                );
+            }
+        })
+    }
+
     /// Quorum is enforced at admission too, not just in dispatch: an aggregate that verifies but
     /// carries fewer signers than the threshold cannot reserve the slot either.
     #[test]
