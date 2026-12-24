@@ -522,7 +522,7 @@ async fn main() -> Result<()> {
                         batch_buf.clear();
                     }
 
-                    if filled % flush_size as u64 == 0 {
+                    if filled.is_multiple_of(flush_size as u64) {
                         tracing::info!(
                             height = info.height,
                             filled,
@@ -839,7 +839,7 @@ async fn main() -> Result<()> {
         // `flush_every` blocks otherwise.
         let is_flush =
             should_request_flush(at_tip, height, cfg.flush_every, last_tip_flush.elapsed());
-        let is_log = is_flush || count % cfg.flush_every.get() == 0;
+        let is_log = is_flush || count.is_multiple_of(cfg.flush_every.get());
 
         if is_flush {
             let _ = flush_tx.try_send(());
@@ -921,7 +921,8 @@ fn should_request_flush(
     flush_every: std::num::NonZeroU64,
     since_last_tip_flush: Duration,
 ) -> bool {
-    (at_tip && since_last_tip_flush >= TIP_FLUSH_INTERVAL) || height % flush_every.get() == 0
+    (at_tip && since_last_tip_flush >= TIP_FLUSH_INTERVAL)
+        || height.is_multiple_of(flush_every.get())
 }
 
 /// Resolves once the shutdown signal has fired. Cheap to call repeatedly from `select!`.

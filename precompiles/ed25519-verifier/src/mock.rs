@@ -34,18 +34,14 @@ pub type Block = frame_system::mocking::MockBlockU32<Runtime>;
     MaxEncodedLen,
     derive_more::Display,
     TypeInfo,
+    Default,
 )]
 pub enum Account {
     Alice,
     Bob,
+    #[default]
     Bogus,
     Precompile,
-}
-
-impl Default for Account {
-    fn default() -> Self {
-        Self::Bogus
-    }
 }
 
 impl AddressMapping<Account> for Account {

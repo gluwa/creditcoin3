@@ -195,7 +195,7 @@ async fn a_block_reply_over_the_cap_fails_over_to_the_next_endpoint() {
         raw_block,
         raw_receipt,
     });
-    let client = Client::new_with_fallbacks(&hostile.url, &[honest.url.clone()], None)
+    let client = Client::new_with_fallbacks(&hostile.url, std::slice::from_ref(&honest.url), None)
         .await
         .unwrap()
         .with_fetch_mode(BlockFetchMode::RawRlp);

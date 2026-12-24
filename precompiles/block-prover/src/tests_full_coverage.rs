@@ -61,7 +61,11 @@ fn create_proper_merkle_proof_binary(
         let mut next_level = Vec::new();
 
         // Collect siblings for this level
-        let sibling_idx = if index % 2 == 0 { index + 1 } else { index - 1 };
+        let sibling_idx = if index.is_multiple_of(2) {
+            index + 1
+        } else {
+            index - 1
+        };
 
         let sibling_hash = if sibling_idx < current_level.len() {
             current_level[sibling_idx]

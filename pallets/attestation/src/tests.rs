@@ -3107,16 +3107,11 @@ fn commit_attestation_should_error_on_invalid_prev_digest() {
             prev_digest: None,
         };
 
-        let mut signatures = Vec::new();
-        for attestor in vec![attestor.clone()].iter() {
-            let signature = attestor.sign(&attestation.serialize());
-            let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
-                .expect("Failed to create signature");
-
-            signatures.push(bls_sig);
-        }
+        let signature = attestor.sign(&attestation.serialize());
+        let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
+            .expect("Failed to create signature");
         // sign
-        let aggregated_signature = aggregate(&signatures).expect("Failed to aggregate signatures");
+        let aggregated_signature = aggregate(&[bls_sig]).expect("Failed to aggregate signatures");
 
         let continuity_proof =
             construct_fragment(attestation_1.prev_digest(), RangeInclusive::new(1, 9));
@@ -3126,10 +3121,7 @@ fn commit_attestation_should_error_on_invalid_prev_digest() {
             signature: aggregated_signature.as_bytes()[..]
                 .try_into()
                 .expect("Failed to convert to array"),
-            attestors: vec![attestor.clone()]
-                .iter()
-                .map(|a| a.attestor_id)
-                .collect::<Vec<_>>(),
+            attestors: vec![attestor.attestor_id],
             continuity_proof,
         };
 
@@ -3181,16 +3173,11 @@ fn commit_attestation_should_error_on_invalid_continuity_head() {
             prev_digest: Some(attestation_1.digest()),
         };
 
-        let mut signatures = Vec::new();
-        for attestor in vec![attestor.clone()].iter() {
-            let signature = attestor.sign(&attestation.serialize());
-            let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
-                .expect("Failed to create signature");
-
-            signatures.push(bls_sig);
-        }
+        let signature = attestor.sign(&attestation.serialize());
+        let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
+            .expect("Failed to create signature");
         // sign
-        let aggregated_signature = aggregate(&signatures).expect("Failed to aggregate signatures");
+        let aggregated_signature = aggregate(&[bls_sig]).expect("Failed to aggregate signatures");
 
         let continuity_proof = construct_fragment(Some(H256::random()), RangeInclusive::new(1, 9));
 
@@ -3199,10 +3186,7 @@ fn commit_attestation_should_error_on_invalid_continuity_head() {
             signature: aggregated_signature.as_bytes()[..]
                 .try_into()
                 .expect("Failed to convert to array"),
-            attestors: vec![attestor.clone()]
-                .iter()
-                .map(|a| a.attestor_id)
-                .collect::<Vec<_>>(),
+            attestors: vec![attestor.attestor_id],
             continuity_proof,
         };
 
@@ -3258,15 +3242,10 @@ fn commit_attestation_should_error_on_invalid_continuity_block() {
             prev_digest: Some(correct_fragment.compute_continuity_digest(start_block)),
         };
 
-        let mut signatures = Vec::new();
-        for attestor in vec![attestor.clone()].iter() {
-            let signature = attestor.sign(&attestation.serialize());
-            let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
-                .expect("Failed to create signature");
-
-            signatures.push(bls_sig);
-        }
-        let aggregated_signature = aggregate(&signatures).expect("Failed to aggregate signatures");
+        let signature = attestor.sign(&attestation.serialize());
+        let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
+            .expect("Failed to create signature");
+        let aggregated_signature = aggregate(&[bls_sig]).expect("Failed to aggregate signatures");
 
         // Create a proof with correct tail but wrong roots in the middle
         // This will cause the final reconstructed digest to not match the attestation's prev_digest
@@ -3285,10 +3264,7 @@ fn commit_attestation_should_error_on_invalid_continuity_block() {
             signature: aggregated_signature.as_bytes()[..]
                 .try_into()
                 .expect("Failed to convert to array"),
-            attestors: vec![attestor.clone()]
-                .iter()
-                .map(|a| a.attestor_id)
-                .collect::<Vec<_>>(),
+            attestors: vec![attestor.attestor_id],
             continuity_proof,
         };
 
@@ -3403,15 +3379,10 @@ fn commit_attestation_should_error_on_invalid_continuity_genesis_block() {
             prev_digest: Some(correct_fragment.compute_continuity_digest(start_block)),
         };
 
-        let mut signatures = Vec::new();
-        for attestor in vec![attestor.clone()].iter() {
-            let signature = attestor.sign(&attestation.serialize());
-            let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
-                .expect("Failed to create signature");
-
-            signatures.push(bls_sig);
-        }
-        let aggregated_signature = aggregate(&signatures).expect("Failed to aggregate signatures");
+        let signature = attestor.sign(&attestation.serialize());
+        let bls_sig = bls_signatures::Signature::from_bytes(&signature[..])
+            .expect("Failed to create signature");
+        let aggregated_signature = aggregate(&[bls_sig]).expect("Failed to aggregate signatures");
 
         let continuity_proof = correct_fragment;
 
@@ -3420,10 +3391,7 @@ fn commit_attestation_should_error_on_invalid_continuity_genesis_block() {
             signature: aggregated_signature.as_bytes()[..]
                 .try_into()
                 .expect("Failed to convert to array"),
-            attestors: vec![attestor.clone()]
-                .iter()
-                .map(|a| a.attestor_id)
-                .collect::<Vec<_>>(),
+            attestors: vec![attestor.attestor_id],
             continuity_proof,
         };
 

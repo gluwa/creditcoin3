@@ -2168,9 +2168,6 @@ impl_runtime_apis! {
             {
                 use moonbeam_evm_tracer::tracer::EvmTracer;
 
-                let mut config = <Runtime as pallet_evm::Config>::config().clone();
-                config.estimate = true;
-
                 // Initialize block: calls the "on_initialize" hook on every pallet
                 // in AllPalletsWithSystem.
                 Executive::initialize_block(header);
