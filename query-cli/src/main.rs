@@ -9,6 +9,7 @@ mod encoding;
 mod merkle;
 mod native_transfer;
 mod prompt;
+#[cfg(test)]
 mod query_builder;
 mod verification;
 mod workflow;

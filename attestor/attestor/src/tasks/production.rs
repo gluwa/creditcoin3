@@ -935,7 +935,7 @@ async fn wait_for_genesis(
                 // The maturity wait logs its own progress and can take minutes; the stuck-
                 // bootstrap escalation only applies once our genesis vote is out.
                 if !await_maturity {
-                    if waited_secs >= ESCALATE_AFTER_SECS && waited_secs % 60 == 0 {
+                    if waited_secs >= ESCALATE_AFTER_SECS && waited_secs.is_multiple_of(60) {
                         tracing::error!(
                             target,
                             waited_secs,

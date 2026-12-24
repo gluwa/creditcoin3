@@ -216,9 +216,10 @@ impl Drop for Mock {
 async fn fetch_moves_past_a_root_only_primary_to_a_status_fallback() {
     let root_only = Mock::start(receipt_with_root);
     let with_status = Mock::start(receipt_with_status);
-    let client = Client::new_with_fallbacks(&root_only.url, &[with_status.url.clone()], None)
-        .await
-        .unwrap();
+    let client =
+        Client::new_with_fallbacks(&root_only.url, std::slice::from_ref(&with_status.url), None)
+            .await
+            .unwrap();
 
     let ob = match tokio::time::timeout(
         Duration::from_secs(10),
@@ -242,9 +243,10 @@ async fn fetch_fails_at_once_when_every_endpoint_is_root_only() {
     // backs off 10 s, so finishing well inside that proves no retry happened.
     let primary = Mock::start(receipt_with_root);
     let fallback = Mock::start(receipt_with_root);
-    let client = Client::new_with_fallbacks(&primary.url, &[fallback.url.clone()], None)
-        .await
-        .unwrap();
+    let client =
+        Client::new_with_fallbacks(&primary.url, std::slice::from_ref(&fallback.url), None)
+            .await
+            .unwrap();
 
     match tokio::time::timeout(
         Duration::from_secs(5),

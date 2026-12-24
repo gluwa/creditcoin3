@@ -1688,7 +1688,7 @@ fn is_bufferable(
     // `StreamAttestation` emits the genesis attestation once and every later attestation at an
     // absolute multiple of the interval (`next - next % interval`). A height that is neither can
     // never gain local data.
-    if height != genesis && height % interval != 0 {
+    if height != genesis && !height.is_multiple_of(interval) {
         return false;
     }
     // Bound to the window the pool would admit (see `ValidateQuorum::height_admissible`):

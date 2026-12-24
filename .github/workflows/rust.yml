@@ -313,7 +313,7 @@ jobs:
 
       # NOTE: doctests are deliberately not run here, which matches the behaviour this
       # job had before. cargo-llvm-cov only runs doctests when passed --doctests, which
-      # needs nightly, and rust-toolchain.toml pins stable 1.88.0 -- so the ~50 doctest
+      # needs nightly, and rust-toolchain.toml pins stable 1.93.0 -- so the ~50 doctest
       # blocks in common/utils, common/continuity and proof-gen-api-server were never
       # executed in CI. Adding `cargo test --doc` is worth doing, but it is a new gate
       # that may surface pre-existing failures, so it belongs in its own change rather
