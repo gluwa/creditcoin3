@@ -13,7 +13,8 @@ What differs from upstream, all in `src/cache/`:
   larger than `MAX_SHARED_VALUE_CACHE_DATA_SIZE` (4 KiB), not a weak reference
   to their data, and skips values whose data is already gone. The cache's
   limiter counts storage keys only, so data kept alive through those weak
-  references was memory outside `--trie-cache-size`.
+  references was memory outside `--trie-cache-size`. This relies on state
+  version 1, where every value over 32 bytes is a trie node of its own.
 - `mod.rs`, `shared_cache.rs`: tests for the above.
 - `Cargo.toml`: the fields and dependency versions upstream inherits from the
   polkadot-sdk workspace are written out.
