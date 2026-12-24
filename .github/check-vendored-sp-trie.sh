@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-VENDORED=$(sed -nE 's/^A local copy of `sp-trie`.* at `([0-9a-f]{7,40})`.*$/\1/p' vendor/README.md)
+VENDORED=$(sed -nE 's/^A local copy of .sp-trie.* at .([0-9a-f]{7,40})[^0-9a-f].*$/\1/p' vendor/README.md)
 if [ -z "$VENDORED" ]; then
     echo "FAIL: vendor/README.md doesn't name the polkadot-sdk commit sp-trie was copied from"
     exit 1
