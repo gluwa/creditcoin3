@@ -762,19 +762,20 @@ async fn restart_from(
 }
 
 /// Decides from periodic re-reads of the newest cached source block whether the source chain
-/// reorged under the cache. Two mismatches in a row are needed, so one stray answer from a
-/// lagging or forked endpoint does not discard good work.
+/// reorged under the cache. Two mismatches in a row on the same cached block are needed, so one
+/// stray answer from a lagging or forked endpoint does not discard good work.
 #[derive(Default)]
 struct ReorgCheck {
-    suspected: bool,
+    /// The cached hash that did not match last time.
+    suspected: Option<Digest>,
 }
 
 impl ReorgCheck {
     /// `current` is the hash the source chain has now, `None` if it could not be read.
     fn observe(&mut self, cached: Digest, current: Option<Digest>) -> bool {
         let mismatch = current.is_some_and(|current| current != cached);
-        let reorged = mismatch && self.suspected;
-        self.suspected = mismatch && !reorged;
+        let reorged = mismatch && self.suspected == Some(cached);
+        self.suspected = (mismatch && !reorged).then_some(cached);
         reorged
     }
 }
@@ -1061,6 +1062,10 @@ mod tests {
         assert!(check.observe(cached, Some(other)));
         // Reported once; the rebuilt cache starts clean.
         assert!(!check.observe(cached, Some(other)));
+        // A mismatch on another cached block does not confirm the first one.
+        let rebuilt = Digest::from([3; 32]);
+        assert!(!check.observe(rebuilt, Some(other)));
+        assert!(check.observe(rebuilt, Some(other)));
     }
     use std::collections::VecDeque;
     use std::sync::Mutex;
