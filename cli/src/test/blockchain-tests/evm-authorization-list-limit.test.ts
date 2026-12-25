@@ -1,4 +1,5 @@
-import { WebSocketProvider, ethers } from 'ethers';
+import { ethers } from 'ethers';
+import { WebSocketProvider } from '../webSocketProvider';
 
 import { newApi, ApiPromise, KeyringPair } from '../../lib';
 import { parseAmount } from '../../commands/options';

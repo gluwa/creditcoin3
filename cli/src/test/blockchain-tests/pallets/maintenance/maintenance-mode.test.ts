@@ -1,6 +1,7 @@
 import type { ApiDecoration, SubmittableExtrinsic } from '@polkadot/api/types';
 import type { SpRuntimeDispatchError } from '@polkadot/types/lookup';
-import { WebSocketProvider, ethers } from 'ethers';
+import { ethers } from 'ethers';
+import { WebSocketProvider } from '../../../webSocketProvider';
 
 import { newApi, ApiPromise, KeyringPair } from '../../../../lib';
 import { parseAmount } from '../../../../commands/options';
