@@ -992,8 +992,10 @@ fn publish_failure_is_expected(err: &libp2p::gossipsub::PublishError, solo: bool
 }
 
 /// Append a vote to the bounded outbox, dropping the oldest entry on overflow (lowest height —
-/// the one most likely to finalize without our broadcast).
+/// the one most likely to finalize without our broadcast). Replaces an earlier vote at the same
+/// height: production signed again after a rebuild, so the old one must not be re-gossiped.
 fn enqueue_unfinalized(outbox: &mut std::collections::VecDeque<Vote>, vote: Vote) {
+    outbox.retain(|queued| queued.height != vote.height);
     if outbox.len() >= MAX_OUTBOX {
         if let Some(dropped) = outbox.pop_front() {
             tracing::warn!(
@@ -3187,6 +3189,24 @@ mod tests {
         // The two oldest entries (h=0, h=1) were displaced; the newest survives at the back.
         assert_eq!(outbox.front().map(|v| v.height), Some(2));
         assert_eq!(outbox.back().map(|v| v.height), Some(MAX_OUTBOX as u64 + 1));
+    }
+
+    #[test]
+    fn a_new_vote_replaces_the_queued_one_at_the_same_height() {
+        let mut outbox = std::collections::VecDeque::new();
+        enqueue_unfinalized(&mut outbox, vote_at(10));
+        enqueue_unfinalized(&mut outbox, vote_at(20));
+        let resigned = Vote {
+            digest: attestor_primitives::Digest::from([0xBB; 32]),
+            ..vote_at(10)
+        };
+        enqueue_unfinalized(&mut outbox, resigned.clone());
+
+        assert_eq!(outbox.len(), 2);
+        assert_eq!(outbox.back().map(|v| v.digest), Some(resigned.digest));
+        assert!(outbox
+            .iter()
+            .all(|v| v.height != 10 || v.digest == resigned.digest));
     }
 
     // The CI genesis deadlock: all three chain-4 attestors "successfully" published their genesis

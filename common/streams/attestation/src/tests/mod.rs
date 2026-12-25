@@ -489,3 +489,41 @@ async fn root_cache_must_shrink_with_attestation_interval(
     assert_eq!(attestation.header_number(), 2);
     assert_eq!(attestation.continuity_proof.len(), 1);
 }
+
+/// Resetting to the last finalized attestation drops every cached root, and the stream fetches
+/// them again. Recovering from a source reorg relies on it.
+#[rstest::rstest]
+#[tokio::test]
+async fn reversion_to_the_finalized_attestation_drops_the_cached_roots(
+    #[future]
+    #[with(0, nonzero!(2), nonzero!(2))]
+    attestations: (mock::RootSender, mock::TipSender, crate::StreamAttestation),
+) {
+    let (mut roots, mut tip, mut stream_attestation) = attestations.await;
+    assert_eq!(stream_attestation.newest_cached(), None);
+
+    for _ in 0..=2 {
+        roots.send_ready();
+        tip.send_ready();
+    }
+    assert!(poll!(stream_attestation).is_ready());
+    assert_eq!(
+        stream_attestation.newest_cached().map(|(height, _)| height),
+        Some(2)
+    );
+
+    let finalized = stream_attestation.attestation_prev;
+    stream_attestation
+        .note_attestation_chain_reversion(finalized)
+        .await;
+    assert_eq!(stream_attestation.newest_cached(), None);
+
+    for _ in 0..=2 {
+        roots.send_ready();
+        tip.send_ready();
+    }
+    let std::task::Poll::Ready(Some(attestation)) = poll!(stream_attestation) else {
+        panic!("Failed to generate attestation");
+    };
+    assert_eq!(attestation.header_number(), 2);
+}
