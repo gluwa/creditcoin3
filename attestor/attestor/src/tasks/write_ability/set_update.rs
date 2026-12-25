@@ -17,13 +17,14 @@
 //! `attestorSetUpdateNonce` — if an update lands, the nonce bumps and stale in-flight votes are
 //! naturally rejected on-chain (the replay/rollback protection working as intended).
 
+use std::num::NonZero;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alloy::eips::BlockId;
 use alloy::primitives::{Address, U256};
-use alloy::providers::{Provider, ProviderBuilder};
-use anyhow::{Context, Result};
+use alloy::providers::Provider;
+use anyhow::{ensure, Context, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -37,6 +38,12 @@ use super::signing::MessageSigner;
 /// changes only happen on epoch rotation, so a slow poll keeps RPC load negligible while bounding
 /// how long a diverged set goes un-proposed.
 const SET_UPDATE_POLL_SECS: u64 = 60;
+
+/// Read the elected set at finalized Creditcoin heights that are a multiple of this, so attestors
+/// polling at different moments sign the same array even while addresses are being registered or
+/// rotated. 20 blocks (5 min at 15 s) covers several polls and stays far inside the state a
+/// pruned node keeps.
+const SNAPSHOT_INTERVAL_BLOCKS: NonZero<u64> = NonZero::new(20).unwrap();
 
 /// Pin validator reads this many blocks behind head, so a load-balanced RPC backend that is a
 /// block behind does not fail the calls with "header not found". A vote signed against a nonce an
@@ -131,6 +138,86 @@ impl Notices {
     }
 }
 
+/// The destination validator to keep in step, and where to read it from.
+pub struct Destination {
+    pub rpc_url: String,
+    /// Second endpoint that must report the same set and nonce before an update is signed.
+    pub confirm_rpc_url: Option<String>,
+    pub validator: Address,
+    /// Operator-configured `block.chainid`; both endpoints must report it.
+    pub chain_id: u64,
+}
+
+/// The part of the validator's state an update approval is based on.
+#[derive(Debug, PartialEq, Eq)]
+struct ValidatorState {
+    attestors: Vec<Address>,
+    nonce: U256,
+}
+
+async fn read_validator_state(
+    provider: &impl Provider,
+    validator: Address,
+    chain_id: u64,
+    block: BlockId,
+) -> Result<ValidatorState> {
+    let rpc_chain_id = provider
+        .get_chain_id()
+        .await
+        .context("read destination chain id")?;
+    super::attestor_set::check_destination_chain_id(rpc_chain_id, chain_id)
+        .map_err(|reason| anyhow::anyhow!("refusing to sign a set update: {reason}"))?;
+    let contract = IVoteValidator::new(validator, provider);
+    let attestors = contract
+        .attestors()
+        .block(block)
+        .call()
+        .await
+        .context("read EOAValidator.attestors()")?;
+    let nonce = contract
+        .attestorSetUpdateNonce()
+        .block(block)
+        .call()
+        .await
+        .context("read EOAValidator.attestorSetUpdateNonce()")?;
+    Ok(ValidatorState { attestors, nonce })
+}
+
+/// The height to read the second endpoint at: `height`, or its own lagged head when it is behind.
+fn confirm_height(height: u64, second_head: u64) -> u64 {
+    height.min(second_head.saturating_sub(READ_LAG_BLOCKS))
+}
+
+/// Read the validator again from the second endpoint and refuse to go on unless it agrees. The
+/// nonce is what orders approvals, so one endpoint must not decide it. An endpoint that is a few
+/// blocks behind is read at its own head: an update landing in between shows as a disagreement,
+/// and the next cycle retries.
+async fn confirm_validator_state(
+    provider: &impl Provider,
+    dest: &Destination,
+    height: u64,
+    state: &ValidatorState,
+) -> Result<()> {
+    let head = provider
+        .get_block_number()
+        .await
+        .context("second destination RPC: read block number")?;
+    let block = BlockId::number(confirm_height(height, head));
+    let confirmed = read_validator_state(provider, dest.validator, dest.chain_id, block)
+        .await
+        .context("second destination RPC")?;
+    ensure!(
+        confirmed == *state,
+        "refusing to sign a set update: the destination RPCs disagree (nonce {} and {}, {} and {} \
+         attestors)",
+        state.nonce,
+        confirmed.nonce,
+        state.attestors.len(),
+        confirmed.attestors.len()
+    );
+    Ok(())
+}
+
 /// Result of one proposal cycle.
 enum Cycle {
     NoChange,
@@ -186,14 +273,18 @@ pub fn build_set_update_vote(
 async fn propose_once(
     cc3: &cc_client::Client,
     chain_key: u64,
-    dest_rpc_url: &str,
-    validator: Address,
-    expected_chain_id: u64,
+    dest: &Destination,
     signer: &MessageSigner,
 ) -> Result<Cycle> {
-    // Candidate = EVM addresses of the currently-elected attestors that have registered one.
+    let validator = dest.validator;
+    // Candidate = EVM addresses of the elected attestors that have registered one, at a block
+    // every attestor agrees on.
+    let snapshot = cc3
+        .finalized_snapshot(SNAPSHOT_INTERVAL_BLOCKS)
+        .await
+        .context("resolve the Creditcoin snapshot block")?;
     let (registered, active_count) = cc3
-        .active_attestor_evm_addresses(chain_key)
+        .active_attestor_evm_addresses(chain_key, snapshot)
         .await
         .context("read elected attestors' EVM addresses")?;
     let candidate: Vec<Address> = registered
@@ -206,8 +297,7 @@ async fn propose_once(
         // empty set would brick the validator.)
         return Ok(Cycle::NoChange);
     }
-    let provider = ProviderBuilder::new()
-        .connect(dest_rpc_url)
+    let provider = eth::connect_provider(&dest.rpc_url)
         .await
         .map_err(|e| anyhow::anyhow!("connect destination chain RPC: {e}"))?;
     let contract = IVoteValidator::new(validator, &provider);
@@ -215,15 +305,11 @@ async fn propose_once(
         .get_block_number()
         .await
         .context("read destination block number")?;
-    let block = BlockId::number(head.saturating_sub(READ_LAG_BLOCKS));
+    let height = head.saturating_sub(READ_LAG_BLOCKS);
+    let block = BlockId::number(height);
 
-    let current = contract
-        .attestors()
-        .block(block)
-        .call()
-        .await
-        .context("read EOAValidator.attestors()")?;
-    if !set_needs_update(&current, &candidate) {
+    let state = read_validator_state(&provider, validator, dest.chain_id, block).await?;
+    if !set_needs_update(&state.attestors, &candidate) {
         return Ok(Cycle::NoChange);
     }
 
@@ -248,24 +334,19 @@ async fn propose_once(
         }
     };
 
-    let nonce = contract
-        .attestorSetUpdateNonce()
-        .block(block)
-        .call()
-        .await
-        .context("read EOAValidator.attestorSetUpdateNonce()")?;
-    let rpc_chain_id = provider
-        .get_chain_id()
-        .await
-        .context("read destination chain id")?;
-    super::attestor_set::check_destination_chain_id(rpc_chain_id, expected_chain_id)
-        .map_err(|reason| anyhow::anyhow!("refusing to sign a set update: {reason}"))?;
-    let chain_id = U256::from(expected_chain_id);
+    if let Some(confirm_rpc_url) = &dest.confirm_rpc_url {
+        let second = eth::connect_provider(confirm_rpc_url)
+            .await
+            .map_err(|e| anyhow::anyhow!("connect second destination chain RPC: {e}"))?;
+        confirm_validator_state(&second, dest, height, &state).await?;
+    }
 
+    let nonce = state.nonce;
+    let chain_id = U256::from(dest.chain_id);
     let vote = build_set_update_vote(signer, chain_key, validator, &candidate, chain_id, nonce)?;
     tracing::info!(
         proposed = candidate.len(),
-        current = current.len(),
+        current = state.attestors.len(),
         nonce = %nonce,
         "🗳️ proposing attestor-set update — signing and gossiping"
     );
@@ -279,18 +360,18 @@ async fn propose_once(
 /// until `token` fires. Best-effort: read/connection failures are logged and retried next tick.
 /// Connects to the destination chain per-poll for the same self-healing reason as
 /// [`super::attestor_set::watch`].
-#[allow(clippy::too_many_arguments)]
 pub async fn run_proposer(
     cc3: Arc<cc_client::Client>,
     chain_key: u64,
-    dest_rpc_url: String,
-    validator: Address,
-    expected_chain_id: u64,
+    dest: Destination,
     signer: MessageSigner,
     publish_tx: mpsc::Sender<SetUpdateVote>,
     token: CancellationToken,
 ) {
-    tracing::info!(%validator, "🗳️ attestor-set-update proposer online");
+    tracing::info!(validator = %dest.validator, "🗳️ attestor-set-update proposer online");
+    if dest.confirm_rpc_url.is_none() {
+        tracing::warn!("destination_confirm_rpc_url is not set — attestor-set updates rely on a single destination RPC");
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(SET_UPDATE_POLL_SECS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Rate-limit pacing — see the attestor-set watcher: same shared-endpoint collision, same
@@ -330,7 +411,7 @@ pub async fn run_proposer(
 
                 match tokio::time::timeout(
                     super::RPC_ATTEMPT_TIMEOUT,
-                    propose_once(&cc3, chain_key, &dest_rpc_url, validator, expected_chain_id, &signer),
+                    propose_once(&cc3, chain_key, &dest, &signer),
                 )
                 .await
                 {
@@ -625,6 +706,50 @@ mod tests {
                     prop_assert!(!c.passes(registered, active));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_second_endpoint_that_is_behind_is_read_at_its_own_head() {
+        assert_eq!(confirm_height(100, 102), 100);
+        assert_eq!(confirm_height(100, 150), 100);
+        assert_eq!(confirm_height(100, 100), 98);
+        assert_eq!(confirm_height(100, 1), 0);
+    }
+
+    #[tokio::test]
+    async fn an_update_needs_the_second_endpoint_to_agree() {
+        use alloy::primitives::{Bytes, U64};
+        use alloy::providers::{mock::Asserter, ProviderBuilder};
+        use alloy::sol_types::SolValue;
+
+        let a = address!("00000000000000000000000000000000000000aa");
+        let b = address!("00000000000000000000000000000000000000bb");
+        let dest = Destination {
+            rpc_url: String::new(),
+            confirm_rpc_url: None,
+            validator: address!("00000000000000000000000000000000000000e1"),
+            chain_id: 42,
+        };
+        let state = ValidatorState {
+            attestors: vec![a, b],
+            nonce: U256::from(3u64),
+        };
+        let cases = [
+            (42u64, vec![a, b], 3u64, true),
+            (42, vec![a, b], 4, false),
+            (42, vec![a], 3, false),
+            (43, vec![a, b], 3, false),
+        ];
+        for (chain_id, attestors, nonce, agrees) in cases {
+            let replies = Asserter::new();
+            replies.push_success(&U64::from(100u64));
+            replies.push_success(&U64::from(chain_id));
+            replies.push_success(&Bytes::from(attestors.abi_encode()));
+            replies.push_success(&Bytes::from(U256::from(nonce).abi_encode()));
+            let second = ProviderBuilder::new().connect_mocked_client(replies);
+            let result = confirm_validator_state(&second, &dest, 100, &state).await;
+            assert_eq!(result.is_ok(), agrees, "{chain_id} {nonce}: {result:?}");
         }
     }
 

@@ -31,6 +31,11 @@ pub struct Config {
     /// quorum threshold and message-vote EIP-712 domain are all read from here.
     pub destination_eth_rpc_url: Option<url::Url>,
 
+    /// Optional second destination-chain RPC endpoint, run by someone else. When set, an
+    /// attestor-set update is signed only if this endpoint reports the same validator set and
+    /// update nonce as [`destination_eth_rpc_url`](Self::destination_eth_rpc_url).
+    pub destination_confirm_rpc_url: Option<url::Url>,
+
     /// Write-ability chain key (`u64`) for this attestor, set from the top-level `chain_key` at
     /// configuration generation. Used as the `u64` key to resolve the Outbox on-chain (chain-info
     /// precompile → factory) and, via [`write_ability::protocol::chain_key_to_bytes32`], as the
@@ -88,6 +93,7 @@ impl Config {
             enabled: false,
             cc3_eth_rpc_url: None,
             destination_eth_rpc_url: None,
+            destination_confirm_rpc_url: None,
             write_ability_chain_key: 0,
             block_confirmation_depth: DEFAULT_BLOCK_CONFIRMATION_DEPTH,
             start_block: None,
@@ -135,6 +141,18 @@ impl Config {
             "destination_eth_rpc_url",
             self.destination_eth_rpc_url.as_ref(),
         )?;
+        let confirm = self.destination_confirm_rpc_url.as_ref();
+        validate_rpc_url("destination_confirm_rpc_url", confirm)?;
+        require_tls_unless_local("destination_confirm_rpc_url", confirm)?;
+        let endpoint = |u: &url::Url| (u.host_str().map(str::to_owned), u.port_or_known_default());
+        if confirm.is_some()
+            && confirm.map(endpoint) == self.destination_eth_rpc_url.as_ref().map(endpoint)
+        {
+            return Err(
+                "destination_confirm_rpc_url must be a different endpoint than the eth url"
+                    .to_string(),
+            );
+        }
         if self.vote_ttl.is_zero() {
             return Err("vote_ttl must be > 0".to_string());
         }
@@ -263,6 +281,7 @@ mod tests {
             enabled: true,
             cc3_eth_rpc_url: Some("ws://localhost:9944".parse().unwrap()),
             destination_eth_rpc_url: Some("ws://localhost:8545".parse().unwrap()),
+            destination_confirm_rpc_url: None,
             write_ability_chain_key: 2,
             block_confirmation_depth: DEFAULT_BLOCK_CONFIRMATION_DEPTH,
             start_block: None,
@@ -311,6 +330,20 @@ mod tests {
         let mut c = enabled_base();
         c.destination_eth_rpc_url = Some("file:///etc/passwd".parse().unwrap());
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn confirm_rpc_must_be_a_valid_second_endpoint() {
+        let with = |url: &str| {
+            let mut c = enabled_base();
+            c.destination_confirm_rpc_url = Some(url.parse().unwrap());
+            c.validate()
+        };
+        assert!(with("wss://rpc.example.com/key").is_ok());
+        assert!(with("ws://localhost:8546").is_ok());
+        assert!(with("ws://localhost:8545/other-path").is_err()); // same endpoint
+        assert!(with("ws://rpc.example.com").is_err()); // plaintext to a remote host
+        assert!(with("ftp://rpc.example.com").is_err());
     }
 
     #[test]

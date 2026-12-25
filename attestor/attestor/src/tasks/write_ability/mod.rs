@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alloy::primitives::{Address, B256};
-use alloy::providers::{Provider, ProviderBuilder};
+use alloy::providers::Provider;
 use anyhow::anyhow;
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, watch};
@@ -409,7 +409,7 @@ async fn resolve_authorized_outbox<P: Provider>(
 /// path logs and carries on; only the initial call in `run` treats a failure as fatal, and there a
 /// provider we could never build at all genuinely is.
 async fn connect_l1_provider(rpc: &str) -> anyhow::Result<impl Provider + Clone + 'static> {
-    tokio::time::timeout(RPC_ATTEMPT_TIMEOUT, ProviderBuilder::new().connect(rpc))
+    tokio::time::timeout(RPC_ATTEMPT_TIMEOUT, eth::connect_provider(rpc))
         .await
         .map_err(|_| {
             anyhow!("connect Creditcoin L1 EVM RPC timed out after {RPC_ATTEMPT_TIMEOUT:?}")
@@ -467,9 +467,15 @@ pub async fn run(
         Ok(proposer_signer) => Some(tokio::spawn(set_update::run_proposer(
             cc3.clone(),
             cfg.write_ability_chain_key,
-            dest_url.to_string(),
-            validator,
-            destination_chain_id,
+            set_update::Destination {
+                rpc_url: dest_url.to_string(),
+                confirm_rpc_url: cfg
+                    .destination_confirm_rpc_url
+                    .as_ref()
+                    .map(url::Url::to_string),
+                validator,
+                chain_id: destination_chain_id,
+            },
             proposer_signer,
             state.set_update_publish_tx.clone(),
             shared.token.clone(),
