@@ -1,4 +1,5 @@
-import { WebSocketProvider, ethers } from 'ethers';
+import { ethers } from 'ethers';
+import { WebSocketProvider } from '../webSocketProvider';
 
 // `eth_call` state overrides (the third parameter) must apply to contract-creation calls, and a
 // balance or nonce override must take effect for an address the chain has never seen. Both were
