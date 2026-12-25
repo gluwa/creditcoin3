@@ -183,14 +183,26 @@ async fn read_validator_state(
     Ok(ValidatorState { attestors, nonce })
 }
 
-/// Read the validator again from the second endpoint, at the same block, and refuse to go on
-/// unless it agrees. The nonce is what orders approvals, so one endpoint must not decide it.
+/// The height to read the second endpoint at: `height`, or its own lagged head when it is behind.
+fn confirm_height(height: u64, second_head: u64) -> u64 {
+    height.min(second_head.saturating_sub(READ_LAG_BLOCKS))
+}
+
+/// Read the validator again from the second endpoint and refuse to go on unless it agrees. The
+/// nonce is what orders approvals, so one endpoint must not decide it. An endpoint that is a few
+/// blocks behind is read at its own head: an update landing in between shows as a disagreement,
+/// and the next cycle retries.
 async fn confirm_validator_state(
     provider: &impl Provider,
     dest: &Destination,
-    block: BlockId,
+    height: u64,
     state: &ValidatorState,
 ) -> Result<()> {
+    let head = provider
+        .get_block_number()
+        .await
+        .context("second destination RPC: read block number")?;
+    let block = BlockId::number(confirm_height(height, head));
     let confirmed = read_validator_state(provider, dest.validator, dest.chain_id, block)
         .await
         .context("second destination RPC")?;
@@ -293,7 +305,8 @@ async fn propose_once(
         .get_block_number()
         .await
         .context("read destination block number")?;
-    let block = BlockId::number(head.saturating_sub(READ_LAG_BLOCKS));
+    let height = head.saturating_sub(READ_LAG_BLOCKS);
+    let block = BlockId::number(height);
 
     let state = read_validator_state(&provider, validator, dest.chain_id, block).await?;
     if !set_needs_update(&state.attestors, &candidate) {
@@ -325,7 +338,7 @@ async fn propose_once(
         let second = eth::connect_provider(confirm_rpc_url)
             .await
             .map_err(|e| anyhow::anyhow!("connect second destination chain RPC: {e}"))?;
-        confirm_validator_state(&second, dest, block, &state).await?;
+        confirm_validator_state(&second, dest, height, &state).await?;
     }
 
     let nonce = state.nonce;
@@ -696,6 +709,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_second_endpoint_that_is_behind_is_read_at_its_own_head() {
+        assert_eq!(confirm_height(100, 102), 100);
+        assert_eq!(confirm_height(100, 150), 100);
+        assert_eq!(confirm_height(100, 100), 98);
+        assert_eq!(confirm_height(100, 1), 0);
+    }
+
     #[tokio::test]
     async fn an_update_needs_the_second_endpoint_to_agree() {
         use alloy::primitives::{Bytes, U64};
@@ -722,11 +743,12 @@ mod tests {
         ];
         for (chain_id, attestors, nonce, agrees) in cases {
             let replies = Asserter::new();
+            replies.push_success(&U64::from(100u64));
             replies.push_success(&U64::from(chain_id));
             replies.push_success(&Bytes::from(attestors.abi_encode()));
             replies.push_success(&Bytes::from(U256::from(nonce).abi_encode()));
             let second = ProviderBuilder::new().connect_mocked_client(replies);
-            let result = confirm_validator_state(&second, &dest, BlockId::number(1), &state).await;
+            let result = confirm_validator_state(&second, &dest, 100, &state).await;
             assert_eq!(result.is_ok(), agrees, "{chain_id} {nonce}: {result:?}");
         }
     }
