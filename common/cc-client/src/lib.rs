@@ -1,3 +1,4 @@
+use std::num::NonZero;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -513,6 +514,21 @@ impl Client {
         Ok(self.finalized_head().await?.1)
     }
 
+    /// Hash of the newest finalized block whose height is a multiple of `interval`. Clients with
+    /// slightly different finalized heads get the same block, so they read the same state.
+    pub async fn finalized_snapshot(&self, interval: NonZero<u64>) -> Result<H256, Error> {
+        let head = self.finalized_head_number().await?;
+        let height = head - head % interval;
+        self.legacy()
+            .chain_get_block_hash(Some(height.into()))
+            .await?
+            .ok_or_else(|| {
+                Error::SubxtError(subxt::Error::Other(format!(
+                    "finalized block {height} has no hash"
+                )))
+            })
+    }
+
     /// Storage view at `at`, or at the latest block when `None`.
     async fn storage_at(
         &self,
@@ -932,8 +948,8 @@ impl Client {
         Ok(checkpoint.map(|c| (c.block_number, Digest::from_slice(&c.digest.0))))
     }
 
-    /// EVM message-vote addresses of the currently-active attestors for `chain_key` — the set the
-    /// destination `EOAValidator` should hold (audit P2-8). Reads `ActiveAttestors` and joins each
+    /// EVM message-vote addresses of the attestors active for `chain_key` at block `at` — the set
+    /// the destination `EOAValidator` should hold (audit P2-8). Reads `ActiveAttestors` and joins each
     /// against its `AttestorEvmAddress` registration, skipping any active attestor that has not
     /// registered an EVM address yet. Order is unspecified; callers canonicalize before hashing.
     /// Returns `(evm_addresses, active_count)`: the registered EVM addresses of the currently-active
@@ -943,8 +959,9 @@ impl Client {
     pub async fn active_attestor_evm_addresses(
         &self,
         chain_key: ChainKey,
+        at: H256,
     ) -> Result<(Vec<sp_core::H160>, usize), Error> {
-        let storage = self.api().storage().at_latest().await?;
+        let storage = self.storage_at(Some(at)).await?;
 
         let active = storage
             .fetch(&cc3::storage().attestation().active_attestors(chain_key))
@@ -2145,5 +2162,23 @@ mod write_ability_gate_tests {
     fn bundled_metadata_passes_the_layout_check() {
         let bundled = compiled_metadata().expect("bundled metadata decodes");
         assert!(write_ability_configs_match_bundled(&bundled));
+    }
+}
+
+#[cfg(all(test, feature = "ws-fixture"))]
+mod snapshot_tests {
+    use super::ws_fixture::{height_of, WsFixture};
+    use std::num::NonZero;
+
+    #[tokio::test]
+    async fn the_snapshot_only_moves_every_interval() {
+        let fixture = WsFixture::start().await;
+        let client = super::Client::new_read_only(&fixture.url).await.unwrap();
+        let interval = NonZero::new(20).unwrap();
+        for (finalized, snapshot) in [(7, 0), (20, 20), (39, 20), (40, 40)] {
+            fixture.finalize(finalized);
+            let hash = client.finalized_snapshot(interval).await.unwrap();
+            assert_eq!(height_of(&format!("{hash:?}")), snapshot);
+        }
     }
 }

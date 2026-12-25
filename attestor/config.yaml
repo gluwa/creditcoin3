@@ -147,6 +147,12 @@ write_ability:
   # EIP-712 domain reports a different chain.
   #
   # destination_chain_id: 11155111
+  #
+  # Optional second RPC endpoint for the destination chain, from a different provider than
+  # the `eth` url (https/wss unless local). When set, an attestor-set update is signed only
+  # if both endpoints report the same validator set and update nonce. Recommended.
+  #
+  # destination_confirm_rpc_url: "wss://..."
 
   # Legacy setting (accepted for compatibility, ignored for message signing).
   # Signing always requires the source finalized head, including during RPC/finality outages.

@@ -144,6 +144,9 @@ struct ConfigFileWriteAbility {
     /// EVM chain ID of the destination chain. Required when enabled: votes are EIP-712 bound to
     /// it, so the attestor refuses to sign if the destination RPC reports a different chain.
     destination_chain_id: Option<u64>,
+    /// Optional second destination-chain RPC endpoint. When set, attestor-set updates are signed
+    /// only if it reports the same validator set and update nonce as the `eth` URL.
+    destination_confirm_rpc_url: Option<url::Url>,
 }
 
 impl Config {
@@ -748,6 +751,7 @@ impl Config {
             // attestor set attests block heights for — its `eth` URL. Used to read the on-chain
             // attestor set, threshold and message-vote domain from the validator.
             destination_eth_rpc_url: Some(eth_url.clone()),
+            destination_confirm_rpc_url: file.destination_confirm_rpc_url,
             write_ability_chain_key: chain_key,
             block_confirmation_depth: file
                 .block_confirmation_depth
