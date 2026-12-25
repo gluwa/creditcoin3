@@ -143,6 +143,14 @@ impl StreamAttestation {
         self.tip
     }
 
+    /// Height and block hash of the newest cached root, if any. Cached roots link by parent hash,
+    /// so if the source chain still has this block, it still has every block cached below it.
+    pub fn newest_cached(
+        &self,
+    ) -> Option<(attestor_primitives::Height, attestor_primitives::Digest)> {
+        self.cache.last().map(|info| (info.height, info.hash))
+    }
+
     /// Lets the [`StreamAttestation`] know that a new attestation has finalized on-chain.
     ///
     /// This is a no-op only if the stream was already notified of a higher attestation finalizing.

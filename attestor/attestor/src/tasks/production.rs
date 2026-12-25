@@ -18,10 +18,18 @@ use std::sync::Arc;
 
 use futures::{StreamExt as _, TryStreamExt as _};
 
+use attestor_primitives::Digest;
 use cc_client::attestation::CcEvent;
 
 use crate::error::Error;
 use crate::shared::{AttestationInfo, Shared};
+
+/// How often the newest cached source block is compared with the source chain. New blocks are
+/// already checked by parent hash; this covers a full cache, when no new block is fetched.
+const SOURCE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Bound on one such comparison, which holds up the production loop while it runs.
+const SOURCE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub async fn run(
     shared: Arc<Shared>,
@@ -203,6 +211,10 @@ pub async fn run(
     // from the `borrow()` read below so its seen-version tracking is independent.
     let mut eligibility_rx = shared.can_attest_rx.clone();
 
+    let mut reorg_check = ReorgCheck::default();
+    let mut source_check = tokio::time::interval(SOURCE_CHECK_INTERVAL);
+    source_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         let can_attest = *shared.can_attest_rx.borrow();
         tokio::select! {
@@ -235,6 +247,26 @@ pub async fn run(
                 }
             }
 
+            _ = source_check.tick(), if can_attest => {
+                let Some((height, cached)) = stream_attestation.newest_cached() else {
+                    reorg_check = ReorgCheck::default();
+                    continue;
+                };
+                let current = tokio::select! {
+                    _ = shared.token.cancelled() => return Ok(()),
+                    current = current_source_hash(&shared, height) => current,
+                };
+                if reorg_check.observe(cached, current) {
+                    tracing::warn!(
+                        height,
+                        ?cached,
+                        ?current,
+                        "🔀 source chain reorged under the cached roots — rebuilding from the last finalized attestation"
+                    );
+                    restart_from(&shared, &mut stream_attestation, latest_cc3).await;
+                }
+            }
+
             maybe_attestation = stream_attestation.next(), if can_attest => {
                 // The stream ends on a block no retry can fix, or on an interrupt. Fail fast on the
                 // first so the supervisor restarts us; a `Some(..)` pattern would instead silently
@@ -245,9 +277,18 @@ pub async fn run(
                         shared.token.cancelled().await;
                         return Ok(());
                     }
-                    return Err(Error::EthStream(
-                        roots_ended_by.take().unwrap_or(stream::eth::Error::StreamEnd),
-                    ));
+                    let err = roots_ended_by.take().unwrap_or(stream::eth::Error::StreamEnd);
+                    // The new blocks do not build on the cached ones: the source chain reorged.
+                    // Fetching from the last finalized attestation again picks up the new chain.
+                    if matches!(err, stream::eth::Error::ParentMismatch { .. }) {
+                        tracing::warn!(
+                            %err,
+                            "🔀 source chain reorged — rebuilding from the last finalized attestation"
+                        );
+                        restart_from(&shared, &mut stream_attestation, latest_cc3).await;
+                        continue;
+                    }
+                    return Err(Error::EthStream(err));
                 };
                 emit_local(&shared, &attestation).await;
                 // Refresh the source-chain lag gauge with the tip the stream is tracking —
@@ -672,44 +713,91 @@ async fn handle_one(
             tracing::warn!(height, ?digest, "💥 attestation chain reversion");
             let info = AttestationInfo { height, digest };
             *latest_cc3 = info;
-            shared
-                .pool_send
-                .note_attestation_chain_reversion(height, digest);
-            shared.proof_cache.clear();
-            stream_attestation
-                .note_attestation_chain_reversion(stream::util::AttestationInfo { height, digest })
-                .await;
-            let _ = shared.latest_finalized_tx.send(Some(info));
-            // Roll local-production tracking back to the revert height too. Otherwise p2p keeps
-            // the pre-revert (higher) height as "locally produced", skewing its pending-vote
-            // pruning until production re-produces past the rollback.
-            let _ = shared.local_produced_tx.send(Some(height));
-
-            // Reset metrics so operator dashboards reflect the post-rollback state immediately
-            // rather than continuing to show stale local/finalized heights and a misleading lag.
-            // Without this, the gauges would only drift back to reality on the next emit_local
-            // / cc3 finalization, which can be several blocks away after a deep revert.
-            shared.metrics.set_attestation_finalized(height);
-            shared.metrics.set_attestation_local(height);
-            shared.metrics.update_attestation_lag_eth(
-                height,
-                height,
-                shared.attestation_interval(),
-            );
-            shared.metrics.update_attestation_lag_cc3(
-                height,
-                height,
-                shared.attestation_interval(),
-            );
-            // Re-arm the health stall axis: the rebuild from the revert height to the first
-            // post-revert emit_local can exceed the stall deadline while peers keep finalizing
-            // (uneven recovery), which is exactly axis 2's trigger shape — without this the pod
-            // gets restarted mid-catch-up and re-does the same rebuild.
-            shared.health.rearm_stall_window();
+            restart_from(shared, stream_attestation, info).await;
         }
     }
 
     Ok(())
+}
+
+/// Drop everything built above `info` (votes, proofs, cached source roots) and produce again from
+/// there. Used when the attestation chain is reverted, and when the source chain reorged under
+/// roots this attestor already cached.
+async fn restart_from(
+    shared: &Arc<Shared>,
+    stream_attestation: &mut stream::attestation::StreamAttestation,
+    info: AttestationInfo,
+) {
+    let AttestationInfo { height, digest } = info;
+    shared
+        .pool_send
+        .note_attestation_chain_reversion(height, digest);
+    shared.proof_cache.clear();
+    stream_attestation
+        .note_attestation_chain_reversion(stream::util::AttestationInfo { height, digest })
+        .await;
+    let _ = shared.latest_finalized_tx.send(Some(info));
+    // Roll local-production tracking back to the revert height too. Otherwise p2p keeps
+    // the pre-revert (higher) height as "locally produced", skewing its pending-vote
+    // pruning until production re-produces past the rollback.
+    let _ = shared.local_produced_tx.send(Some(height));
+
+    // Reset metrics so operator dashboards reflect the post-rollback state immediately
+    // rather than continuing to show stale local/finalized heights and a misleading lag.
+    // Without this, the gauges would only drift back to reality on the next emit_local
+    // / cc3 finalization, which can be several blocks away after a deep revert.
+    shared.metrics.set_attestation_finalized(height);
+    shared.metrics.set_attestation_local(height);
+    shared
+        .metrics
+        .update_attestation_lag_eth(height, height, shared.attestation_interval());
+    shared
+        .metrics
+        .update_attestation_lag_cc3(height, height, shared.attestation_interval());
+    // Re-arm the health stall axis: the rebuild from the revert height to the first
+    // post-revert emit_local can exceed the stall deadline while peers keep finalizing
+    // (uneven recovery), which is exactly axis 2's trigger shape — without this the pod
+    // gets restarted mid-catch-up and re-does the same rebuild.
+    shared.health.rearm_stall_window();
+}
+
+/// Decides from periodic re-reads of the newest cached source block whether the source chain
+/// reorged under the cache. Two mismatches in a row are needed, so one stray answer from a
+/// lagging or forked endpoint does not discard good work.
+#[derive(Default)]
+struct ReorgCheck {
+    suspected: bool,
+}
+
+impl ReorgCheck {
+    /// `current` is the hash the source chain has now, `None` if it could not be read.
+    fn observe(&mut self, cached: Digest, current: Option<Digest>) -> bool {
+        let mismatch = current.is_some_and(|current| current != cached);
+        let reorged = mismatch && self.suspected;
+        self.suspected = mismatch && !reorged;
+        reorged
+    }
+}
+
+/// The hash the source chain has at `height` now, or `None` if it cannot be read right now.
+async fn current_source_hash(
+    shared: &Shared,
+    height: attestor_primitives::Height,
+) -> Option<Digest> {
+    match tokio::time::timeout(SOURCE_CHECK_TIMEOUT, shared.eth.block_hash(height)).await {
+        Ok(Ok(hash)) => hash.map(|hash| Digest::from(*hash)),
+        Ok(Err(err)) => {
+            tracing::debug!(height, %err, "could not re-read the newest cached source block");
+            None
+        }
+        Err(_) => {
+            tracing::debug!(
+                height,
+                "timed out re-reading the newest cached source block"
+            );
+            None
+        }
+    }
 }
 
 // ------------------------------ [ Helper: wait for genesis maturity ] ------------------------- //
@@ -954,10 +1042,26 @@ async fn wait_for_genesis(
 mod tests {
     use super::{
         eligibility_action, genesis_step, wait_until_eligible, wait_until_mature,
-        EligibilityAction, GenesisStep,
+        EligibilityAction, GenesisStep, ReorgCheck,
     };
     use attestor_primitives::Digest;
     use cc_client::attestation::{BlockAttestedMetadata, CcEvent};
+
+    #[test]
+    fn a_reorg_needs_two_mismatches_in_a_row() {
+        let (cached, other) = (Digest::from([1; 32]), Digest::from([2; 32]));
+        let mut check = ReorgCheck::default();
+        assert!(!check.observe(cached, Some(cached)));
+        assert!(!check.observe(cached, Some(other)));
+        // A match or an unreadable block in between starts over.
+        assert!(!check.observe(cached, Some(cached)));
+        assert!(!check.observe(cached, Some(other)));
+        assert!(!check.observe(cached, None));
+        assert!(!check.observe(cached, Some(other)));
+        assert!(check.observe(cached, Some(other)));
+        // Reported once; the rebuilt cache starts clean.
+        assert!(!check.observe(cached, Some(other)));
+    }
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::time::Duration;

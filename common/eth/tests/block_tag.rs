@@ -312,6 +312,8 @@ async fn fixed_lag_ignores_a_head_the_node_does_not_serve() {
     }
     assert!(client.serves_block(100).await.unwrap());
     assert!(!client.serves_block(101).await.unwrap());
+    assert!(client.block_hash(100).await.unwrap().is_some());
+    assert_eq!(client.block_hash(101).await.unwrap(), None);
 }
 
 #[tokio::test]
