@@ -311,6 +311,15 @@ jobs:
         run: |
           cargo nextest run --release --workspace
 
+      # The BLS12-381 precompiles' gas is multiplied by a different factor in each profile,
+      # and the run above only builds production's.
+      - name: Run the per-gas tests in the devnet and fast-runtime profiles
+        env:
+          SKIP_WASM_BUILD: 1
+        run: |
+          cargo nextest run --release -p creditcoin3-runtime --features devnet per_gas
+          cargo nextest run --release -p creditcoin3-runtime --features fast-runtime per_gas
+
       # NOTE: doctests are deliberately not run here, which matches the behaviour this
       # job had before. cargo-llvm-cov only runs doctests when passed --doctests, which
       # needs nightly, and rust-toolchain.toml pins stable 1.88.0 -- so the ~50 doctest

@@ -254,14 +254,14 @@ fn fails_with_out_of_gas_when_the_limit_is_below_the_cost() {
 
     let mut handle = Handle::new(input.clone(), G1_ADD_GAS - 1);
     assert_eq!(
-        Bls12381G1Add::execute(&mut handle),
+        <Bls12381G1Add>::execute(&mut handle),
         Err(PrecompileFailure::Error {
             exit_status: ExitError::OutOfGas
         })
     );
 
     let mut handle = Handle::new(input, G1_ADD_GAS);
-    let output = Bls12381G1Add::execute(&mut handle).expect("infinity plus infinity is valid");
+    let output = <Bls12381G1Add>::execute(&mut handle).expect("infinity plus infinity is valid");
     assert_eq!(output.output, vec![0u8; G1_LEN]);
 }
 
@@ -270,7 +270,9 @@ fn the_gas_multiplier_scales_the_charge() {
     /// A vector file, a multiplier and the precompile charging it.
     type Case = (&'static str, u64, fn(&mut Handle) -> PrecompileResult);
 
-    let cases: [Case; 5] = [
+    let cases: [Case; 7] = [
+        ("add_G1_bls.json", 4, Bls12381G1Add::<4>::execute),
+        ("add_G2_bls.json", 6, Bls12381G2Add::<6>::execute),
         ("msm_G1_bls.json", 7, Bls12381G1Msm::<7>::execute),
         ("msm_G2_bls.json", 7, Bls12381G2Msm::<7>::execute),
         (

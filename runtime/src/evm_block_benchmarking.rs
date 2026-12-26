@@ -325,7 +325,7 @@ pub mod shapes {
 /// Blocks of calls to the BLS12-381 precompiles of EIP-2537, one kind of call
 /// per shape. Ethereum's gas for them assumes a native implementation, so each
 /// shape's time per gas is what tells whether `BLS_GAS_MULTIPLIER` covers the
-/// wasm one. Change the multiplier and the `max` sizes below have to follow.
+/// wasm one. Change a multiplier and the `max` sizes below have to follow.
 pub mod bls {
     use super::*;
     use pallet_evm::Runner;
@@ -348,24 +348,33 @@ pub mod bls {
     }
 
     /// A block shape: `unroll` calls per loop iteration, up to `max` iterations.
+    ///
+    /// `max` fills a block. Devnet and fast-runtime multiply the gas of these calls by more
+    /// (see `BLS_GAS_MULTIPLIER`), so fewer of them fit there.
     pub struct Shape {
         pub call: Call,
         pub unroll: usize,
         pub max: u32,
     }
 
-    pub const G1_ADD: Shape = shape(Call::G1Add, 1, 29_000);
-    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 830);
-    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 12);
-    pub const G2_ADD: Shape = shape(Call::G2Add, 1, 29_000);
-    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 440);
-    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 6);
-    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 142);
-    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 17);
-    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 450);
-    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 419);
+    pub const G1_ADD: Shape = shape(Call::G1Add, 1, 29_000, 8_000);
+    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 830, 260);
+    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 12, 3);
+    pub const G2_ADD: Shape = shape(Call::G2Add, 1, 29_000, 5_000);
+    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 440, 140);
+    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 6, 2);
+    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 142, 44);
+    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 17, 5);
+    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 450, 140);
+    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 419, 130);
 
-    const fn shape(call: Call, unroll: usize, max: u32) -> Shape {
+    /// `max` in production, `small_max` in devnet and fast-runtime.
+    const fn shape(call: Call, unroll: usize, max: u32, small_max: u32) -> Shape {
+        let max = if cfg!(any(feature = "devnet", feature = "fast-runtime")) {
+            small_max
+        } else {
+            max
+        };
         Shape { call, unroll, max }
     }
 
@@ -754,18 +763,40 @@ mod benchmarks {
     );
 }
 
-/// Only production pricing is checked. Devnet and fast-runtime fit 75M gas into
-/// a third of the weight, which underprices EVM execution itself; with nothing
-/// of value at stake there, that is accepted, and these tests are not built.
-#[cfg(all(test, not(any(feature = "devnet", feature = "fast-runtime"))))]
+/// For the EVM's own shapes only production pricing is checked. Devnet and
+/// fast-runtime fit 75M gas into a third of the weight, which underprices EVM
+/// execution itself; with nothing of value at stake there, that is accepted,
+/// and that test is not built. The BLS12-381 precompiles are priced per profile
+/// (see `BLS_GAS_MULTIPLIER`), so theirs is built in every one.
+#[cfg(test)]
 mod tests {
-    use super::shapes::*;
     use super::*;
     use crate::Runtime;
     use frame_support::weights::Weight;
 
+    type W = crate::weights::evm_block::WeightInfo<Runtime>;
+
+    /// Checks that a shape, benchmarked at `weight`, costs no more ref_time per
+    /// gas than `WeightPerGas` charges: both for each further unit of it and
+    /// for a block full of it.
+    fn check(shape: &str, max: u32, gas: &dyn Fn(u32) -> u64, weight: fn(u32) -> Weight) {
+        let per_gas = crate::WeightPerGas::get().ref_time();
+        let (gas_low, gas_high) = (gas(1), gas(max));
+        let (low, high) = (weight(1).ref_time(), weight(max).ref_time());
+
+        let marginal = (high - low) / (gas_high - gas_low);
+        let full = high / gas_high;
+        println!("{shape}: {marginal} marginal, {full} full block, {per_gas} charged ref_time/gas");
+        assert!(
+            marginal <= per_gas && full <= per_gas,
+            "{shape} costs more ref_time per gas than WeightPerGas charges"
+        );
+    }
+
     /// Gas each shape uses at size `x`, in a fresh block.
+    #[cfg(not(any(feature = "devnet", feature = "fast-runtime")))]
     fn shape_gas(shape: &str, x: u32) -> u64 {
+        use super::shapes::*;
         new_test_ext().execute_with(|| {
             match shape {
                 "transfers" => transfers_run::<Runtime>(transfers_setup::<Runtime>(x)),
@@ -804,14 +835,12 @@ mod tests {
     /// finalizing, than the weight its gas is charged. `on_initialize` reserves
     /// only the fixed part of `on_finalize`, so this is what keeps the rest of
     /// it inside the block's normal budget.
+    #[cfg(not(any(feature = "devnet", feature = "fast-runtime")))]
     #[test]
     fn per_gas_charge_covers_execution_and_finalize() {
-        use crate::weights::evm_block::WeightInfo as Bench;
-        type W = Bench<Runtime>;
+        use super::shapes::*;
         /// A block shape, its largest size and its benchmarked weight function.
         type Shape = (&'static str, u32, fn(u32) -> Weight);
-
-        let per_gas = crate::WeightPerGas::get().ref_time();
 
         let shapes: [Shape; 7] = [
             ("transfers", TRANSFERS_MAX, W::evm_block_transfers),
@@ -826,25 +855,15 @@ mod tests {
             ("calldata", CALLDATA_MAX_KIB, W::evm_block_calldata),
             ("modexp", MODEXP_MAX, W::evm_block_modexp),
         ];
-        let check = |shape: &str, max: u32, gas: &dyn Fn(u32) -> u64, weight: fn(u32) -> Weight| {
-            let (gas_low, gas_high) = (gas(1), gas(max));
-            let (low, high) = (weight(1).ref_time(), weight(max).ref_time());
-
-            let marginal = (high - low) / (gas_high - gas_low);
-            let full = high / gas_high;
-            println!(
-                "{shape}: {marginal} marginal, {full} full block, {per_gas} charged ref_time/gas"
-            );
-            assert!(
-                marginal <= per_gas && full <= per_gas,
-                "{shape} costs more ref_time per gas than WeightPerGas charges"
-            );
-        };
-
         for (shape, max, weight) in shapes {
             check(shape, max, &|x| shape_gas(shape, x), weight);
         }
+    }
 
+    /// The same for blocks of BLS12-381 precompile calls, in every profile: the
+    /// multipliers on their gas differ between profiles, as `WeightPerGas` does.
+    #[test]
+    fn per_gas_charge_covers_the_bls12_381_precompiles() {
         /// A block of BLS12-381 precompile calls and its benchmarked weight function.
         type BlsShape = (&'static str, &'static bls::Shape, fn(u32) -> Weight);
 

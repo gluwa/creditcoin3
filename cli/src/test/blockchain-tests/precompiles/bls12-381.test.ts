@@ -18,8 +18,9 @@ const load = (file: string): Vector[] => {
     }));
 };
 
-// The addresses Ethereum assigned in Prague, and what the runtime multiplies Ethereum's gas by
-// (BLS_GAS_MULTIPLIER), see runtime/src/precompiles.rs
+// The addresses Ethereum assigned in Prague, and the least the runtime multiplies Ethereum's gas
+// by: production's BLS_GAS_MULTIPLIER and BLS_ADD_GAS_MULTIPLIER, see runtime/src/precompiles.rs.
+// Devnet and fast-runtime nodes multiply by more.
 const PRECOMPILES = [
     { name: 'BLS12_G1ADD', address: 0x0b, gasMultiplier: 1n, vectors: 'add_G1_bls.json' },
     { name: 'BLS12_G1MSM', address: 0x0c, gasMultiplier: 7n, vectors: 'msm_G1_bls.json' },

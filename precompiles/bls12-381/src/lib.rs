@@ -18,9 +18,9 @@
 //! Every point must be on its curve. The MSM and pairing precompiles also require every point
 //! to be in the prime-order subgroup; the two addition precompiles do not.
 //!
-//! The gas above is Ethereum's, which prices a native implementation. The MSM, pairing and map
-//! precompiles take a `GAS_MULTIPLIER` (1 unless given) that their gas is multiplied by, for a
-//! chain where the arithmetic runs slower than that, as it does inside a wasm runtime.
+//! The gas above is Ethereum's, which prices a native implementation. Every precompile takes a
+//! `GAS_MULTIPLIER` (1 unless given) that its gas is multiplied by, for a chain where the
+//! arithmetic runs slower than that, as it does inside a wasm runtime.
 //!
 //! Any invalid input is reported as an error, which makes the EVM burn all the gas given to the
 //! call, as the EIP requires.
@@ -241,11 +241,11 @@ fn encode_g2(point: &G2Affine) -> Vec<u8> {
 }
 
 /// `BLS12_G1ADD` at `0x0b`: adds two G1 points.
-pub struct Bls12381G1Add;
+pub struct Bls12381G1Add<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381G1Add {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381G1Add<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
-        handle.record_cost(G1_ADD_GAS)?;
+        handle.record_cost(G1_ADD_GAS.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.len() != 2 * G1_LEN {
@@ -293,11 +293,11 @@ impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381G1Msm<GAS_MULTIPLIER> {
 }
 
 /// `BLS12_G2ADD` at `0x0d`: adds two G2 points.
-pub struct Bls12381G2Add;
+pub struct Bls12381G2Add<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381G2Add {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381G2Add<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
-        handle.record_cost(G2_ADD_GAS)?;
+        handle.record_cost(G2_ADD_GAS.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.len() != 2 * G2_LEN {

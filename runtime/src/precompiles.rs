@@ -18,14 +18,29 @@ use pallet_evm_precompile_substrate_transfer::SubstrateTransferPrecompile;
 
 use precompile_utils::precompile_set::*;
 
+/// Whether this is a devnet or fast-runtime build, where a block has a third of the weight for
+/// the same gas, so a unit of gas pays for a third of the ref_time.
+const SMALL_BLOCK_WEIGHT: bool = cfg!(any(feature = "devnet", feature = "fast-runtime"));
+
 /// What the gas of the BLS12-381 MSM, pairing and map precompiles is multiplied by.
 ///
 /// Ethereum's prices for them assume a native implementation. Inside the wasm runtime they take
-/// up to six times the ref_time those prices pay for at `WeightPerGas`, measured by the
-/// `evm_block_bls_*` benchmarks in `evm_block_benchmarking`, whose per-gas test checks that this
-/// multiplier covers every one of them. The two addition precompiles need no multiplier: a call
-/// to them is already charged more for its proof size than for its gas.
-pub const BLS_GAS_MULTIPLIER: u64 = 7;
+/// up to six times the ref_time those prices pay for at production's `WeightPerGas`, measured by
+/// the `evm_block_bls_*` benchmarks in `evm_block_benchmarking`, whose per-gas test checks that
+/// this multiplier covers every one of them, in every profile. Devnet and fast-runtime charge a
+/// third of the weight per gas, hence a multiplier three times production's, rounded up.
+pub const BLS_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT { 22 } else { 7 };
+
+/// What the gas of the two BLS12-381 addition precompiles is multiplied by.
+///
+/// In production they need no multiplier: a call to them is already charged more for its proof
+/// size than for its gas, and that covers its ref_time. At a third of the weight per gas it no
+/// longer does.
+pub const BLS_ADD_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT {
+    BLS_GAS_MULTIPLIER
+} else {
+    1
+};
 
 /// Standard Ethereum precompile addresses: matched with Ethereum (delegatecall allowed).
 type EthereumPrecompilesChecks = (AcceptDelegateCall, CallableByContract, CallableByPrecompile);
@@ -69,10 +84,11 @@ type GluwaPrecompilesInner<R> = (
     PrecompileAt<AddressU64<8>, Bn128Pairing, EthereumPrecompilesChecks>,
     // EIP-2537, at the addresses Ethereum assigned in Prague. 0x09 (BLAKE2F) and 0x0a (KZG point
     // evaluation) are not installed.
-    // The MSM, pairing and map ones are charged `BLS_GAS_MULTIPLIER` times Ethereum's gas.
-    PrecompileAt<AddressU64<11>, Bls12381G1Add, EthereumPrecompilesChecks>,
+    // They are charged `BLS_GAS_MULTIPLIER` (the two additions: `BLS_ADD_GAS_MULTIPLIER`) times
+    // Ethereum's gas.
+    PrecompileAt<AddressU64<11>, Bls12381G1Add<BLS_ADD_GAS_MULTIPLIER>, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<12>, Bls12381G1Msm<BLS_GAS_MULTIPLIER>, EthereumPrecompilesChecks>,
-    PrecompileAt<AddressU64<13>, Bls12381G2Add, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<13>, Bls12381G2Add<BLS_ADD_GAS_MULTIPLIER>, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<14>, Bls12381G2Msm<BLS_GAS_MULTIPLIER>, EthereumPrecompilesChecks>,
     PrecompileAt<
         AddressU64<15>,

@@ -152,10 +152,15 @@ pub use version::VERSION;
 mod ethereum_finalize_benchmarking;
 #[cfg(feature = "runtime-benchmarks")]
 use ethereum_finalize_benchmarking::Pallet as EthereumFinalizeBench;
-#[cfg(any(
-    feature = "runtime-benchmarks",
-    all(test, not(any(feature = "devnet", feature = "fast-runtime")))
-))]
+// Devnet and fast-runtime tests only check the BLS12-381 shapes.
+#[cfg(any(feature = "runtime-benchmarks", test))]
+#[cfg_attr(
+    all(
+        not(feature = "runtime-benchmarks"),
+        any(feature = "devnet", feature = "fast-runtime")
+    ),
+    allow(dead_code)
+)]
 mod evm_block_benchmarking;
 #[cfg(feature = "runtime-benchmarks")]
 use evm_block_benchmarking::Pallet as EvmBlockBench;
