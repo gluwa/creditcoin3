@@ -1428,6 +1428,7 @@ jobs:
             2:pallets/randomness/on-initialize
             2:precompiles/attestor-stash
             2:precompiles/block-prover
+            2:precompiles/bls12-381
             2:precompiles/chain-info
             2:precompiles/ed25519-verifier
             2:precompiles/sr25519-verifier
