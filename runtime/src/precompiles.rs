@@ -4,6 +4,10 @@
 use crate::{modexp::Modexp, Runtime};
 use pallet_evm_precompile_attestor_stash::AttestorStashPrecompile;
 use pallet_evm_precompile_block_prover::BlockProverPrecompile;
+use pallet_evm_precompile_bls12_381::{
+    Bls12381G1Add, Bls12381G1Msm, Bls12381G2Add, Bls12381G2Msm, Bls12381MapFp2ToG2,
+    Bls12381MapFpToG1, Bls12381PairingCheck,
+};
 use pallet_evm_precompile_bn128::{Bn128Add, Bn128Mul, Bn128Pairing};
 use pallet_evm_precompile_chain_info::ChainInfoPrecompile;
 use pallet_evm_precompile_ed25519_verifier::Ed25519VerifierPrecompile;
@@ -14,7 +18,7 @@ use pallet_evm_precompile_substrate_transfer::SubstrateTransferPrecompile;
 
 use precompile_utils::precompile_set::*;
 
-/// Standard Ethereum Istanbul precompile addresses: matched with Ethereum (delegatecall allowed).
+/// Standard Ethereum precompile addresses: matched with Ethereum (delegatecall allowed).
 type EthereumPrecompilesChecks = (AcceptDelegateCall, CallableByContract, CallableByPrecompile);
 
 /// Non-frontier/non-mainnet precompiles: delegatecall *not* allowed (see `common_checks` in precompile-utils).
@@ -54,6 +58,15 @@ type GluwaPrecompilesInner<R> = (
     PrecompileAt<AddressU64<6>, Bn128Add, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<7>, Bn128Mul, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<8>, Bn128Pairing, EthereumPrecompilesChecks>,
+    // EIP-2537, at the addresses Ethereum assigned in Prague. 0x09 (BLAKE2F) and 0x0a (KZG point
+    // evaluation) are not installed.
+    PrecompileAt<AddressU64<11>, Bls12381G1Add, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<12>, Bls12381G1Msm, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<13>, Bls12381G2Add, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<14>, Bls12381G2Msm, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<15>, Bls12381PairingCheck, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<16>, Bls12381MapFpToG1, EthereumPrecompilesChecks>,
+    PrecompileAt<AddressU64<17>, Bls12381MapFp2ToG2, EthereumPrecompilesChecks>,
     PrecompileAt<AddressU64<1024>, Sha3FIPS256<R, ()>, NonEthereumPrecompileChecks>,
     PrecompileAt<AddressU64<1025>, ECRecoverPublicKey, NonEthereumPrecompileChecks>,
     PrecompileAt<AddressU64<4049>, SubstrateTransferPrecompile<R, ()>, NonEthereumPrecompileChecks>,
@@ -77,4 +90,23 @@ pub type GluwaPrecompiles<R> = PrecompileSetBuilder<
 
 pub fn used_addresses() -> sp_std::vec::Vec<sp_core::H160> {
     GluwaPrecompiles::<Runtime>::used_addresses_h160().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::used_addresses;
+    use sp_core::H160;
+
+    /// Contracts written for Ethereum hard-code these addresses, so they must not move.
+    #[test]
+    fn bls12_381_precompiles_are_at_the_eip_2537_addresses() {
+        let used = used_addresses();
+
+        for address in 0x0b..=0x11u64 {
+            assert!(
+                used.contains(&H160::from_low_u64_be(address)),
+                "no precompile at {address:#04x}"
+            );
+        }
+    }
 }
