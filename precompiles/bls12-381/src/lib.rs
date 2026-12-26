@@ -18,6 +18,10 @@
 //! Every point must be on its curve. The MSM and pairing precompiles also require every point
 //! to be in the prime-order subgroup; the two addition precompiles do not.
 //!
+//! The gas above is Ethereum's, which prices a native implementation. The MSM, pairing and map
+//! precompiles take a `GAS_MULTIPLIER` (1 unless given) that their gas is multiplied by, for a
+//! chain where the arithmetic runs slower than that, as it does inside a wasm runtime.
+//!
 //! Any invalid input is reported as an error, which makes the EVM burn all the gas given to the
 //! call, as the EIP requires.
 //!
@@ -256,9 +260,9 @@ impl Precompile for Bls12381G1Add {
 }
 
 /// `BLS12_G1MSM` at `0x0c`: multi-scalar multiplication in G1.
-pub struct Bls12381G1Msm;
+pub struct Bls12381G1Msm<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381G1Msm {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381G1Msm<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
         let gas = msm_gas(
             handle.input().len(),
@@ -266,7 +270,7 @@ impl Precompile for Bls12381G1Msm {
             G1_MUL_GAS,
             &G1_MSM_DISCOUNTS,
         );
-        handle.record_cost(gas)?;
+        handle.record_cost(gas.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.is_empty() || input.len() % G1_MSM_PAIR_LEN != 0 {
@@ -308,9 +312,9 @@ impl Precompile for Bls12381G2Add {
 }
 
 /// `BLS12_G2MSM` at `0x0e`: multi-scalar multiplication in G2.
-pub struct Bls12381G2Msm;
+pub struct Bls12381G2Msm<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381G2Msm {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381G2Msm<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
         let gas = msm_gas(
             handle.input().len(),
@@ -318,7 +322,7 @@ impl Precompile for Bls12381G2Msm {
             G2_MUL_GAS,
             &G2_MSM_DISCOUNTS,
         );
-        handle.record_cost(gas)?;
+        handle.record_cost(gas.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.is_empty() || input.len() % G2_MSM_PAIR_LEN != 0 {
@@ -342,15 +346,15 @@ impl Precompile for Bls12381G2Msm {
 
 /// `BLS12_PAIRING_CHECK` at `0x0f`: checks that the product of the pairings of the given
 /// (G1, G2) pairs is the identity. Returns a 32-byte word holding 1 if so and 0 otherwise.
-pub struct Bls12381PairingCheck;
+pub struct Bls12381PairingCheck<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381PairingCheck {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381PairingCheck<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
         let pairs = handle.input().len() / PAIRING_PAIR_LEN;
         let gas = PAIRING_PER_PAIR_GAS
             .saturating_mul(pairs as u64)
             .saturating_add(PAIRING_BASE_GAS);
-        handle.record_cost(gas)?;
+        handle.record_cost(gas.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.is_empty() || input.len() % PAIRING_PAIR_LEN != 0 {
@@ -375,11 +379,11 @@ impl Precompile for Bls12381PairingCheck {
 }
 
 /// `BLS12_MAP_FP_TO_G1` at `0x10`: maps a base field element to a G1 point.
-pub struct Bls12381MapFpToG1;
+pub struct Bls12381MapFpToG1<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381MapFpToG1 {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381MapFpToG1<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
-        handle.record_cost(MAP_FP_TO_G1_GAS)?;
+        handle.record_cost(MAP_FP_TO_G1_GAS.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.len() != FP_LEN {
@@ -398,11 +402,11 @@ impl Precompile for Bls12381MapFpToG1 {
 
 /// `BLS12_MAP_FP2_TO_G2` at `0x11`: maps an element of the quadratic extension field to a G2
 /// point.
-pub struct Bls12381MapFp2ToG2;
+pub struct Bls12381MapFp2ToG2<const GAS_MULTIPLIER: u64 = 1>;
 
-impl Precompile for Bls12381MapFp2ToG2 {
+impl<const GAS_MULTIPLIER: u64> Precompile for Bls12381MapFp2ToG2<GAS_MULTIPLIER> {
     fn execute(handle: &mut impl PrecompileHandle) -> PrecompileResult {
-        handle.record_cost(MAP_FP2_TO_G2_GAS)?;
+        handle.record_cost(MAP_FP2_TO_G2_GAS.saturating_mul(GAS_MULTIPLIER))?;
 
         let input = handle.input();
         if input.len() != 2 * FP_LEN {

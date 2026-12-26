@@ -264,3 +264,47 @@ fn fails_with_out_of_gas_when_the_limit_is_below_the_cost() {
     let output = Bls12381G1Add::execute(&mut handle).expect("infinity plus infinity is valid");
     assert_eq!(output.output, vec![0u8; G1_LEN]);
 }
+
+#[test]
+fn the_gas_multiplier_scales_the_charge() {
+    /// A vector file, a multiplier and the precompile charging it.
+    type Case = (&'static str, u64, fn(&mut Handle) -> PrecompileResult);
+
+    let cases: [Case; 5] = [
+        ("msm_G1_bls.json", 7, Bls12381G1Msm::<7>::execute),
+        ("msm_G2_bls.json", 7, Bls12381G2Msm::<7>::execute),
+        (
+            "pairing_check_bls.json",
+            3,
+            Bls12381PairingCheck::<3>::execute,
+        ),
+        ("map_fp_to_G1_bls.json", 2, Bls12381MapFpToG1::<2>::execute),
+        (
+            "map_fp2_to_G2_bls.json",
+            5,
+            Bls12381MapFp2ToG2::<5>::execute,
+        ),
+    ];
+
+    for (file, multiplier, execute) in cases {
+        for vector in load::<Vector>(file) {
+            let name = &vector.name;
+            let input = hex::decode(&vector.input).expect("input is hex");
+            let gas = vector.gas * multiplier;
+
+            let mut handle = Handle::new(input.clone(), gas - 1);
+            assert_eq!(
+                execute(&mut handle),
+                Err(PrecompileFailure::Error {
+                    exit_status: ExitError::OutOfGas
+                }),
+                "{name}"
+            );
+
+            let mut handle = Handle::new(input, gas);
+            let output = execute(&mut handle).unwrap_or_else(|e| panic!("{name}: failed: {e:?}"));
+            assert_eq!(hex::encode(output.output), vector.expected, "{name}");
+            assert_eq!(handle.gas_used, gas, "{name}: gas");
+        }
+    }
+}

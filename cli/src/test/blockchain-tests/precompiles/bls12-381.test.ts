@@ -18,15 +18,16 @@ const load = (file: string): Vector[] => {
     }));
 };
 
-// The addresses Ethereum assigned in Prague, see runtime/src/precompiles.rs
+// The addresses Ethereum assigned in Prague, and what the runtime multiplies Ethereum's gas by
+// (BLS_GAS_MULTIPLIER), see runtime/src/precompiles.rs
 const PRECOMPILES = [
-    { name: 'BLS12_G1ADD', address: 0x0b, vectors: 'add_G1_bls.json' },
-    { name: 'BLS12_G1MSM', address: 0x0c, vectors: 'msm_G1_bls.json' },
-    { name: 'BLS12_G2ADD', address: 0x0d, vectors: 'add_G2_bls.json' },
-    { name: 'BLS12_G2MSM', address: 0x0e, vectors: 'msm_G2_bls.json' },
-    { name: 'BLS12_PAIRING_CHECK', address: 0x0f, vectors: 'pairing_check_bls.json' },
-    { name: 'BLS12_MAP_FP_TO_G1', address: 0x10, vectors: 'map_fp_to_G1_bls.json' },
-    { name: 'BLS12_MAP_FP2_TO_G2', address: 0x11, vectors: 'map_fp2_to_G2_bls.json' },
+    { name: 'BLS12_G1ADD', address: 0x0b, gasMultiplier: 1n, vectors: 'add_G1_bls.json' },
+    { name: 'BLS12_G1MSM', address: 0x0c, gasMultiplier: 7n, vectors: 'msm_G1_bls.json' },
+    { name: 'BLS12_G2ADD', address: 0x0d, gasMultiplier: 1n, vectors: 'add_G2_bls.json' },
+    { name: 'BLS12_G2MSM', address: 0x0e, gasMultiplier: 7n, vectors: 'msm_G2_bls.json' },
+    { name: 'BLS12_PAIRING_CHECK', address: 0x0f, gasMultiplier: 7n, vectors: 'pairing_check_bls.json' },
+    { name: 'BLS12_MAP_FP_TO_G1', address: 0x10, gasMultiplier: 7n, vectors: 'map_fp_to_G1_bls.json' },
+    { name: 'BLS12_MAP_FP2_TO_G2', address: 0x11, gasMultiplier: 7n, vectors: 'map_fp2_to_G2_bls.json' },
 ];
 
 // A base transaction, before calldata and the precompile's own charge.
@@ -43,7 +44,7 @@ describe('Precompiles: BLS12-381 (EIP-2537)', (): void => {
         await provider.destroy();
     });
 
-    describe.each(PRECOMPILES)('$name', ({ address, vectors }): void => {
+    describe.each(PRECOMPILES)('$name', ({ address, gasMultiplier, vectors }): void => {
         const to = ethers.zeroPadValue(ethers.toBeHex(address), 20);
 
         test('returns the expected output for every valid vector', async () => {
@@ -53,10 +54,10 @@ describe('Precompiles: BLS12-381 (EIP-2537)', (): void => {
             }
         });
 
-        test('charges at least its EIP-2537 gas cost', async () => {
+        test('charges at least its gas cost', async () => {
             const [vector] = load(vectors);
             const gas = await provider.estimateGas({ to, data: vector.input });
-            expect(gas).toBeGreaterThanOrEqual(TRANSFER + vector.gas);
+            expect(gas).toBeGreaterThanOrEqual(TRANSFER + gasMultiplier * vector.gas);
         });
 
         test('fails on every invalid vector', async () => {
