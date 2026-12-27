@@ -25,11 +25,12 @@ const SMALL_BLOCK_WEIGHT: bool = cfg!(any(feature = "devnet", feature = "fast-ru
 /// What the gas of the BLS12-381 MSM, pairing and map precompiles is multiplied by.
 ///
 /// Ethereum's prices for them assume a native implementation. Inside the wasm runtime they take
-/// up to six times the ref_time those prices pay for at production's `WeightPerGas`, measured by
-/// the `evm_block_bls_*` benchmarks in `evm_block_benchmarking`, whose per-gas test checks that
-/// this multiplier covers every one of them, in every profile. Devnet and fast-runtime charge a
-/// third of the weight per gas, hence a multiplier three times production's, rounded up.
-pub const BLS_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT { 22 } else { 7 };
+/// up to seven times the ref_time those prices pay for at production's `WeightPerGas`, measured
+/// by the `evm_block_bls_*` benchmarks in `evm_block_benchmarking`, whose per-gas test checks
+/// that this multiplier covers every one of them, in every profile. Devnet and fast-runtime
+/// charge a third of the weight per gas, where the same calls take up to 21 times what Ethereum's
+/// prices pay for.
+pub const BLS_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT { 22 } else { 8 };
 
 /// What the gas of the two BLS12-381 addition precompiles is multiplied by.
 ///

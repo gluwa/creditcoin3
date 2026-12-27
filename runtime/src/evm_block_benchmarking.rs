@@ -358,15 +358,15 @@ pub mod bls {
     }
 
     pub const G1_ADD: Shape = shape(Call::G1Add, 1, 29_000, 8_000);
-    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 830, 260);
-    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 12, 3);
+    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 726, 260);
+    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 10, 3);
     pub const G2_ADD: Shape = shape(Call::G2Add, 1, 29_000, 5_000);
-    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 440, 140);
-    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 6, 2);
-    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 142, 44);
-    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 17, 5);
-    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 450, 140);
-    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 419, 130);
+    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 385, 140);
+    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 5, 2);
+    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 124, 44);
+    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 14, 5);
+    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 393, 140);
+    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 366, 130);
 
     /// `max` in production, `small_max` in devnet and fast-runtime.
     const fn shape(call: Call, unroll: usize, max: u32, small_max: u32) -> Shape {

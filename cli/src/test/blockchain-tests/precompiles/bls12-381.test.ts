@@ -23,12 +23,12 @@ const load = (file: string): Vector[] => {
 // Devnet and fast-runtime nodes multiply by more.
 const PRECOMPILES = [
     { name: 'BLS12_G1ADD', address: 0x0b, gasMultiplier: 1n, vectors: 'add_G1_bls.json' },
-    { name: 'BLS12_G1MSM', address: 0x0c, gasMultiplier: 7n, vectors: 'msm_G1_bls.json' },
+    { name: 'BLS12_G1MSM', address: 0x0c, gasMultiplier: 8n, vectors: 'msm_G1_bls.json' },
     { name: 'BLS12_G2ADD', address: 0x0d, gasMultiplier: 1n, vectors: 'add_G2_bls.json' },
-    { name: 'BLS12_G2MSM', address: 0x0e, gasMultiplier: 7n, vectors: 'msm_G2_bls.json' },
-    { name: 'BLS12_PAIRING_CHECK', address: 0x0f, gasMultiplier: 7n, vectors: 'pairing_check_bls.json' },
-    { name: 'BLS12_MAP_FP_TO_G1', address: 0x10, gasMultiplier: 7n, vectors: 'map_fp_to_G1_bls.json' },
-    { name: 'BLS12_MAP_FP2_TO_G2', address: 0x11, gasMultiplier: 7n, vectors: 'map_fp2_to_G2_bls.json' },
+    { name: 'BLS12_G2MSM', address: 0x0e, gasMultiplier: 8n, vectors: 'msm_G2_bls.json' },
+    { name: 'BLS12_PAIRING_CHECK', address: 0x0f, gasMultiplier: 8n, vectors: 'pairing_check_bls.json' },
+    { name: 'BLS12_MAP_FP_TO_G1', address: 0x10, gasMultiplier: 8n, vectors: 'map_fp_to_G1_bls.json' },
+    { name: 'BLS12_MAP_FP2_TO_G2', address: 0x11, gasMultiplier: 8n, vectors: 'map_fp2_to_G2_bls.json' },
 ];
 
 // A base transaction, before calldata and the precompile's own charge.
