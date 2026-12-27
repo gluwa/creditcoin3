@@ -68,7 +68,7 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `404`
 		//  Estimated: `3869`
-		// Minimum execution time: 71_510_000 picoseconds.
+		// Minimum execution time: 75_491_000 picoseconds.
 		Weight::from_parts(122_891_000, 0)
 			.saturating_add(Weight::from_parts(0, 3869))
 			.saturating_add(T::DbWeight::get().reads(7))
@@ -88,7 +88,7 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `425`
 		//  Estimated: `3890`
-		// Minimum execution time: 31_410_000 picoseconds.
+		// Minimum execution time: 32_881_000 picoseconds.
 		Weight::from_parts(61_020_000, 0)
 			.saturating_add(Weight::from_parts(0, 3890))
 			.saturating_add(T::DbWeight::get().reads(5))
@@ -110,7 +110,7 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `641`
 		//  Estimated: `4106`
-		// Minimum execution time: 45_520_000 picoseconds.
+		// Minimum execution time: 47_841_000 picoseconds.
 		Weight::from_parts(90_261_000, 0)
 			.saturating_add(Weight::from_parts(0, 4106))
 			.saturating_add(T::DbWeight::get().reads(6))
@@ -182,7 +182,7 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1247`
 		//  Estimated: `4712`
-		// Minimum execution time: 143_730_000 picoseconds.
+		// Minimum execution time: 149_772_000 picoseconds.
 		Weight::from_parts(264_421_000, 0)
 			.saturating_add(Weight::from_parts(0, 4712))
 			.saturating_add(T::DbWeight::get().reads(9))
