@@ -347,9 +347,8 @@ impl<T: frame_system::Config> WeightInfo<T> {
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
+	// The `evm_block_bls_*` shapes below were measured on the same reference machine on 2026-12-27,
+	// with `--steps=10 --repeat=5`.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -389,15 +388,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2738`
 		//  Estimated: `11153`
-		Weight::from_parts(477_425_348, 0)
+		// Minimum execution time: 426_300_000 picoseconds.
+		Weight::from_parts(5_960_632_314, 0)
 			.saturating_add(Weight::from_parts(0, 11153))
-			.saturating_add(Weight::from_parts(54_654_140, 0).saturating_mul(i.into()))
+			// Standard Error: 299_696
+			.saturating_add(Weight::from_parts(50_861_952, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -437,15 +435,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2696`
 		//  Estimated: `11111`
-		Weight::from_parts(592_928_305, 0)
+		// Minimum execution time: 3_476_817_000 picoseconds.
+		Weight::from_parts(3_503_576_000, 0)
 			.saturating_add(Weight::from_parts(0, 11111))
-			.saturating_add(Weight::from_parts(2_820_851_683, 0).saturating_mul(i.into()))
+			// Standard Error: 11_655_268
+			.saturating_add(Weight::from_parts(3_147_502_986, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -485,15 +482,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2696`
 		//  Estimated: `11111`
-		Weight::from_parts(2_667_099_959, 0)
+		// Minimum execution time: 116_319_368_000 picoseconds.
+		Weight::from_parts(13_961_516_438, 0)
 			.saturating_add(Weight::from_parts(0, 11111))
-			.saturating_add(Weight::from_parts(102_071_035_588, 0).saturating_mul(i.into()))
+			// Standard Error: 1_791_914_959
+			.saturating_add(Weight::from_parts(116_907_060_332, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -533,15 +529,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2704`
 		//  Estimated: `11119`
-		Weight::from_parts(733_557_963, 0)
+		// Minimum execution time: 475_450_000 picoseconds.
+		Weight::from_parts(11_199_435_904, 0)
 			.saturating_add(Weight::from_parts(0, 11119))
-			.saturating_add(Weight::from_parts(86_888_771, 0).saturating_mul(i.into()))
+			// Standard Error: 492_968
+			.saturating_add(Weight::from_parts(86_778_041, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -581,15 +576,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2590`
 		//  Estimated: `11005`
-		Weight::from_parts(7_177_564_141, 0)
+		// Minimum execution time: 8_034_972_000 picoseconds.
+		Weight::from_parts(809_832_465, 0)
 			.saturating_add(Weight::from_parts(0, 11005))
-			.saturating_add(Weight::from_parts(6_949_872_424, 0).saturating_mul(i.into()))
+			// Standard Error: 29_494_819
+			.saturating_add(Weight::from_parts(7_716_737_211, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -629,15 +623,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2590`
 		//  Estimated: `11005`
-		Weight::from_parts(2_060_870_935, 0)
+		// Minimum execution time: 218_602_632_000 picoseconds.
+		Weight::from_parts(238_444_563, 0)
 			.saturating_add(Weight::from_parts(0, 11005))
-			.saturating_add(Weight::from_parts(191_705_252_417, 0).saturating_mul(i.into()))
+			// Standard Error: 1_003_626_815
+			.saturating_add(Weight::from_parts(220_146_834_420, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -677,15 +670,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2517`
 		//  Estimated: `10932`
-		Weight::from_parts(12_067_653_494, 0)
+		// Minimum execution time: 12_609_039_000 picoseconds.
+		Weight::from_parts(678_923_742, 0)
 			.saturating_add(Weight::from_parts(0, 10932))
-			.saturating_add(Weight::from_parts(11_124_073_745, 0).saturating_mul(i.into()))
+			// Standard Error: 84_377_850
+			.saturating_add(Weight::from_parts(12_394_543_863, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -725,15 +717,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2517`
 		//  Estimated: `10932`
-		Weight::from_parts(5_970_680_974, 0)
+		// Minimum execution time: 91_954_519_000 picoseconds.
+		Weight::from_parts(4_579_981_411, 0)
 			.saturating_add(Weight::from_parts(0, 10932))
-			.saturating_add(Weight::from_parts(80_345_705_557, 0).saturating_mul(i.into()))
+			// Standard Error: 533_466_237
+			.saturating_add(Weight::from_parts(90_030_261_231, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -773,15 +764,14 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2709`
 		//  Estimated: `11124`
-		Weight::from_parts(5_666_391_533, 0)
+		// Minimum execution time: 6_368_324_000 picoseconds.
+		Weight::from_parts(6_386_824_000, 0)
 			.saturating_add(Weight::from_parts(0, 11124))
-			.saturating_add(Weight::from_parts(5_358_189_749, 0).saturating_mul(i.into()))
+			// Standard Error: 15_392_015
+			.saturating_add(Weight::from_parts(6_116_184_136, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
-	/// Measured on an Apple M-series machine (`--steps=20 --repeat=10`), not on the reference
-	/// machine above, and scaled up by 2.02: that machine ran `evm_block_transfers` that much
-	/// faster than the reference did. Replace on the next reference benchmark run.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
 	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
 	/// Storage: `System::Digest` (r:1 w:1)
@@ -821,9 +811,11 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2763`
 		//  Estimated: `11178`
-		Weight::from_parts(485_876_165, 0)
+		// Minimum execution time: 4_355_326_000 picoseconds.
+		Weight::from_parts(9_865_624_802, 0)
 			.saturating_add(Weight::from_parts(0, 11178))
-			.saturating_add(Weight::from_parts(3_426_564_838, 0).saturating_mul(i.into()))
+			// Standard Error: 26_648_072
+			.saturating_add(Weight::from_parts(3_864_633_910, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
