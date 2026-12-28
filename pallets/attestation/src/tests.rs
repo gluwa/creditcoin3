@@ -11170,6 +11170,54 @@ mod backfill_attestor_collateral_v2_to_v3 {
     }
 
     #[test]
+    fn each_attestor_is_recorded_with_the_bond_its_chain_requires() {
+        ExtBuilder.build_and_execute(|| {
+            assert_ok!(SupportedChains::register_chain(
+                RuntimeOrigin::root(),
+                SOURCE_CHAIN_ID + 1,
+                "Other".to_string(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                ChainEncodingVersion::V1,
+                None,
+                crate::AttestorElectionPolicy::OpenToAny,
+            ));
+            let other =
+                <<Test as Config>::SupportedChains as SupportedChainsProvider>::supported_chains()
+                    .into_iter()
+                    .find(|k| *k != SUPPORTED_CHAIN_KEY)
+                    .expect("second chain registered");
+            let bond = Attestation::min_bond_requirement(SUPPORTED_CHAIN_KEY);
+            assert_ok!(Attestation::set_min_bond_requirement(
+                RuntimeOrigin::root(),
+                other,
+                bond * 3
+            ));
+            register(STASH_1, ATTESTOR_1);
+            assert_ok!(Attestation::register_attestor(
+                RuntimeOrigin::signed(STASH_1),
+                other,
+                ATTESTOR_2
+            ));
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+            AttestorCollateral::<Test>::remove(other, ATTESTOR_2);
+            StorageVersion::new(2).put::<Pallet<Test>>();
+
+            BackfillAttestorCollateralV2ToV3::<Test>::on_runtime_upgrade();
+
+            assert_eq!(recorded(ATTESTOR_1), Some(bond));
+            assert_eq!(
+                Attestation::attestor_collateral(other, ATTESTOR_2),
+                Some(bond * 3)
+            );
+        })
+    }
+
+    #[test]
     fn runs_once() {
         ExtBuilder.build_and_execute(|| {
             register(STASH_1, ATTESTOR_1);

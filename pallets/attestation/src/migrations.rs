@@ -16,7 +16,11 @@ use parity_scale_codec::{Decode, Encode};
 use sp_core::H256;
 #[cfg(feature = "try-runtime")]
 use sp_runtime::TryRuntimeError;
-use sp_runtime::{traits::Zero, AccountId32, Saturating};
+use sp_runtime::{
+    helpers_128bit::multiply_by_rational_with_rounding,
+    traits::{SaturatedConversion, Zero},
+    AccountId32, Rounding, Saturating,
+};
 use sp_std::{collections::btree_map::BTreeMap, marker::PhantomData, vec::Vec};
 
 use crate::{
@@ -309,9 +313,16 @@ pub type BackfillAttestorCollateralV2ToV3<T> = VersionedMigration<
 >;
 
 /// The amount each attestor bonded back then is no longer known, only its stash's active total.
-/// What the recorded bonds do not account for is split evenly over the stash's attestors without
-/// a record, so the records of a stash add up to its active stake.
+/// What the recorded bonds do not account for is split over the stash's attestors without a
+/// record in proportion to the bond their chains require (evenly if none do), so the records of a
+/// stash add up to its active stake.
 pub struct BackfillAttestorCollateral<T>(PhantomData<T>);
+
+impl<T: Config> BackfillAttestorCollateral<T> {
+    fn required(chain_key: attestor_primitives::ChainKey) -> u128 {
+        Pallet::<T>::min_bond_requirement(chain_key).saturated_into()
+    }
+}
 
 impl<T: Config> UncheckedOnRuntimeUpgrade for BackfillAttestorCollateral<T> {
     fn on_runtime_upgrade() -> Weight {
@@ -335,9 +346,26 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for BackfillAttestorCollateral<T> {
             let active = Ledger::<T>::get(&stash).map_or_else(Zero::zero, |ledger| ledger.active);
             let mut unrecorded = active.saturating_sub(recorded);
             let mut left = missing.len() as u32;
+            // Share in proportion to what each attestor's chain requires.
+            weight.saturating_accrue(T::DbWeight::get().reads(missing.len() as u64));
+            let mut required_left = missing
+                .iter()
+                .map(|(chain_key, _)| Self::required(*chain_key))
+                .fold(0u128, |sum, bond| sum.saturating_add(bond));
             for (chain_key, attestor_id) in missing {
                 // Dividing what is left by who is left hands out the rounding remainder too.
-                let bond = unrecorded / left.into();
+                let required = Self::required(chain_key);
+                let bond = multiply_by_rational_with_rounding(
+                    unrecorded.saturated_into::<u128>(),
+                    required,
+                    required_left,
+                    Rounding::Down,
+                )
+                .map_or_else(
+                    || unrecorded / left.into(),
+                    SaturatedConversion::saturated_into,
+                );
+                required_left = required_left.saturating_sub(required);
                 unrecorded.saturating_reduce(bond);
                 left.saturating_reduce(1);
                 AttestorCollateral::<T>::insert(chain_key, &attestor_id, bond);
