@@ -19,6 +19,15 @@ use attestor_primitives::{AttestorId, ChainKey, Digest, Height};
 
 pub use attestor_pool::Vote;
 
+/// What production sends to the p2p task.
+#[derive(Clone, Debug)]
+pub enum Gossip {
+    /// A freshly signed local vote.
+    Vote(Box<Vote>),
+    /// Production starts over: every vote sent before this one may be for replaced blocks.
+    Rebuilt,
+}
+
 /// Result of verifying a remote vote against the local AttestationData at the same height.
 #[derive(Debug)]
 pub enum VerifyResult {

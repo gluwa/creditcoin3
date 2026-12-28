@@ -31,6 +31,12 @@ const SOURCE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_sec
 /// Bound on one such comparison, which holds up the production loop while it runs.
 const SOURCE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Rebuilds in a row, without a new attestation in between, before the task gives up.
+const MAX_REBUILDS: u32 = 5;
+
+/// Pause before the first such rebuild. It doubles each time.
+const REBUILD_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
 pub async fn run(
     shared: Arc<Shared>,
     start_attestation: Option<AttestationInfo>,
@@ -211,6 +217,9 @@ pub async fn run(
     // from the `borrow()` read below so its seen-version tracking is independent.
     let mut eligibility_rx = shared.can_attest_rx.clone();
 
+    // The check's own connection: `current_source_hash` reconnects it when a read fails.
+    let mut source_client = shared.eth.clone();
+    let mut rebuilds = 0u32;
     let mut reorg_check = ReorgCheck::default();
     let mut source_check = tokio::time::interval(SOURCE_CHECK_INTERVAL);
     source_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -254,7 +263,7 @@ pub async fn run(
                 };
                 let current = tokio::select! {
                     _ = shared.token.cancelled() => return Ok(()),
-                    current = current_source_hash(&shared, height) => current,
+                    current = current_source_hash(&mut source_client, height) => current,
                 };
                 if reorg_check.observe(cached, current) {
                     tracing::warn!(
@@ -263,7 +272,10 @@ pub async fn run(
                         ?current,
                         "🔀 source chain reorged under the cached roots — rebuilding from the last finalized attestation"
                     );
-                    restart_from(&shared, &mut stream_attestation, latest_cc3).await;
+                    tokio::select! {
+                        _ = shared.token.cancelled() => return Ok(()),
+                        () = restart_from(&shared, &mut stream_attestation, latest_cc3) => {}
+                    }
                 }
             }
 
@@ -280,17 +292,29 @@ pub async fn run(
                     let err = roots_ended_by.take().unwrap_or(stream::eth::Error::StreamEnd);
                     // The new blocks do not build on the cached ones: the source chain reorged.
                     // Fetching from the last finalized attestation again picks up the new chain.
-                    if matches!(err, stream::eth::Error::ParentMismatch { .. }) {
+                    if matches!(err, stream::eth::Error::ParentMismatch { .. })
+                        && rebuilds < MAX_REBUILDS
+                    {
+                        let delay = REBUILD_DELAY * 2u32.pow(rebuilds);
+                        rebuilds += 1;
                         tracing::warn!(
                             %err,
+                            rebuilds,
                             "🔀 source chain reorged — rebuilding from the last finalized attestation"
                         );
-                        restart_from(&shared, &mut stream_attestation, latest_cc3).await;
+                        tokio::select! {
+                            _ = shared.token.cancelled() => return Ok(()),
+                            () = async {
+                                tokio::time::sleep(delay).await;
+                                restart_from(&shared, &mut stream_attestation, latest_cc3).await;
+                            } => {}
+                        }
                         continue;
                     }
                     return Err(Error::EthStream(err));
                 };
                 emit_local(&shared, &attestation).await;
+                rebuilds = 0;
                 // Refresh the source-chain lag gauge with the tip the stream is tracking —
                 // the config-time seed would otherwise never be updated after startup and the
                 // gauge would drift into meaninglessness. Tip is 0 until the tip stream has
@@ -360,7 +384,11 @@ async fn emit_local(shared: &Arc<Shared>, attestation: &common::types::Attestati
     // only covers votes that reached it). The p2p task drains unconditionally, bounding memory
     // by its processing rate. A closed channel means p2p has exited; the supervisor will act on
     // that.
-    if shared.gossip_tx.send(vote).is_err() {
+    if shared
+        .gossip_tx
+        .send(crate::vote::Gossip::Vote(Box::new(vote)))
+        .is_err()
+    {
         tracing::warn!(?digest, "📭 gossip channel closed");
     }
 
@@ -733,6 +761,8 @@ async fn restart_from(
         .pool_send
         .note_attestation_chain_reversion(height, digest);
     shared.proof_cache.clear();
+    // Same channel as the votes, so it cannot overtake or erase newer ones.
+    let _ = shared.gossip_tx.send(crate::vote::Gossip::Rebuilt);
     stream_attestation
         .note_attestation_chain_reversion(stream::util::AttestationInfo { height, digest })
         .await;
@@ -781,24 +811,24 @@ impl ReorgCheck {
 }
 
 /// The hash the source chain has at `height` now, or `None` if it cannot be read right now.
+///
+/// A dead connection inside `eth::Client` never repairs itself, so a failed read reconnects it.
 async fn current_source_hash(
-    shared: &Shared,
+    eth: &mut eth::Client,
     height: attestor_primitives::Height,
 ) -> Option<Digest> {
-    match tokio::time::timeout(SOURCE_CHECK_TIMEOUT, shared.eth.block_hash(height)).await {
-        Ok(Ok(hash)) => hash.map(|hash| Digest::from(*hash)),
-        Ok(Err(err)) => {
-            tracing::debug!(height, %err, "could not re-read the newest cached source block");
-            None
-        }
-        Err(_) => {
-            tracing::debug!(
-                height,
-                "timed out re-reading the newest cached source block"
-            );
-            None
-        }
+    match tokio::time::timeout(SOURCE_CHECK_TIMEOUT, eth.block_hash(height)).await {
+        Ok(Ok(hash)) => return hash.map(|hash| Digest::from(*hash)),
+        Ok(Err(err)) => tracing::warn!(height, %err, "source check failed; reconnecting"),
+        Err(_) => tracing::warn!(height, "source check timed out; reconnecting"),
     }
+    if !matches!(
+        tokio::time::timeout(SOURCE_CHECK_TIMEOUT, eth.reconnect()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("source check could not reconnect; trying again next time");
+    }
+    None
 }
 
 // ------------------------------ [ Helper: wait for genesis maturity ] ------------------------- //

@@ -970,8 +970,13 @@ fn take_reinject_budget(state: &mut Option<(Height, u8)>, height: Height) -> boo
 /// just dropped when the lock cleared), and `invalid` tombstones all still apply — a tombstoned
 /// (bad) fork's votes are rejected here rather than re-forming the quorum we already lost.
 fn reinject_votes(shared: &Arc<Shared>, height: Height, votes: &[Vote]) {
+    // After a rebuild the held votes may be for replaced blocks.
+    let local = shared
+        .proof_cache
+        .local_data(height)
+        .map(|data| data.digest);
     let mut accepted = 0usize;
-    for vote in votes {
+    for vote in votes.iter().filter(|vote| Some(vote.digest) == local) {
         if let Some(Ok(())) = shared.pool_send.send(vote.clone()) {
             accepted += 1;
         }

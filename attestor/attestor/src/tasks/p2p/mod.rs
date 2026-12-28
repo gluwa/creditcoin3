@@ -109,7 +109,7 @@ pub struct Config {
 pub async fn run(
     shared: Arc<Shared>,
     cfg: Config,
-    mut gossip_rx: mpsc::UnboundedReceiver<Vote>,
+    mut gossip_rx: mpsc::UnboundedReceiver<crate::vote::Gossip>,
     mut peer_deactivated_rx: mpsc::UnboundedReceiver<crate::shared::PeerDeactivated>,
     mut peer_registry_rx: tokio::sync::watch::Receiver<Arc<crate::peer_registry::Registry>>,
 ) -> Result<(), Error> {
@@ -316,13 +316,16 @@ pub async fn run(
             // bounded retry queue. Always *attempt* the publish — `try_publish` failing is the
             // authoritative no-peers signal; pre-gating on the mesh hint wedged publishing
             // whenever the hint went stale-false (see `can_broadcast`).
-            Some(vote) = gossip_rx.recv() => {
+            Some(message) = gossip_rx.recv() => match message {
+                crate::vote::Gossip::Rebuilt => outbox.clear(),
                 // Publish eagerly, but queue regardless of the result: Ok is not delivery (see
                 // the outbox comment above), so the vote stays until its height finalizes.
-                let solo = shared.bls_store.is_sole_member(shared.attestor_id.account_id());
-                try_publish(&mut swarm, &topic, &vote, solo);
-                enqueue_unfinalized(&mut outbox, vote);
-            }
+                crate::vote::Gossip::Vote(vote) => {
+                    let solo = shared.bls_store.is_sole_member(shared.attestor_id.account_id());
+                    try_publish(&mut swarm, &topic, &vote, solo);
+                    enqueue_unfinalized(&mut outbox, *vote);
+                }
+            },
 
             // Periodic re-gossip of every unfinalized local vote. Unconditional attempt — a
             // publish failing is the authoritative no-peers signal; the sweep stops at the first
