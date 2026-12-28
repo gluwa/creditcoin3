@@ -450,8 +450,10 @@ pub async fn run_proposer(
                         notices.clear_deferral();
                     }
                     Ok(Err(err)) => {
+                        // The whole chain: the outer context alone hides why a cycle failed.
+                        let err = format!("{err:#}");
                         tracing::warn!(%err, "attestor-set-update proposal cycle failed; will retry");
-                        let rate_limited = eth::error_looks_rate_limited(&format!("{err:#}"));
+                        let rate_limited = eth::error_looks_rate_limited(&err);
                         pacer.after(rate_limited);
                         if rate_limited {
                             if let Some(window) = pacer.deferring() {
