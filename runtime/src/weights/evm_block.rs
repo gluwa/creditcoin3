@@ -388,11 +388,11 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2738`
 		//  Estimated: `11153`
-		// Minimum execution time: 426_300_000 picoseconds.
-		Weight::from_parts(5_960_632_314, 0)
+		// Minimum execution time: 500_639_000 picoseconds.
+		Weight::from_parts(2_813_284_560, 0)
 			.saturating_add(Weight::from_parts(0, 11153))
-			// Standard Error: 299_696
-			.saturating_add(Weight::from_parts(50_861_952, 0).saturating_mul(i.into()))
+			// Standard Error: 511_443
+			.saturating_add(Weight::from_parts(65_116_779, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -430,16 +430,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 830]`.
+	/// The range of component `i` is `[1, 726]`.
 	pub fn evm_block_bls_g1_msm_1(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2696`
 		//  Estimated: `11111`
-		// Minimum execution time: 3_476_817_000 picoseconds.
-		Weight::from_parts(3_503_576_000, 0)
+		// Minimum execution time: 4_761_196_000 picoseconds.
+		Weight::from_parts(21_689_038_238, 0)
 			.saturating_add(Weight::from_parts(0, 11111))
-			// Standard Error: 11_655_268
-			.saturating_add(Weight::from_parts(3_147_502_986, 0).saturating_mul(i.into()))
+			// Standard Error: 68_562_069
+			.saturating_add(Weight::from_parts(4_505_287_648, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -477,16 +477,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 12]`.
+	/// The range of component `i` is `[1, 10]`.
 	pub fn evm_block_bls_g1_msm_128(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2696`
 		//  Estimated: `11111`
-		// Minimum execution time: 116_319_368_000 picoseconds.
-		Weight::from_parts(13_961_516_438, 0)
+		// Minimum execution time: 162_449_513_000 picoseconds.
+		Weight::from_parts(33_603_435_355, 0)
 			.saturating_add(Weight::from_parts(0, 11111))
-			// Standard Error: 1_791_914_959
-			.saturating_add(Weight::from_parts(116_907_060_332, 0).saturating_mul(i.into()))
+			// Standard Error: 4_098_753_978
+			.saturating_add(Weight::from_parts(165_128_869_789, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -529,11 +529,11 @@ impl<T: frame_system::Config> WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `2704`
 		//  Estimated: `11119`
-		// Minimum execution time: 475_450_000 picoseconds.
-		Weight::from_parts(11_199_435_904, 0)
+		// Minimum execution time: 545_670_000 picoseconds.
+		Weight::from_parts(547_200_000, 0)
 			.saturating_add(Weight::from_parts(0, 11119))
-			// Standard Error: 492_968
-			.saturating_add(Weight::from_parts(86_778_041, 0).saturating_mul(i.into()))
+			// Standard Error: 1_442_314
+			.saturating_add(Weight::from_parts(128_982_896, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -571,16 +571,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 440]`.
+	/// The range of component `i` is `[1, 385]`.
 	pub fn evm_block_bls_g2_msm_1(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2590`
 		//  Estimated: `11005`
-		// Minimum execution time: 8_034_972_000 picoseconds.
-		Weight::from_parts(809_832_465, 0)
+		// Minimum execution time: 11_816_994_000 picoseconds.
+		Weight::from_parts(12_112_699_000, 0)
 			.saturating_add(Weight::from_parts(0, 11005))
-			// Standard Error: 29_494_819
-			.saturating_add(Weight::from_parts(7_716_737_211, 0).saturating_mul(i.into()))
+			// Standard Error: 160_553_629
+			.saturating_add(Weight::from_parts(11_999_934_461, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -618,16 +618,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 6]`.
+	/// The range of component `i` is `[1, 5]`.
 	pub fn evm_block_bls_g2_msm_128(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2590`
 		//  Estimated: `11005`
-		// Minimum execution time: 218_602_632_000 picoseconds.
-		Weight::from_parts(238_444_563, 0)
+		// Minimum execution time: 314_207_960_000 picoseconds.
+		Weight::from_parts(318_538_868_000, 0)
 			.saturating_add(Weight::from_parts(0, 11005))
-			// Standard Error: 1_003_626_815
-			.saturating_add(Weight::from_parts(220_146_834_420, 0).saturating_mul(i.into()))
+			// Standard Error: 9_539_736_828
+			.saturating_add(Weight::from_parts(230_787_202_748, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -665,16 +665,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 142]`.
+	/// The range of component `i` is `[1, 124]`.
 	pub fn evm_block_bls_pairing_1(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2517`
 		//  Estimated: `10932`
-		// Minimum execution time: 12_609_039_000 picoseconds.
-		Weight::from_parts(678_923_742, 0)
+		// Minimum execution time: 18_088_917_000 picoseconds.
+		Weight::from_parts(15_931_253_682, 0)
 			.saturating_add(Weight::from_parts(0, 10932))
-			// Standard Error: 84_377_850
-			.saturating_add(Weight::from_parts(12_394_543_863, 0).saturating_mul(i.into()))
+			// Standard Error: 328_700_205
+			.saturating_add(Weight::from_parts(18_466_761_863, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -712,16 +712,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 17]`.
+	/// The range of component `i` is `[1, 14]`.
 	pub fn evm_block_bls_pairing_16(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2517`
 		//  Estimated: `10932`
-		// Minimum execution time: 91_954_519_000 picoseconds.
-		Weight::from_parts(4_579_981_411, 0)
+		// Minimum execution time: 130_527_771_000 picoseconds.
+		Weight::from_parts(6_974_911_506, 0)
 			.saturating_add(Weight::from_parts(0, 10932))
-			// Standard Error: 533_466_237
-			.saturating_add(Weight::from_parts(90_030_261_231, 0).saturating_mul(i.into()))
+			// Standard Error: 1_248_742_708
+			.saturating_add(Weight::from_parts(132_523_460_332, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -759,16 +759,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 450]`.
+	/// The range of component `i` is `[1, 393]`.
 	pub fn evm_block_bls_map_fp_to_g1(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2709`
 		//  Estimated: `11124`
-		// Minimum execution time: 6_368_324_000 picoseconds.
-		Weight::from_parts(6_386_824_000, 0)
+		// Minimum execution time: 8_718_288_000 picoseconds.
+		Weight::from_parts(8_747_287_000, 0)
 			.saturating_add(Weight::from_parts(0, 11124))
-			// Standard Error: 15_392_015
-			.saturating_add(Weight::from_parts(6_116_184_136, 0).saturating_mul(i.into()))
+			// Standard Error: 37_431_446
+			.saturating_add(Weight::from_parts(8_771_228_641, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
@@ -806,16 +806,16 @@ impl<T: frame_system::Config> WeightInfo<T> {
 	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
 	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
-	/// The range of component `i` is `[1, 419]`.
+	/// The range of component `i` is `[1, 366]`.
 	pub fn evm_block_bls_map_fp2_to_g2(i: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `2763`
 		//  Estimated: `11178`
-		// Minimum execution time: 4_355_326_000 picoseconds.
-		Weight::from_parts(9_865_624_802, 0)
+		// Minimum execution time: 5_769_714_000 picoseconds.
+		Weight::from_parts(10_123_624_031, 0)
 			.saturating_add(Weight::from_parts(0, 11178))
-			// Standard Error: 26_648_072
-			.saturating_add(Weight::from_parts(3_864_633_910, 0).saturating_mul(i.into()))
+			// Standard Error: 53_969_258
+			.saturating_add(Weight::from_parts(5_611_315_173, 0).saturating_mul(i.into()))
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}

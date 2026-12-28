@@ -357,16 +357,16 @@ pub mod bls {
         pub max: u32,
     }
 
-    pub const G1_ADD: Shape = shape(Call::G1Add, 1, 29_000, 8_000);
-    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 726, 260);
-    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 10, 3);
-    pub const G2_ADD: Shape = shape(Call::G2Add, 1, 29_000, 5_000);
-    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 385, 140);
-    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 5, 2);
-    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 124, 44);
-    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 14, 5);
-    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 393, 140);
-    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 366, 130);
+    pub const G1_ADD: Shape = shape(Call::G1Add, 1, 29_000, 5_000);
+    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 484, 163);
+    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 7, 2);
+    pub const G2_ADD: Shape = shape(Call::G2Add, 1, 20_000, 3_100);
+    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 256, 88);
+    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 4, 1);
+    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 82, 27);
+    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 10, 3);
+    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 262, 88);
+    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 244, 81);
 
     /// `max` in production, `small_max` in devnet and fast-runtime.
     const fn shape(call: Call, unroll: usize, max: u32, small_max: u32) -> Shape {
@@ -784,8 +784,13 @@ mod tests {
         let (gas_low, gas_high) = (gas(1), gas(max));
         let (low, high) = (weight(1).ref_time(), weight(max).ref_time());
 
-        let marginal = (high - low) / (gas_high - gas_low);
         let full = high / gas_high;
+        // A shape that fits a block only once has no further unit to price.
+        let marginal = if max > 1 {
+            (high - low) / (gas_high - gas_low)
+        } else {
+            full
+        };
         println!("{shape}: {marginal} marginal, {full} full block, {per_gas} charged ref_time/gas");
         assert!(
             marginal <= per_gas && full <= per_gas,

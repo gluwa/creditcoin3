@@ -25,22 +25,23 @@ const SMALL_BLOCK_WEIGHT: bool = cfg!(any(feature = "devnet", feature = "fast-ru
 /// What the gas of the BLS12-381 MSM, pairing and map precompiles is multiplied by.
 ///
 /// Ethereum's prices for them assume a native implementation. Inside the wasm runtime they take
-/// up to seven times the ref_time those prices pay for at production's `WeightPerGas`, measured
+/// up to eleven times the ref_time those prices pay for at production's `WeightPerGas`, measured
 /// by the `evm_block_bls_*` benchmarks in `evm_block_benchmarking`, whose per-gas test checks
 /// that this multiplier covers every one of them, in every profile. Devnet and fast-runtime
-/// charge a third of the weight per gas, where the same calls take up to 21 times what Ethereum's
+/// charge a third of the weight per gas, where the same calls take up to 32 times what Ethereum's
 /// prices pay for.
-pub const BLS_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT { 22 } else { 8 };
+pub const BLS_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT { 35 } else { 12 };
 
 /// What the gas of the two BLS12-381 addition precompiles is multiplied by.
 ///
-/// In production they need no multiplier: a call to them is already charged more for its proof
-/// size than for its gas, and that covers its ref_time. At a third of the weight per gas it no
-/// longer does.
+/// In production a call to them is charged at least about 2,366 gas for its proof size, which
+/// covers the G1 addition's ref_time but not the G2 addition's. This multiplier lifts the G2
+/// addition's gas above that floor; a smaller one would change nothing. At a third of the weight
+/// per gas they need the same multiplier as the other precompiles.
 pub const BLS_ADD_GAS_MULTIPLIER: u64 = if SMALL_BLOCK_WEIGHT {
     BLS_GAS_MULTIPLIER
 } else {
-    1
+    5
 };
 
 /// Standard Ethereum precompile addresses: matched with Ethereum (delegatecall allowed).
