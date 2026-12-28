@@ -11,7 +11,11 @@ if [ -z "$VENDORED" ]; then
     exit 1
 fi
 
-PINNED=$(grep -oE 'paritytech/polkadot-sdk\?[^#"]*#[0-9a-f]{40}' Cargo.lock | cut -d'#' -f2 | sort -u)
+PINNED=$(grep -oE 'paritytech/polkadot-sdk\?[^#"]*#[0-9a-f]{40}' Cargo.lock | cut -d'#' -f2 | sort -u || true)
+if [ -z "$PINNED" ]; then
+    echo "FAIL: Cargo.lock has no paritytech/polkadot-sdk source in the expected form"
+    exit 1
+fi
 for commit in $PINNED; do
     if [[ "$commit" != "$VENDORED"* ]]; then
         echo "FAIL: Cargo.lock pins polkadot-sdk at $commit but vendor/sp-trie is from $VENDORED"
