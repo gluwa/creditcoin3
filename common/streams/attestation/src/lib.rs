@@ -25,7 +25,7 @@ pub fn on_schedule(
     anchor: attestor_primitives::Height,
     interval: attestor_primitives::Height,
 ) -> bool {
-    height % interval == 0 || height.abs_diff(anchor) % interval == 0
+    height.is_multiple_of(interval) || height.abs_diff(anchor).is_multiple_of(interval)
 }
 
 #[derive(builder::Builder)]

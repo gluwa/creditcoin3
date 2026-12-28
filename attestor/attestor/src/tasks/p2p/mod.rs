@@ -1688,7 +1688,8 @@ fn is_bufferable(
     // `StreamAttestation` emits the genesis attestation once and every later attestation on its
     // schedule: an absolute multiple of the interval, or a whole number of intervals above the
     // finalized anchor (a catch-up from an anchor that is off the interval grid stops off it
-    // too). A height that is none of these can never gain local data.
+    // too). Targets left over from an older anchor with a different offset are not covered:
+    // votes for them are not buffered until the next finalization.
     let anchor = finalized.unwrap_or(start_height);
     if height != genesis && !stream::attestation::on_schedule(height, anchor, interval) {
         return false;
