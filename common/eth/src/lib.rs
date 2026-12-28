@@ -1114,6 +1114,10 @@ pub fn rpc_block_from_raw_within(
 type AlloyProvider = FillProvider<ExeFiller, RootProvider<Ethereum>, Ethereum>;
 pub type AlloyB256 = BlockHash;
 
+/// A tagged block younger than this is really the chain head: `safe` and `finalized` blocks are
+/// minutes old on Ethereum. Must be below the normal `safe` lag of the chain.
+const MIN_TAG_AGE_SECS: u64 = 2 * 60;
+
 /// What one provider said about the candidate block in [`Client::get_block_by_tag`].
 enum Confirmation {
     /// It has the candidate height; this is the hash it has there.
@@ -2367,8 +2371,9 @@ impl Client {
     /// The block the configured providers agree on for a settlement `tag` (`safe` or
     /// `finalized`), identified by hash as well as height.
     ///
-    /// This is the maturity decision, so it is not answered by whichever provider replies first,
-    /// but it is also not a vote where any provider can hold the others back. The **primary**
+    /// This is the maturity decision, so it is not answered by whichever provider replies first.
+    /// A synced provider with a lower tag can hold the result back until another provider backs
+    /// the higher one. The **primary**
     /// provider's answer is the candidate; when the primary has no answer, the highest answer
     /// among the fallbacks is. Every other provider that has *reached* the candidate height must
     /// then agree on the candidate block's hash: same-height responders already told us, further-
@@ -2394,6 +2399,9 @@ impl Client {
     /// provider holds the candidate block, the whole thing degenerates to that provider's answer,
     /// which is why per-replica provider diversity is the
     /// deployment change that gives this check its teeth.
+    ///
+    /// The exception is a candidate younger than [`MIN_TAG_AGE_SECS`]: that is the chain head, not a
+    /// settled block, so a lower tag from a provider that does not have it yet counts too.
     pub async fn get_block_by_tag(&self, tag: BlockTag) -> Result<TaggedBlock, Error> {
         use futures::future::join_all;
 
@@ -2408,17 +2416,25 @@ impl Client {
         .await;
 
         let mut reported: Vec<(String, TaggedBlock)> = Vec::new();
+        // The tag answers already carry the block time.
+        let mut times = std::collections::HashMap::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         let mut got_definitive_none = false;
         let mut errors: Vec<(String, Error)> = Vec::new();
         for (label, answer) in answers {
             match answer {
-                Ok(Some(block)) => reported.push((
-                    label,
-                    TaggedBlock {
-                        number: block.header.number,
-                        hash: block.header.hash,
-                    },
-                )),
+                Ok(Some(block)) => {
+                    times.insert(label.clone(), block.header.timestamp);
+                    reported.push((
+                        label,
+                        TaggedBlock {
+                            number: block.header.number,
+                            hash: block.header.hash,
+                        },
+                    ));
+                }
                 Ok(None) => got_definitive_none = true,
                 Err(e) => errors.push((label, e)),
             }
@@ -2490,13 +2506,24 @@ impl Client {
                         }
                     });
                 for (label, block, confirmation) in join_all(checks).await {
+                    let usable = match &confirmation {
+                        Confirmation::Hash(hash) => *hash == candidate.hash,
+                        Confirmation::Behind(_) | Confirmation::Failed(_) => {
+                            now.saturating_sub(times[&candidate_label]) < MIN_TAG_AGE_SECS
+                        }
+                        Confirmation::Missing => false,
+                    };
+                    if usable
+                        && block.number < candidate.number
+                        && lower.as_ref().is_none_or(|(_, l)| block.number > l.number)
+                    {
+                        lower = Some((label.clone(), *block));
+                    }
                     match confirmation {
                         Confirmation::Hash(hash) if hash == candidate.hash => {
                             agreed += 1;
                             if block.number >= candidate.number {
                                 corroborated = true;
-                            } else if lower.as_ref().is_none_or(|(_, l)| block.number > l.number) {
-                                lower = Some((label.clone(), *block));
                             }
                         }
                         Confirmation::Hash(actual) => {

@@ -477,6 +477,7 @@ async fn main() -> Result<()> {
                         source_chain_id
                     ));
                 }
+                let stall_client = ws_client.clone();
                 let gap_config = stream_eth::roots::ConfigBuilder::new()
                     .with_client(ws_client)
                     .with_start_height(*gap_start)
@@ -496,6 +497,8 @@ async fn main() -> Result<()> {
                     s = stream_eth::StreamRoots::new(gap_config) => s,
                 };
                 let mut filled = 0u64;
+                let mut next_wanted = *gap_start;
+                let stall_limit = Duration::from_secs(cfg.stream_timeout_secs.get());
                 let flush_size = cfg.flush_every.get() as usize;
                 let mut batch_buf = Vec::with_capacity(flush_size);
 
@@ -505,11 +508,20 @@ async fn main() -> Result<()> {
                             tracing::info!("backfill interrupted by shutdown; writing pending batch");
                             break;
                         }
-                        next = gap_stream.next() => match next {
-                            Some(info) => info,
-                            None => break,
+                        next = next_backfill_root(
+                            &mut gap_stream, &stall_client, maturity, next_wanted, stall_limit,
+                        ) => match next {
+                            Ok(Some(info)) => info,
+                            Ok(None) => break,
+                            Err(err) => {
+                                // Keep what was fetched; the next run resumes from the gap left.
+                                store.put_roots(&batch_buf)?;
+                                store.flush().await?;
+                                return Err(err);
+                            }
                         },
                     };
+                    next_wanted = info.height + 1;
                     let done = info.height >= *gap_end;
                     // Store the source block hash alongside the root so canonical
                     // replacements (same root, different block) are reconciled across
@@ -978,6 +990,45 @@ async fn dial_unpaced(
     }
 }
 
+/// The next root of a gap, or an error when backfill has stalled.
+///
+/// Silence alone is not a stall: near the tip, backfill waits for blocks to mature. So after each
+/// `limit` without a root the mature height is read, and it is a stall only if that height is below
+/// `next_wanted` and has not moved since the previous check. A failed read is not a stall (an
+/// outage), and blocks that are mature but cannot be fetched are left to the stream's own limit.
+async fn next_backfill_root(
+    stream: &mut stream_eth::StreamRoots,
+    client: &eth::Client,
+    maturity: eth::Maturity,
+    next_wanted: u64,
+    limit: Duration,
+) -> Result<Option<<stream_eth::StreamRoots as futures::Stream>::Item>> {
+    let mut previous = None;
+    loop {
+        if let Ok(next) = tokio::time::timeout(limit, stream.next()).await {
+            return Ok(next);
+        }
+        let mature = tokio::time::timeout(limit, async {
+            let head = client.get_last_block().await?;
+            maturity.mature_height(client, head).await
+        })
+        .await
+        .ok()
+        .and_then(|read| read.ok().flatten());
+        let stuck = mature.filter(|m| *m < next_wanted && previous == mature);
+        if let Some(mature) = stuck {
+            return Err(anyhow!(
+                "backfill stalled: no block for {limit:?} twice in a row while waiting for block \
+                 {next_wanted}; the RPC endpoints put the newest mature block at {mature} \
+                 ({maturity}). If that is too low, one of RPC_HTTP, RPC_WS or RPC_FALLBACK_URLS \
+                 probably reports an old block tag"
+            ));
+        }
+        tracing::warn!(next_wanted, ?mature, %maturity, "backfill: no new block, still waiting");
+        previous = mature;
+    }
+}
+
 /// Hash of the canonical block at `height` as seen by `client`, under the RPC deadline.
 async fn canonical_block_hash(
     client: &eth::Client,
@@ -1373,6 +1424,56 @@ fn resolve_maturity(
 
 #[cfg(test)]
 mod tests {
+    /// The source chain's `safe` tag stays at block 10 while backfill waits for block 50.
+    #[tokio::test]
+    async fn backfill_stops_when_the_mature_height_stands_still_below_the_gap() {
+        use serde_json::{json, Value};
+        use std::num::NonZeroUsize;
+        let zero = format!("0x{}", "00".repeat(32));
+        let block = move |n: u64| {
+            json!({
+                "hash": format!("0x{n:064x}"), "parentHash": zero, "sha3Uncles": zero,
+                "miner": format!("0x{}", "00".repeat(20)), "stateRoot": zero,
+                "transactionsRoot": zero, "receiptsRoot": zero,
+                "logsBloom": format!("0x{}", "00".repeat(256)), "difficulty": "0x0",
+                "number": format!("{n:#x}"), "gasLimit": "0x0", "gasUsed": "0x0",
+                "timestamp": "0x0", "extraData": "0x", "mixHash": zero,
+                "nonce": "0x0000000000000000", "transactions": [], "uncles": []
+            })
+        };
+        let rpc = move |axum::Json(req): axum::Json<Value>| async move {
+            let result = match (req["method"].as_str().unwrap(), req["params"][0].as_str()) {
+                ("eth_chainId", _) => json!("0x539"),
+                ("eth_blockNumber", _) => json!("0x64"),
+                ("eth_getBlockByNumber", Some("safe")) => block(10),
+                ("eth_getBlockByNumber", _) => block(100),
+                (method, _) => panic!("unexpected method {method}"),
+            };
+            axum::Json(json!({"jsonrpc": "2.0", "id": req["id"], "result": result}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/", axum::routing::post(rpc));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = eth::Client::new(&url, None).await.unwrap();
+        let maturity = eth::Maturity::Tag(eth::BlockTag::Safe);
+        let config = stream_eth::roots::ConfigBuilder::new()
+            .with_client(client.clone())
+            .with_start_height(50u64)
+            .with_bound(stream_eth::roots::Boundary::Source(maturity))
+            .with_max_concurrency(NonZeroUsize::MIN)
+            .with_max_parallelism(NonZeroUsize::MIN)
+            .build();
+        let mut stream = stream_eth::StreamRoots::new(config).await;
+        let limit = Duration::from_millis(300);
+        let err = next_backfill_root(&mut stream, &client, maturity, 50, limit)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("newest mature block at 10"), "{err}");
+    }
+
     #[test]
     fn at_tip_within_the_tip_window_of_the_head() {
         let window = std::num::NonZeroU64::new(256).unwrap();
