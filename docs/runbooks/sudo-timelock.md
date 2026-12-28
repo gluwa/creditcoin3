@@ -89,6 +89,8 @@ key as urgent and [replace the signer](#replace-a-signer) while three honest key
 1. Take the compressed wasm from the release and compute its BLAKE2-256 hash. Every signer should
    check the hash independently.
 2. Schedule `system.authorizeUpgrade(codeHash)` as a [regular root call](#run-a-regular-root-call).
+   The chain shows only the hash, so publish the wasm and its source revision in the announcement.
+   Without them nobody can review the upgrade during the 72 hours.
 3. After it runs, check for `system.UpgradeAuthorized` with the same hash.
 4. Submit the wasm with `system.applyAuthorizedUpgrade(code)`. Any account can do this, without a fee.
    The timelock does not do this step for you.
@@ -137,8 +139,15 @@ A new signer set gives both multisigs new addresses, so P's delegates have to ch
 3. After it runs, check that `scheduler.Dispatched` is `Ok` and that `proxy.proxies(P)` lists exactly
    the two new delegates.
 
-The batch fails if safe mode is on when it runs. Never schedule `proxy.removeProxies` or
-`proxy.killPure` for P: either one leaves nobody able to use the sudo key.
+The batch fails if safe mode is on or `utility.batchAll` is paused when it runs, and a single
+maintenance operator can cause either. If that is a risk, schedule the four `proxy` calls one by
+one instead, the two `addProxy` calls first: `Proxy` cannot be paused.
+
+Never schedule `proxy.removeProxies` or `proxy.killPure` for P: either one leaves nobody able to
+use the sudo key.
+
+Before a scheduled `sudo.setKey` moves the sudo key away from P, cancel every other waiting call.
+Once the key has moved, nobody can cancel them, and those not wrapped in `sudo.sudo` still run as P.
 
 ## First-time setup
 
