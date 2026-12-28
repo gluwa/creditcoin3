@@ -41,8 +41,9 @@ use frame_support::weights::{constants::ParityDbWeight as RuntimeDbWeight, Weigh
 use frame_support::{
     construct_runtime, parameter_types,
     traits::{
-        ConstU128, ConstU32, ConstU8, Contains, FindAuthor, GetCallMetadata, InsideBoth,
-        InstanceFilter, KeyOwnerProofSystem, OnFinalize, OnTimestampSet, PalletInfoAccess,
+        fungible::HoldConsideration, ConstU128, ConstU32, ConstU8, Contains, FindAuthor,
+        GetCallMetadata, InsideBoth, InstanceFilter, KeyOwnerProofSystem, LinearStoragePrice,
+        OnFinalize, OnTimestampSet, PalletInfoAccess, SortedMembers,
     },
     weights::{
         constants::WEIGHT_REF_TIME_PER_MILLIS, constants::WEIGHT_REF_TIME_PER_NANOS,
@@ -456,11 +457,11 @@ impl pallet_sudo::Config for Runtime {
 /// - `ImOnline` heartbeats, else validators look offline and get slashed;
 /// - `Babe` and `Grandpa` equivocation reports, and `Session` keys;
 /// - `System` (authorized upgrades), `Sudo` and the maintenance pallets themselves;
-/// - `Multisig`, which the sudo key signs through.
+/// - `Multisig`, `Proxy` and `Scheduler`, which the sudo key acts through (see [`SUDO_DELAY`]). A
+///   proxied call is still filtered itself, and only the sudo key can use the scheduler.
 ///
 /// Maintenance operators can pause calls, and a pause never expires, so whatever the sudo key
-/// signs through must be listed here, or a rogue operator could lock root out. Add `Proxy` if
-/// the sudo key ever moves behind one.
+/// acts through must be listed here, or a rogue operator could lock root out.
 pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
     [
         <System as PalletInfoAccess>::name(),
@@ -472,6 +473,8 @@ pub fn is_maintenance_exempt(pallet_name: &[u8]) -> bool {
         <Session as PalletInfoAccess>::name(),
         <Sudo as PalletInfoAccess>::name(),
         <Multisig as PalletInfoAccess>::name(),
+        <Proxy as PalletInfoAccess>::name(),
+        <Scheduler as PalletInfoAccess>::name(),
         <SafeMode as PalletInfoAccess>::name(),
         <TxPause as PalletInfoAccess>::name(),
         <MaintenanceOperators as PalletInfoAccess>::name(),
@@ -1018,6 +1021,62 @@ impl pallet_proxy::Config for Runtime {
     type BlockNumberProvider = frame_system::Pallet<Runtime>;
 }
 
+/// How long a root call waits, publicly visible on-chain, before it runs.
+///
+/// The sudo key is meant to be a pure proxy account with two delegates and no others: a multisig
+/// with [`ProxyFilter::Timelock`], which can only schedule calls this far ahead, and a
+/// higher-threshold one with [`ProxyFilter::Emergency`], which skips the wait for a short list of
+/// calls. The scheduler runs a call as the account that scheduled it, so `Sudo::sudo` works there.
+pub const SUDO_DELAY: BlockNumber = 3 * DAYS;
+
+/// The current sudo key, as a member set for `EnsureSignedBy`.
+pub struct SudoKey;
+impl SortedMembers<AccountId> for SudoKey {
+    fn sorted_members() -> Vec<AccountId> {
+        pallet_sudo::Key::<Runtime>::get().into_iter().collect()
+    }
+}
+
+parameter_types! {
+    pub MaxSchedulerWeight: Weight = Perbill::from_percent(80) * MAXIMUM_BLOCK_WEIGHT;
+}
+
+impl pallet_scheduler::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type RuntimeOrigin = RuntimeOrigin;
+    type PalletsOrigin = OriginCaller;
+    type RuntimeCall = RuntimeCall;
+    type MaximumWeight = MaxSchedulerWeight;
+    type ScheduleOrigin = frame_system::EnsureSignedBy<SudoKey, AccountId>;
+    type OriginPrivilegeCmp = EqualPrivilegeOnly;
+    type MaxScheduledPerBlock = ConstU32<50>;
+    type WeightInfo = pallet_scheduler::weights::SubstrateWeight<Runtime>;
+    type Preimages = Preimage;
+    type BlockNumberProvider = System;
+}
+
+parameter_types! {
+    pub const PreimageBaseDeposit: Balance = deposit(1, 0);
+    pub const PreimageByteDeposit: Balance = deposit(0, 1);
+    pub const PreimageHoldReason: RuntimeHoldReason =
+        RuntimeHoldReason::Preimage(pallet_preimage::HoldReason::Preimage);
+}
+
+/// Stores scheduled calls longer than the 128 bytes the scheduler keeps inline.
+impl pallet_preimage::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type WeightInfo = pallet_preimage::weights::SubstrateWeight<Runtime>;
+    type Currency = Balances;
+    type ManagerOrigin = frame_system::EnsureRoot<AccountId>;
+    // Anyone can note a preimage, so storing one takes a deposit.
+    type Consideration = HoldConsideration<
+        AccountId,
+        Balances,
+        PreimageHoldReason,
+        LinearStoragePrice<PreimageBaseDeposit, PreimageByteDeposit, Balance>,
+    >;
+}
+
 #[derive(
     Default,
     Encode,
@@ -1038,6 +1097,11 @@ pub enum ProxyFilter {
     All,
     NonTransfer,
     Staking,
+    // Stored on-chain by index: append new variants.
+    /// Schedule any call at least [`SUDO_DELAY`] ahead, or cancel one.
+    Timelock,
+    /// Authorize an upgrade, run maintenance mode or cancel a scheduled call, without the delay.
+    Emergency,
 }
 
 impl InstanceFilter<RuntimeCall> for ProxyFilter {
@@ -1063,6 +1127,33 @@ impl InstanceFilter<RuntimeCall> for ProxyFilter {
                     | RuntimeCall::Utility(_)
                     | RuntimeCall::VoterList(_)
             ),
+            ProxyFilter::Timelock => match call {
+                RuntimeCall::Scheduler(pallet_scheduler::Call::schedule_after {
+                    after,
+                    maybe_periodic: None,
+                    ..
+                }) => *after >= SUDO_DELAY,
+                RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. }) => true,
+                _ => false,
+            },
+            ProxyFilter::Emergency => match call {
+                RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. }) => true,
+                // Sudo dispatches as root, which no filter applies to: check the inner call here.
+                RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) => matches!(
+                    **call,
+                    RuntimeCall::System(frame_system::Call::authorize_upgrade { .. })
+                        | RuntimeCall::SafeMode(
+                            pallet_safe_mode::Call::force_enter { .. }
+                                | pallet_safe_mode::Call::force_extend { .. }
+                                | pallet_safe_mode::Call::force_exit { .. }
+                        )
+                        | RuntimeCall::TxPause(
+                            pallet_tx_pause::Call::pause { .. }
+                                | pallet_tx_pause::Call::unpause { .. }
+                        )
+                ),
+                _ => false,
+            },
         }
     }
 
@@ -1372,6 +1463,8 @@ construct_runtime!(
         SafeMode: pallet_safe_mode,
         TxPause: pallet_tx_pause,
         MaintenanceOperators: pallet_membership::<Instance2>,
+        Preimage: pallet_preimage,
+        Scheduler: pallet_scheduler,
     }
 );
 
@@ -3832,6 +3925,463 @@ mod maintenance_tests {
                 call: Box::new(transfer()),
             })));
             assert_ok!(check_sender(&commit_attestation()));
+        });
+    }
+}
+
+#[cfg(test)]
+mod sudo_timelock_tests {
+    use super::{
+        Balances, MaintenanceOperators, Preimage, Proxy, ProxyFilter, Runtime, RuntimeCall,
+        RuntimeEvent, RuntimeOrigin, SafeMode, Scheduler, Sudo, System, TxPause, CTC, SUDO_DELAY,
+    };
+    use frame_support::{
+        assert_noop, assert_ok,
+        traits::{Hooks, PalletInfoAccess},
+    };
+    use sp_core::H256;
+    use sp_runtime::{AccountId32, BuildStorage, DispatchError, DispatchResult};
+
+    /// Stands in for the 3-of-5 multisig.
+    fn council() -> AccountId32 {
+        AccountId32::new([3; 32])
+    }
+    /// Stands in for the 4-of-5 multisig.
+    fn emergency() -> AccountId32 {
+        AccountId32::new([4; 32])
+    }
+    fn outsider() -> AccountId32 {
+        AccountId32::new([9; 32])
+    }
+
+    /// Sets the sudo key up the way the rollout does: the council creates a pure proxy, swaps its
+    /// own unrestricted access for the two restricted delegates, and sudo is handed over.
+    fn new_test_ext() -> (sp_io::TestExternalities, AccountId32) {
+        let mut storage = frame_system::GenesisConfig::<Runtime>::default()
+            .build_storage()
+            .unwrap();
+        pallet_balances::GenesisConfig::<Runtime> {
+            balances: [council(), emergency(), outsider()]
+                .map(|who| (who, 1_000 * CTC))
+                .to_vec(),
+            ..Default::default()
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        pallet_sudo::GenesisConfig::<Runtime> {
+            key: Some(outsider()),
+        }
+        .assimilate_storage(&mut storage)
+        .unwrap();
+        let mut ext = sp_io::TestExternalities::new(storage);
+        let pure = ext.execute_with(|| {
+            System::set_block_number(1);
+            let pure = Proxy::pure_account(&council(), &ProxyFilter::All, 0, None);
+            // The pure proxy pays the deposit for its extra delegates.
+            assert_ok!(Balances::transfer_keep_alive(
+                RuntimeOrigin::signed(outsider()),
+                pure.clone().into(),
+                CTC
+            ));
+            assert_ok!(Proxy::create_pure(
+                RuntimeOrigin::signed(council()),
+                ProxyFilter::All,
+                0,
+                0
+            ));
+            let add = |delegate: AccountId32, proxy_type| {
+                RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {
+                    delegate: delegate.into(),
+                    proxy_type,
+                    delay: 0,
+                })
+            };
+            let setup = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+                calls: vec![
+                    add(council(), ProxyFilter::Timelock),
+                    add(emergency(), ProxyFilter::Emergency),
+                    RuntimeCall::Proxy(pallet_proxy::Call::remove_proxy {
+                        delegate: council().into(),
+                        proxy_type: ProxyFilter::All,
+                        delay: 0,
+                    }),
+                ],
+            });
+            assert_ok!(via_proxy(&council(), &pure, setup));
+            assert_ok!(Sudo::set_key(
+                RuntimeOrigin::signed(outsider()),
+                pure.clone().into()
+            ));
+            let delegates: Vec<_> = Proxy::proxies(pure.clone())
+                .0
+                .into_iter()
+                .map(|p| (p.delegate, p.proxy_type))
+                .collect();
+            assert_eq!(
+                delegates,
+                vec![
+                    (council(), ProxyFilter::Timelock),
+                    (emergency(), ProxyFilter::Emergency)
+                ]
+            );
+            pure
+        });
+        (ext, pure)
+    }
+
+    /// Dispatches `call` as `real` through `delegate` and returns the inner result.
+    fn via_proxy(delegate: &AccountId32, real: &AccountId32, call: RuntimeCall) -> DispatchResult {
+        Proxy::proxy(
+            RuntimeOrigin::signed(delegate.clone()),
+            real.clone().into(),
+            None,
+            Box::new(call),
+        )?;
+        System::events()
+            .into_iter()
+            .rev()
+            .find_map(|r| match r.event {
+                RuntimeEvent::Proxy(pallet_proxy::Event::ProxyExecuted { result }) => Some(result),
+                _ => None,
+            })
+            .expect("the proxy pallet reports the inner result")
+    }
+
+    fn filtered() -> DispatchResult {
+        Err(frame_system::Error::<Runtime>::CallFiltered.into())
+    }
+
+    fn sudo(call: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(call),
+        })
+    }
+
+    fn schedule_after(after: u32, call: RuntimeCall) -> RuntimeCall {
+        RuntimeCall::Scheduler(pallet_scheduler::Call::schedule_after {
+            after,
+            maybe_periodic: None,
+            priority: 0,
+            call: Box::new(call),
+        })
+    }
+
+    fn cancel(when: u32) -> RuntimeCall {
+        RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { when, index: 0 })
+    }
+
+    fn authorize_upgrade() -> RuntimeCall {
+        RuntimeCall::System(frame_system::Call::authorize_upgrade {
+            code_hash: H256::repeat_byte(0xC0),
+        })
+    }
+
+    /// Only root can do this, and it leaves a trace to assert on.
+    fn root_only() -> RuntimeCall {
+        set_storage(1)
+    }
+
+    fn set_storage(len: usize) -> RuntimeCall {
+        RuntimeCall::System(frame_system::Call::set_storage {
+            items: vec![(b"timelock".to_vec(), vec![7; len])],
+        })
+    }
+
+    fn root_only_ran() -> bool {
+        frame_support::storage::unhashed::exists(b"timelock")
+    }
+
+    fn run_scheduler_at(block: u32) {
+        System::set_block_number(block);
+        Scheduler::on_initialize(block);
+    }
+
+    /// The block a call scheduled now with the minimum delay runs in.
+    fn due() -> u32 {
+        System::block_number() + SUDO_DELAY + 1
+    }
+
+    #[test]
+    fn timelock_pallets_are_appended_after_existing_pallets() {
+        let last = <MaintenanceOperators as PalletInfoAccess>::index();
+        assert_eq!(<Preimage as PalletInfoAccess>::index(), last + 1);
+        assert_eq!(<Scheduler as PalletInfoAccess>::index(), last + 2);
+    }
+
+    #[test]
+    fn a_scheduled_call_runs_as_root_after_the_delay_and_not_before() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            let due = due();
+            let call = schedule_after(SUDO_DELAY, sudo(root_only()));
+            assert_ok!(via_proxy(&council(), &pure, call));
+
+            run_scheduler_at(due - 1);
+            assert!(!root_only_ran());
+            run_scheduler_at(due);
+            assert!(root_only_ran());
+            System::assert_has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+                sudo_result: Ok(()),
+            }));
+        });
+    }
+
+    /// A call over 128 bytes goes through `Preimage`, at no deposit to the sudo key.
+    #[test]
+    fn a_long_scheduled_call_runs() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            let due = due();
+            let call = schedule_after(SUDO_DELAY, sudo(set_storage(10_000)));
+            assert_ok!(via_proxy(&council(), &pure, call));
+            run_scheduler_at(due);
+            assert!(root_only_ran());
+        });
+    }
+
+    #[test]
+    fn the_council_cannot_skip_the_delay() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            let boxed = || Box::new(sudo(root_only()));
+            for call in [
+                sudo(root_only()),
+                sudo(authorize_upgrade()),
+                schedule_after(SUDO_DELAY - 1, sudo(root_only())),
+                RuntimeCall::Scheduler(pallet_scheduler::Call::schedule_after {
+                    after: SUDO_DELAY,
+                    maybe_periodic: Some((1, 2)),
+                    priority: 0,
+                    call: boxed(),
+                }),
+                RuntimeCall::Scheduler(pallet_scheduler::Call::schedule {
+                    when: due(),
+                    maybe_periodic: None,
+                    priority: 0,
+                    call: boxed(),
+                }),
+                RuntimeCall::Scheduler(pallet_scheduler::Call::schedule_named_after {
+                    id: [0; 32],
+                    after: SUDO_DELAY,
+                    maybe_periodic: None,
+                    priority: 0,
+                    call: boxed(),
+                }),
+                RuntimeCall::Utility(pallet_utility::Call::batch_all {
+                    calls: vec![sudo(root_only())],
+                }),
+                RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {
+                    delegate: council().into(),
+                    proxy_type: ProxyFilter::All,
+                    delay: 0,
+                }),
+            ] {
+                assert_eq!(
+                    via_proxy(&council(), &pure, call.clone()),
+                    filtered(),
+                    "{call:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn the_emergency_path_is_limited_to_upgrades_and_maintenance() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            let name = || {
+                (
+                    b"Balances".to_vec().try_into().unwrap(),
+                    b"transfer_keep_alive".to_vec().try_into().unwrap(),
+                )
+            };
+            for call in [
+                RuntimeCall::SafeMode(pallet_safe_mode::Call::force_enter {}),
+                RuntimeCall::SafeMode(pallet_safe_mode::Call::force_extend {}),
+                RuntimeCall::SafeMode(pallet_safe_mode::Call::force_exit {}),
+                RuntimeCall::TxPause(pallet_tx_pause::Call::pause { full_name: name() }),
+                RuntimeCall::TxPause(pallet_tx_pause::Call::unpause { ident: name() }),
+                authorize_upgrade(),
+            ] {
+                System::reset_events();
+                assert_ok!(via_proxy(&emergency(), &pure, sudo(call.clone())));
+                System::assert_has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+                    sudo_result: Ok(()),
+                }));
+            }
+
+            let batch =
+                |call| RuntimeCall::Utility(pallet_utility::Call::batch_all { calls: vec![call] });
+            for call in [
+                sudo(root_only()),
+                sudo(batch(authorize_upgrade())),
+                batch(sudo(authorize_upgrade())),
+                sudo(RuntimeCall::System(
+                    frame_system::Call::authorize_upgrade_without_checks {
+                        code_hash: H256::zero(),
+                    },
+                )),
+                RuntimeCall::Sudo(pallet_sudo::Call::set_key {
+                    new: emergency().into(),
+                }),
+                RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight {
+                    call: Box::new(authorize_upgrade()),
+                    weight: Default::default(),
+                }),
+                schedule_after(0, sudo(root_only())),
+                schedule_after(SUDO_DELAY, sudo(root_only())),
+                RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {
+                    delegate: emergency().into(),
+                    proxy_type: ProxyFilter::Emergency,
+                    delay: 0,
+                }),
+            ] {
+                assert_eq!(
+                    via_proxy(&emergency(), &pure, call.clone()),
+                    filtered(),
+                    "{call:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn both_multisigs_can_cancel_a_scheduled_call() {
+        for who in [council(), emergency()] {
+            let (mut ext, pure) = new_test_ext();
+            ext.execute_with(|| {
+                let due = due();
+                let call = schedule_after(SUDO_DELAY, sudo(root_only()));
+                assert_ok!(via_proxy(&council(), &pure, call));
+                assert_ok!(via_proxy(&who, &pure, cancel(due)));
+                run_scheduler_at(due);
+                assert!(!root_only_ran());
+            });
+        }
+    }
+
+    /// Signer rotation: the scheduled call acts as the sudo key itself, which may edit its own
+    /// delegates once the delay has passed.
+    #[test]
+    fn delegates_can_be_replaced_through_the_timelock() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            let new_council = AccountId32::new([5; 32]);
+            let new_emergency = AccountId32::new([6; 32]);
+            let add = |delegate: &AccountId32, proxy_type| {
+                RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {
+                    delegate: delegate.clone().into(),
+                    proxy_type,
+                    delay: 0,
+                })
+            };
+            let remove = |delegate: AccountId32, proxy_type| {
+                RuntimeCall::Proxy(pallet_proxy::Call::remove_proxy {
+                    delegate: delegate.into(),
+                    proxy_type,
+                    delay: 0,
+                })
+            };
+            let rotate = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+                calls: vec![
+                    add(&new_council, ProxyFilter::Timelock),
+                    add(&new_emergency, ProxyFilter::Emergency),
+                    remove(council(), ProxyFilter::Timelock),
+                    remove(emergency(), ProxyFilter::Emergency),
+                ],
+            });
+            let due = due();
+            let call = schedule_after(SUDO_DELAY, rotate);
+            assert_ok!(via_proxy(&council(), &pure, call));
+            run_scheduler_at(due);
+
+            let delegates: Vec<_> = Proxy::proxies(pure.clone())
+                .0
+                .into_iter()
+                .map(|p| (p.delegate, p.proxy_type))
+                .collect();
+            assert_eq!(
+                delegates,
+                vec![
+                    (new_council, ProxyFilter::Timelock),
+                    (new_emergency, ProxyFilter::Emergency)
+                ]
+            );
+        });
+    }
+
+    /// The check operators run before handing over sudo: a delegate that reaches the pure proxy
+    /// gets the scheduler's `BadOrigin`, not a proxy or filter error.
+    #[test]
+    fn delegates_can_be_checked_before_the_handover() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            pallet_sudo::Key::<Runtime>::put(outsider());
+            for who in [council(), emergency()] {
+                assert_eq!(
+                    via_proxy(&who, &pure, cancel(1)),
+                    Err(DispatchError::BadOrigin)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_sudo_key_can_use_the_scheduler() {
+        let (mut ext, _) = new_test_ext();
+        ext.execute_with(|| {
+            let remark = || {
+                Box::new(RuntimeCall::System(frame_system::Call::remark {
+                    remark: vec![],
+                }))
+            };
+            for who in [council(), emergency(), outsider()] {
+                assert_noop!(
+                    Scheduler::schedule_after(RuntimeOrigin::signed(who), 1, None, 0, remark()),
+                    DispatchError::BadOrigin
+                );
+            }
+        });
+    }
+
+    /// Safe mode must not stop a call from being scheduled, run or cancelled, and maintenance
+    /// operators must not be able to pause the pallets root acts through.
+    #[test]
+    fn the_timelock_survives_safe_mode_and_tx_pause() {
+        let (mut ext, pure) = new_test_ext();
+        ext.execute_with(|| {
+            assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+            let due = due();
+            let call = schedule_after(SUDO_DELAY, sudo(root_only()));
+            assert_ok!(via_proxy(&council(), &pure, call.clone()));
+            assert_ok!(via_proxy(&council(), &pure, cancel(due)));
+            assert_ok!(via_proxy(&council(), &pure, call));
+            run_scheduler_at(due);
+            assert!(root_only_ran());
+
+            // Users still cannot get a blocked call through by proxying it.
+            assert_ok!(Proxy::add_proxy(
+                RuntimeOrigin::signed(outsider()),
+                council().into(),
+                ProxyFilter::All,
+                0
+            ));
+            let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+                dest: council().into(),
+                value: CTC,
+            });
+            assert_eq!(via_proxy(&council(), &outsider(), transfer), filtered());
+
+            for (pallet, call) in [("Proxy", "proxy"), ("Scheduler", "cancel")] {
+                let name = (
+                    pallet.as_bytes().to_vec().try_into().unwrap(),
+                    call.as_bytes().to_vec().try_into().unwrap(),
+                );
+                assert_noop!(
+                    TxPause::pause(RuntimeOrigin::root(), name),
+                    pallet_tx_pause::Error::<Runtime>::Unpausable
+                );
+            }
         });
     }
 }
