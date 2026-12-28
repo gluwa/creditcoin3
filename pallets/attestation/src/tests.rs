@@ -687,6 +687,37 @@ fn balance_locked_by_another_pallet_cannot_back_a_bond() {
     })
 }
 
+/// A stake bonded before staking moved to holds keeps its old lock, and the next staking update adds
+/// the hold. The hold already covers the lock, so the stake must not be subtracted twice.
+#[test]
+fn a_lock_covered_by_a_hold_does_not_reduce_the_balance_for_a_bond() {
+    use frame_support::traits::{tokens::Precision, LockableCurrency, WithdrawReasons};
+
+    ExtBuilder.build_and_execute(|| {
+        let hold = RuntimeHoldReason::Staking(pallet_staking::HoldReason::Staking);
+        let before = Attestation::get_free_balance(&STASH_3);
+        let stake = before / 2;
+        assert_ok!(Staking::bond(
+            RuntimeOrigin::signed(STASH_3),
+            stake,
+            pallet_staking::RewardDestination::Staked
+        ));
+        // Same steps as `pallet_staking::testing_utils::migrate_to_old_currency`.
+        Balances::set_lock(*b"staking ", &STASH_3, stake, WithdrawReasons::all());
+        assert_ok!(<Balances as frame_support::traits::fungible::MutateHold<
+            AccountId,
+        >>::release_all(
+            &hold, &STASH_3, Precision::BestEffort
+        ));
+        assert_ok!(System::inc_consumers(&STASH_3));
+        assert_eq!(Attestation::get_free_balance(&STASH_3), before - stake);
+
+        assert_ok!(Staking::unbond(RuntimeOrigin::signed(STASH_3), 1));
+        assert_eq!(Balances::reserved_balance(STASH_3), stake);
+        assert_eq!(Attestation::get_free_balance(&STASH_3), before - stake);
+    })
+}
+
 #[test]
 fn bond_extra_never_records_a_partial_bond() {
     ExtBuilder.build_and_execute(|| {

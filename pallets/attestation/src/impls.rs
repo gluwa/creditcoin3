@@ -869,12 +869,17 @@ impl<T: Config> Pallet<T> {
         // Locked balance of the account
         let locked_balance = Self::get_locked_balance(account_id);
 
+        // A freeze applies to free plus reserved balance, so what is reserved already covers it.
+        let reserved = BalanceOf::<T>::saturated_from(
+            pallet_balances::Pallet::<T>::reserved_balance(account_id).saturated_into::<u128>(),
+        );
+
         // Locks and freezes overlap (the effective freeze is their maximum, not their sum), so
         // balance another pallet has already frozen must not back a bond as well.
         free_b
             .saturating_sub(min_b)
             .saturating_sub(locked_balance)
-            .saturating_sub(Self::frozen_by_others(account_id))
+            .saturating_sub(Self::frozen_by_others(account_id).saturating_sub(reserved))
     }
 
     /// The chain's `MaxCatchup` once pending updates apply.
