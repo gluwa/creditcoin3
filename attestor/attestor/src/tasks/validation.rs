@@ -241,6 +241,7 @@ async fn handle_submission_result(
         votes,
     } = submission;
     let unlock_if_unfinalized = should_unlock_if_unfinalized(&outcome);
+    let already_waited = matches!(outcome, Outcome::SlotNeverFreed);
     // Set whenever we clear the validation lock for `height` below. Drives the held-vote
     // re-injection at the end: `mark_valid` deleted this height's fork at submit time, so an
     // unlocked height needs its votes back to reform the quorum (gossip won't redeliver them).
@@ -322,7 +323,7 @@ async fn handle_submission_result(
         Outcome::Finalized => {
             tracing::info!(height, "✅ finalized externally");
         }
-        Outcome::Unresolved => {
+        Outcome::Unresolved | Outcome::SlotNeverFreed => {
             // Debug, not warn: every path that produces `Unresolved` already logs its own cause
             // at the appropriate level (bad-sig, exhausted retry window and watch timeout all
             // warn in `submit_one`; the benign txpool races log at info). Reaching here says
@@ -338,8 +339,11 @@ async fn handle_submission_result(
         }
     }
 
-    // Wait briefly for this height to finalize on chain before pulling the next stash.
-    wait_finalized(shared, height).await;
+    // Wait briefly for this height to finalize on chain before pulling the next stash. The
+    // retry window already covered that wait when the slot never freed.
+    if !already_waited {
+        wait_finalized(shared, height).await;
+    }
 
     // Unresolved/invalid outcome (timeout, txpool rejection, chilled skip, rpc failure): if the
     // height *still* hasn't finalized after the bounded wait, clear the local validation lock.
@@ -783,6 +787,8 @@ enum Outcome {
     /// the height if it still hasn't finalized after the bounded wait, so future votes and
     /// quorums aren't rejected forever behind a stale validation lock.
     Unresolved,
+    /// Another commit held the txpool slot for the whole retry window.
+    SlotNeverFreed,
 }
 
 /// Max times the submitter will re-inject a single height's held votes after an unlock before
@@ -994,6 +1000,7 @@ fn should_unlock_if_unfinalized(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Unresolved
+            | Outcome::SlotNeverFreed
             | Outcome::Eligible {
                 result: Err(subxt::Error::Transaction(
                     subxt::error::TransactionError::Invalid(_)
@@ -1077,6 +1084,7 @@ fn spawn_submission(
             OutcomeInternal::Eligible(result) => Outcome::Eligible { result },
             OutcomeInternal::Finalized => Outcome::Finalized,
             OutcomeInternal::Unresolved => Outcome::Unresolved,
+            OutcomeInternal::SlotNeverFreed => Outcome::SlotNeverFreed,
         };
         Submission {
             height,
@@ -1098,6 +1106,7 @@ enum OutcomeInternal {
     Eligible(Result<subxt::blocks::ExtrinsicEvents<subxt::SubstrateConfig>, subxt::Error>),
     Finalized,
     Unresolved,
+    SlotNeverFreed,
 }
 
 async fn submit_one(
@@ -1408,7 +1417,7 @@ async fn wait_for_slot(
         }
         () = tokio::time::sleep_until(deadline) => {
             tracing::warn!(height, "⏰ txpool slot still taken at the end of the retry window");
-            Some(OutcomeInternal::Unresolved)
+            Some(OutcomeInternal::SlotNeverFreed)
         }
         () = tokio::time::sleep(pause) => None,
     }
@@ -1598,7 +1607,7 @@ mod tests {
 
         assert!(matches!(
             wait(tokio::time::Instant::now()).await,
-            Some(OutcomeInternal::Unresolved)
+            Some(OutcomeInternal::SlotNeverFreed)
         ));
 
         tx.send_replace(landed(7));
