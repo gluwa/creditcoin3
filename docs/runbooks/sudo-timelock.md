@@ -92,8 +92,12 @@ key as urgent and [replace the signer](#replace-a-signer) while three honest key
    The chain shows only the hash, so publish the wasm and its source revision in the announcement.
    Without them nobody can review the upgrade during the 72 hours.
 3. After it runs, check for `system.UpgradeAuthorized` with the same hash.
-4. Submit the wasm with `system.applyAuthorizedUpgrade(code)`. Any account can do this, without a fee.
-   The timelock does not do this step for you.
+4. Submit the wasm with `system.applyAuthorizedUpgrade(code)` as a **signed** transaction. The
+   timelock does not do this step for you. Any account can do it. The fee is taken up front and
+   refunded when the upgrade applies, so the account needs a balance to cover it: about 140 CTC for
+   a 1.4 MB wasm in our rehearsal.
+   Unsigned submission also works, but if anyone submitted the same wasm before step 3, nodes ban
+   that exact transaction for about 30 minutes. A signed one is not affected.
 5. Check for `system.CodeUpdated` and the new `specVersion`.
 
 The new runtime must have a higher `specVersion`. A later authorization replaces an earlier one that
@@ -175,7 +179,7 @@ Rehearse all of this on a fork first. A mistake in the last step can lock everyo
    `scheduler.cancel(1, 0)` through `proxy.proxy`. `proxy.ProxyExecuted` must report `BadOrigin`,
    because P is not the sudo key yet. Any other result means the setup is wrong: stop.
 8. With the current sudo key, submit `sudo.setKey(P)`. From here on, only the two paths above work.
-9. Schedule a harmless call such as `sudo.sudo(system.remarkWithEvent("timelock test"))`, then
+9. Schedule a harmless call such as `sudo.sudo(system.remark("timelock test"))`, then
    cancel it. Schedule it again and let it run.
 
 ## Monitoring
@@ -202,4 +206,5 @@ The outer transaction succeeds even when the call inside it fails, so watch thes
 | `BadOrigin` from the scheduler | The account is not the current sudo key. |
 | `multisig.NoTimepoint` or `WrongTimepoint` | Use the timepoint of the operation that is already open. |
 | `multisig.MaxWeightTooLow` | Raise `maxWeight` to at least the weight of the wrapped call. |
+| `1012: Transaction is temporarily banned` | The unsigned `applyAuthorizedUpgrade` was submitted before the authorization. Submit it signed. |
 | `scheduler.NotFound` | The call already ran or was cancelled, or `when` or `index` is wrong. |
