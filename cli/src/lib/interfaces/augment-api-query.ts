@@ -55,8 +55,12 @@ import type {
     PalletNominationPoolsPoolMember,
     PalletNominationPoolsRewardPool,
     PalletNominationPoolsSubPools,
+    PalletPreimageOldRequestStatus,
+    PalletPreimageRequestStatus,
     PalletProxyAnnouncement,
     PalletProxyProxyDefinition,
+    PalletSchedulerRetryConfig,
+    PalletSchedulerScheduled,
     PalletStakingActiveEraInfo,
     PalletStakingEraRewardPoints,
     PalletStakingForcing,
@@ -1320,6 +1324,38 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             [key: string]: QueryableStorageEntry<ApiType>;
         };
+        preimage: {
+            preimageFor: AugmentedQuery<
+                ApiType,
+                (
+                    arg: ITuple<[H256, u32]> | [H256 | string | Uint8Array, u32 | AnyNumber | Uint8Array],
+                ) => Observable<Option<Bytes>>,
+                [ITuple<[H256, u32]>]
+            > &
+                QueryableStorageEntry<ApiType, [ITuple<[H256, u32]>]>;
+            /**
+             * The request status of a given hash.
+             **/
+            requestStatusFor: AugmentedQuery<
+                ApiType,
+                (arg: H256 | string | Uint8Array) => Observable<Option<PalletPreimageRequestStatus>>,
+                [H256]
+            > &
+                QueryableStorageEntry<ApiType, [H256]>;
+            /**
+             * The request status of a given hash.
+             **/
+            statusFor: AugmentedQuery<
+                ApiType,
+                (arg: H256 | string | Uint8Array) => Observable<Option<PalletPreimageOldRequestStatus>>,
+                [H256]
+            > &
+                QueryableStorageEntry<ApiType, [H256]>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
         proxy: {
             /**
              * The announcements made by the proxy (key).
@@ -1385,6 +1421,49 @@ declare module '@polkadot/api-base/types/storage' {
              **/
             enteredUntil: AugmentedQuery<ApiType, () => Observable<Option<u32>>, []> &
                 QueryableStorageEntry<ApiType, []>;
+            /**
+             * Generic query
+             **/
+            [key: string]: QueryableStorageEntry<ApiType>;
+        };
+        scheduler: {
+            /**
+             * Items to be executed, indexed by the block number that they should be executed on.
+             **/
+            agenda: AugmentedQuery<
+                ApiType,
+                (arg: u32 | AnyNumber | Uint8Array) => Observable<Vec<Option<PalletSchedulerScheduled>>>,
+                [u32]
+            > &
+                QueryableStorageEntry<ApiType, [u32]>;
+            /**
+             * Block number at which the agenda began incomplete execution.
+             **/
+            incompleteSince: AugmentedQuery<ApiType, () => Observable<Option<u32>>, []> &
+                QueryableStorageEntry<ApiType, []>;
+            /**
+             * Lookup from a name to the block number and index of the task.
+             *
+             * For v3 -> v4 the previously unbounded identities are Blake2-256 hashed to form the v4
+             * identities.
+             **/
+            lookup: AugmentedQuery<
+                ApiType,
+                (arg: U8aFixed | string | Uint8Array) => Observable<Option<ITuple<[u32, u32]>>>,
+                [U8aFixed]
+            > &
+                QueryableStorageEntry<ApiType, [U8aFixed]>;
+            /**
+             * Retry configurations for items to be executed, indexed by task address.
+             **/
+            retries: AugmentedQuery<
+                ApiType,
+                (
+                    arg: ITuple<[u32, u32]> | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                ) => Observable<Option<PalletSchedulerRetryConfig>>,
+                [ITuple<[u32, u32]>]
+            > &
+                QueryableStorageEntry<ApiType, [ITuple<[u32, u32]>]>;
             /**
              * Generic query
              **/

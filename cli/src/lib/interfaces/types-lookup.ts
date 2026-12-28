@@ -485,7 +485,9 @@ declare module '@polkadot/types/lookup' {
         readonly asSession: PalletSessionHoldReason;
         readonly isSafeMode: boolean;
         readonly asSafeMode: PalletSafeModeHoldReason;
-        readonly type: 'Staking' | 'Session' | 'SafeMode';
+        readonly isPreimage: boolean;
+        readonly asPreimage: PalletPreimageHoldReason;
+        readonly type: 'Staking' | 'Session' | 'SafeMode' | 'Preimage';
     }
 
     /** @name PalletStakingPalletHoldReason (35) */
@@ -506,14 +508,20 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'EnterOrExtend';
     }
 
-    /** @name PalletBalancesUnexpectedKind (38) */
+    /** @name PalletPreimageHoldReason (38) */
+    interface PalletPreimageHoldReason extends Enum {
+        readonly isPreimage: boolean;
+        readonly type: 'Preimage';
+    }
+
+    /** @name PalletBalancesUnexpectedKind (39) */
     interface PalletBalancesUnexpectedKind extends Enum {
         readonly isBalanceUpdated: boolean;
         readonly isFailedToMutateAccount: boolean;
         readonly type: 'BalanceUpdated' | 'FailedToMutateAccount';
     }
 
-    /** @name PalletStakingPalletEvent (39) */
+    /** @name PalletStakingPalletEvent (40) */
     interface PalletStakingPalletEvent extends Enum {
         readonly isEraPaid: boolean;
         readonly asEraPaid: {
@@ -623,7 +631,7 @@ declare module '@polkadot/types/lookup' {
             | 'CurrencyMigrated';
     }
 
-    /** @name PalletStakingRewardDestination (40) */
+    /** @name PalletStakingRewardDestination (41) */
     interface PalletStakingRewardDestination extends Enum {
         readonly isStaked: boolean;
         readonly isStash: boolean;
@@ -634,13 +642,13 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Staked' | 'Stash' | 'Controller' | 'Account' | 'None';
     }
 
-    /** @name PalletStakingValidatorPrefs (43) */
+    /** @name PalletStakingValidatorPrefs (44) */
     interface PalletStakingValidatorPrefs extends Struct {
         readonly commission: Compact<Perbill>;
         readonly blocked: bool;
     }
 
-    /** @name PalletStakingForcing (45) */
+    /** @name PalletStakingForcing (46) */
     interface PalletStakingForcing extends Enum {
         readonly isNotForcing: boolean;
         readonly isForceNew: boolean;
@@ -649,7 +657,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NotForcing' | 'ForceNew' | 'ForceNone' | 'ForceAlways';
     }
 
-    /** @name PalletOffencesEvent (46) */
+    /** @name PalletOffencesEvent (47) */
     interface PalletOffencesEvent extends Enum {
         readonly isOffence: boolean;
         readonly asOffence: {
@@ -659,7 +667,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Offence';
     }
 
-    /** @name PalletSessionEvent (48) */
+    /** @name PalletSessionEvent (49) */
     interface PalletSessionEvent extends Enum {
         readonly isNewSession: boolean;
         readonly asNewSession: {
@@ -677,7 +685,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NewSession' | 'NewQueued' | 'ValidatorDisabled' | 'ValidatorReenabled';
     }
 
-    /** @name PalletGrandpaEvent (49) */
+    /** @name PalletGrandpaEvent (50) */
     interface PalletGrandpaEvent extends Enum {
         readonly isNewAuthorities: boolean;
         readonly asNewAuthorities: {
@@ -688,10 +696,10 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NewAuthorities' | 'Paused' | 'Resumed';
     }
 
-    /** @name SpConsensusGrandpaAppPublic (52) */
+    /** @name SpConsensusGrandpaAppPublic (53) */
     interface SpConsensusGrandpaAppPublic extends U8aFixed {}
 
-    /** @name PalletImOnlineEvent (53) */
+    /** @name PalletImOnlineEvent (54) */
     interface PalletImOnlineEvent extends Enum {
         readonly isHeartbeatReceived: boolean;
         readonly asHeartbeatReceived: {
@@ -705,23 +713,23 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'HeartbeatReceived' | 'AllGood' | 'SomeOffline';
     }
 
-    /** @name PalletImOnlineSr25519AppSr25519Public (54) */
+    /** @name PalletImOnlineSr25519AppSr25519Public (55) */
     interface PalletImOnlineSr25519AppSr25519Public extends U8aFixed {}
 
-    /** @name SpStakingExposure (57) */
+    /** @name SpStakingExposure (58) */
     interface SpStakingExposure extends Struct {
         readonly total: Compact<u128>;
         readonly own: Compact<u128>;
         readonly others: Vec<SpStakingIndividualExposure>;
     }
 
-    /** @name SpStakingIndividualExposure (60) */
+    /** @name SpStakingIndividualExposure (61) */
     interface SpStakingIndividualExposure extends Struct {
         readonly who: AccountId32;
         readonly value: Compact<u128>;
     }
 
-    /** @name PalletBagsListEvent (61) */
+    /** @name PalletBagsListEvent (62) */
     interface PalletBagsListEvent extends Enum {
         readonly isRebagged: boolean;
         readonly asRebagged: {
@@ -737,7 +745,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Rebagged' | 'ScoreUpdated';
     }
 
-    /** @name PalletSessionHistoricalPalletEvent (62) */
+    /** @name PalletSessionHistoricalPalletEvent (63) */
     interface PalletSessionHistoricalPalletEvent extends Enum {
         readonly isRootStored: boolean;
         readonly asRootStored: {
@@ -750,7 +758,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'RootStored' | 'RootsPruned';
     }
 
-    /** @name PalletTransactionPaymentEvent (63) */
+    /** @name PalletTransactionPaymentEvent (64) */
     interface PalletTransactionPaymentEvent extends Enum {
         readonly isTransactionFeePaid: boolean;
         readonly asTransactionFeePaid: {
@@ -761,7 +769,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'TransactionFeePaid';
     }
 
-    /** @name PalletSudoEvent (64) */
+    /** @name PalletSudoEvent (65) */
     interface PalletSudoEvent extends Enum {
         readonly isSudid: boolean;
         readonly asSudid: {
@@ -780,7 +788,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Sudid' | 'KeyChanged' | 'KeyRemoved' | 'SudoAsDone';
     }
 
-    /** @name PalletUtilityEvent (68) */
+    /** @name PalletUtilityEvent (69) */
     interface PalletUtilityEvent extends Enum {
         readonly isBatchInterrupted: boolean;
         readonly asBatchInterrupted: {
@@ -814,7 +822,7 @@ declare module '@polkadot/types/lookup' {
             | 'IfElseFallbackCalled';
     }
 
-    /** @name PalletProxyEvent (69) */
+    /** @name PalletProxyEvent (70) */
     interface PalletProxyEvent extends Enum {
         readonly isProxyExecuted: boolean;
         readonly asProxyExecuted: {
@@ -873,22 +881,24 @@ declare module '@polkadot/types/lookup' {
             | 'DepositPoked';
     }
 
-    /** @name Creditcoin3RuntimeProxyFilter (70) */
+    /** @name Creditcoin3RuntimeProxyFilter (71) */
     interface Creditcoin3RuntimeProxyFilter extends Enum {
         readonly isAll: boolean;
         readonly isNonTransfer: boolean;
         readonly isStaking: boolean;
-        readonly type: 'All' | 'NonTransfer' | 'Staking';
+        readonly isTimelock: boolean;
+        readonly isEmergency: boolean;
+        readonly type: 'All' | 'NonTransfer' | 'Staking' | 'Timelock' | 'Emergency';
     }
 
-    /** @name PalletProxyDepositKind (72) */
+    /** @name PalletProxyDepositKind (73) */
     interface PalletProxyDepositKind extends Enum {
         readonly isProxies: boolean;
         readonly isAnnouncements: boolean;
         readonly type: 'Proxies' | 'Announcements';
     }
 
-    /** @name PalletIdentityEvent (73) */
+    /** @name PalletIdentityEvent (74) */
     interface PalletIdentityEvent extends Enum {
         readonly isIdentitySet: boolean;
         readonly asIdentitySet: {
@@ -1022,7 +1032,7 @@ declare module '@polkadot/types/lookup' {
             | 'UsernameKilled';
     }
 
-    /** @name PalletFastUnstakeEvent (75) */
+    /** @name PalletFastUnstakeEvent (76) */
     interface PalletFastUnstakeEvent extends Enum {
         readonly isUnstaked: boolean;
         readonly asUnstaked: {
@@ -1046,7 +1056,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Unstaked' | 'Slashed' | 'BatchChecked' | 'BatchFinished' | 'InternalError';
     }
 
-    /** @name PalletNominationPoolsEvent (77) */
+    /** @name PalletNominationPoolsEvent (78) */
     interface PalletNominationPoolsEvent extends Enum {
         readonly isCreated: boolean;
         readonly asCreated: {
@@ -1203,7 +1213,7 @@ declare module '@polkadot/types/lookup' {
             | 'GlobalParamsUpdated';
     }
 
-    /** @name PalletNominationPoolsPoolState (78) */
+    /** @name PalletNominationPoolsPoolState (79) */
     interface PalletNominationPoolsPoolState extends Enum {
         readonly isOpen: boolean;
         readonly isBlocked: boolean;
@@ -1211,13 +1221,13 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Open' | 'Blocked' | 'Destroying';
     }
 
-    /** @name PalletNominationPoolsCommissionChangeRate (81) */
+    /** @name PalletNominationPoolsCommissionChangeRate (82) */
     interface PalletNominationPoolsCommissionChangeRate extends Struct {
         readonly maxIncrease: Perbill;
         readonly minDelay: u32;
     }
 
-    /** @name PalletNominationPoolsCommissionClaimPermission (83) */
+    /** @name PalletNominationPoolsCommissionClaimPermission (84) */
     interface PalletNominationPoolsCommissionClaimPermission extends Enum {
         readonly isPermissionless: boolean;
         readonly isAccount: boolean;
@@ -1225,7 +1235,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Permissionless' | 'Account';
     }
 
-    /** @name PalletNominationPoolsClaimPermission (84) */
+    /** @name PalletNominationPoolsClaimPermission (85) */
     interface PalletNominationPoolsClaimPermission extends Enum {
         readonly isPermissioned: boolean;
         readonly isPermissionlessCompound: boolean;
@@ -1234,7 +1244,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Permissioned' | 'PermissionlessCompound' | 'PermissionlessWithdraw' | 'PermissionlessAll';
     }
 
-    /** @name PalletEthereumEvent (86) */
+    /** @name PalletEthereumEvent (87) */
     interface PalletEthereumEvent extends Enum {
         readonly isExecuted: boolean;
         readonly asExecuted: {
@@ -1247,7 +1257,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Executed';
     }
 
-    /** @name EvmCoreErrorExitReason (89) */
+    /** @name EvmCoreErrorExitReason (90) */
     interface EvmCoreErrorExitReason extends Enum {
         readonly isSucceed: boolean;
         readonly asSucceed: EvmCoreErrorExitSucceed;
@@ -1260,7 +1270,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Succeed' | 'Error' | 'Revert' | 'Fatal';
     }
 
-    /** @name EvmCoreErrorExitSucceed (90) */
+    /** @name EvmCoreErrorExitSucceed (91) */
     interface EvmCoreErrorExitSucceed extends Enum {
         readonly isStopped: boolean;
         readonly isReturned: boolean;
@@ -1268,7 +1278,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Stopped' | 'Returned' | 'Suicided';
     }
 
-    /** @name EvmCoreErrorExitError (91) */
+    /** @name EvmCoreErrorExitError (92) */
     interface EvmCoreErrorExitError extends Enum {
         readonly isStackUnderflow: boolean;
         readonly isStackOverflow: boolean;
@@ -1307,13 +1317,13 @@ declare module '@polkadot/types/lookup' {
             | 'InvalidCode';
     }
 
-    /** @name EvmCoreErrorExitRevert (95) */
+    /** @name EvmCoreErrorExitRevert (96) */
     interface EvmCoreErrorExitRevert extends Enum {
         readonly isReverted: boolean;
         readonly type: 'Reverted';
     }
 
-    /** @name EvmCoreErrorExitFatal (96) */
+    /** @name EvmCoreErrorExitFatal (97) */
     interface EvmCoreErrorExitFatal extends Enum {
         readonly isNotSupported: boolean;
         readonly isUnhandledInterrupt: boolean;
@@ -1324,7 +1334,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NotSupported' | 'UnhandledInterrupt' | 'CallErrorAsFatal' | 'Other';
     }
 
-    /** @name PalletEvmEvent (97) */
+    /** @name PalletEvmEvent (98) */
     interface PalletEvmEvent extends Enum {
         readonly isLog: boolean;
         readonly asLog: {
@@ -1349,14 +1359,14 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Log' | 'Created' | 'CreatedFailed' | 'Executed' | 'ExecutedFailed';
     }
 
-    /** @name EthereumLog (98) */
+    /** @name EthereumLog (99) */
     interface EthereumLog extends Struct {
         readonly address: H160;
         readonly topics: Vec<H256>;
         readonly data: Bytes;
     }
 
-    /** @name PalletBaseFeeEvent (100) */
+    /** @name PalletBaseFeeEvent (101) */
     interface PalletBaseFeeEvent extends Enum {
         readonly isNewBaseFeePerGas: boolean;
         readonly asNewBaseFeePerGas: {
@@ -1370,7 +1380,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NewBaseFeePerGas' | 'BaseFeeOverflow' | 'NewElasticity';
     }
 
-    /** @name PalletAttestationEvent (104) */
+    /** @name PalletAttestationEvent (105) */
     interface PalletAttestationEvent extends Enum {
         readonly isAttestorRegistered: boolean;
         readonly asAttestorRegistered: ITuple<[u64, AccountId32]>;
@@ -1497,13 +1507,13 @@ declare module '@polkadot/types/lookup' {
             | 'PeerRegistrationRequiredChanged';
     }
 
-    /** @name AttestorPrimitivesAttestationCheckpoint (105) */
+    /** @name AttestorPrimitivesAttestationCheckpoint (106) */
     interface AttestorPrimitivesAttestationCheckpoint extends Struct {
         readonly blockNumber: u64;
         readonly digest: H256;
     }
 
-    /** @name PalletAttestationAttestorElectionPolicy (108) */
+    /** @name PalletAttestationAttestorElectionPolicy (109) */
     interface PalletAttestationAttestorElectionPolicy extends Enum {
         readonly isOpenToAny: boolean;
         readonly isAuthorizedOnly: boolean;
@@ -1511,7 +1521,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'OpenToAny' | 'AuthorizedOnly' | 'DeniedToAll';
     }
 
-    /** @name PalletSupportedChainsEvent (109) */
+    /** @name PalletSupportedChainsEvent (110) */
     interface PalletSupportedChainsEvent extends Enum {
         readonly isChainRegistered: boolean;
         readonly asChainRegistered: {
@@ -1545,13 +1555,13 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'ChainRegistered' | 'ChainRemoved' | 'MaturityStrategySet' | 'ChainNameSet';
     }
 
-    /** @name AttestorPrimitivesChainEncodingVersion (110) */
+    /** @name AttestorPrimitivesChainEncodingVersion (111) */
     interface AttestorPrimitivesChainEncodingVersion extends Enum {
         readonly isV1: boolean;
         readonly type: 'V1';
     }
 
-    /** @name PalletRandomnessEvent (111) */
+    /** @name PalletRandomnessEvent (112) */
     interface PalletRandomnessEvent extends Enum {
         readonly isStoreRandomnessForEpoch: boolean;
         readonly asStoreRandomnessForEpoch: {
@@ -1561,7 +1571,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'StoreRandomnessForEpoch';
     }
 
-    /** @name PalletMembershipEvent (112) */
+    /** @name PalletMembershipEvent (113) */
     interface PalletMembershipEvent extends Enum {
         readonly isMemberAdded: boolean;
         readonly isMemberRemoved: boolean;
@@ -1572,7 +1582,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'MemberAdded' | 'MemberRemoved' | 'MembersSwapped' | 'MembersReset' | 'KeyChanged' | 'Dummy';
     }
 
-    /** @name PalletMigrationsEvent (113) */
+    /** @name PalletMigrationsEvent (114) */
     interface PalletMigrationsEvent extends Enum {
         readonly isUpgradeStarted: boolean;
         readonly asUpgradeStarted: {
@@ -1614,7 +1624,7 @@ declare module '@polkadot/types/lookup' {
             | 'HistoricCleared';
     }
 
-    /** @name PalletMultisigEvent (115) */
+    /** @name PalletMultisigEvent (116) */
     interface PalletMultisigEvent extends Enum {
         readonly isNewMultisig: boolean;
         readonly asNewMultisig: {
@@ -1654,13 +1664,13 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NewMultisig' | 'MultisigApproval' | 'MultisigExecuted' | 'MultisigCancelled' | 'DepositPoked';
     }
 
-    /** @name PalletMultisigTimepoint (116) */
+    /** @name PalletMultisigTimepoint (117) */
     interface PalletMultisigTimepoint extends Struct {
         readonly height: u32;
         readonly index: u32;
     }
 
-    /** @name PalletSafeModeEvent (117) */
+    /** @name PalletSafeModeEvent (118) */
     interface PalletSafeModeEvent extends Enum {
         readonly isEntered: boolean;
         readonly asEntered: {
@@ -1702,14 +1712,14 @@ declare module '@polkadot/types/lookup' {
             | 'CannotRelease';
     }
 
-    /** @name PalletSafeModeExitReason (118) */
+    /** @name PalletSafeModeExitReason (119) */
     interface PalletSafeModeExitReason extends Enum {
         readonly isTimeout: boolean;
         readonly isForce: boolean;
         readonly type: 'Timeout' | 'Force';
     }
 
-    /** @name PalletTxPauseEvent (119) */
+    /** @name PalletTxPauseEvent (120) */
     interface PalletTxPauseEvent extends Enum {
         readonly isCallPaused: boolean;
         readonly asCallPaused: {
@@ -1722,7 +1732,91 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'CallPaused' | 'CallUnpaused';
     }
 
-    /** @name FrameSystemPhase (123) */
+    /** @name PalletPreimageEvent (124) */
+    interface PalletPreimageEvent extends Enum {
+        readonly isNoted: boolean;
+        readonly asNoted: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly isRequested: boolean;
+        readonly asRequested: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly isCleared: boolean;
+        readonly asCleared: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly type: 'Noted' | 'Requested' | 'Cleared';
+    }
+
+    /** @name PalletSchedulerEvent (125) */
+    interface PalletSchedulerEvent extends Enum {
+        readonly isScheduled: boolean;
+        readonly asScheduled: {
+            readonly when: u32;
+            readonly index: u32;
+        } & Struct;
+        readonly isCanceled: boolean;
+        readonly asCanceled: {
+            readonly when: u32;
+            readonly index: u32;
+        } & Struct;
+        readonly isDispatched: boolean;
+        readonly asDispatched: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+            readonly result: Result<Null, SpRuntimeDispatchError>;
+        } & Struct;
+        readonly isRetrySet: boolean;
+        readonly asRetrySet: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+            readonly period: u32;
+            readonly retries: u8;
+        } & Struct;
+        readonly isRetryCancelled: boolean;
+        readonly asRetryCancelled: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+        } & Struct;
+        readonly isCallUnavailable: boolean;
+        readonly asCallUnavailable: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+        } & Struct;
+        readonly isPeriodicFailed: boolean;
+        readonly asPeriodicFailed: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+        } & Struct;
+        readonly isRetryFailed: boolean;
+        readonly asRetryFailed: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+        } & Struct;
+        readonly isPermanentlyOverweight: boolean;
+        readonly asPermanentlyOverweight: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly id: Option<U8aFixed>;
+        } & Struct;
+        readonly isAgendaIncomplete: boolean;
+        readonly asAgendaIncomplete: {
+            readonly when: u32;
+        } & Struct;
+        readonly type:
+            | 'Scheduled'
+            | 'Canceled'
+            | 'Dispatched'
+            | 'RetrySet'
+            | 'RetryCancelled'
+            | 'CallUnavailable'
+            | 'PeriodicFailed'
+            | 'RetryFailed'
+            | 'PermanentlyOverweight'
+            | 'AgendaIncomplete';
+    }
+
+    /** @name FrameSystemPhase (128) */
     interface FrameSystemPhase extends Enum {
         readonly isApplyExtrinsic: boolean;
         readonly asApplyExtrinsic: u32;
@@ -1731,19 +1825,19 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'ApplyExtrinsic' | 'Finalization' | 'Initialization';
     }
 
-    /** @name FrameSystemLastRuntimeUpgradeInfo (126) */
+    /** @name FrameSystemLastRuntimeUpgradeInfo (130) */
     interface FrameSystemLastRuntimeUpgradeInfo extends Struct {
         readonly specVersion: Compact<u32>;
         readonly specName: Text;
     }
 
-    /** @name FrameSystemCodeUpgradeAuthorization (128) */
+    /** @name FrameSystemCodeUpgradeAuthorization (132) */
     interface FrameSystemCodeUpgradeAuthorization extends Struct {
         readonly codeHash: H256;
         readonly checkVersion: bool;
     }
 
-    /** @name FrameSystemCall (129) */
+    /** @name FrameSystemCall (133) */
     interface FrameSystemCall extends Enum {
         readonly isRemark: boolean;
         readonly asRemark: {
@@ -1804,21 +1898,21 @@ declare module '@polkadot/types/lookup' {
             | 'ApplyAuthorizedUpgrade';
     }
 
-    /** @name FrameSystemLimitsBlockWeights (133) */
+    /** @name FrameSystemLimitsBlockWeights (137) */
     interface FrameSystemLimitsBlockWeights extends Struct {
         readonly baseBlock: SpWeightsWeightV2Weight;
         readonly maxBlock: SpWeightsWeightV2Weight;
         readonly perClass: FrameSupportDispatchPerDispatchClassWeightsPerClass;
     }
 
-    /** @name FrameSupportDispatchPerDispatchClassWeightsPerClass (134) */
+    /** @name FrameSupportDispatchPerDispatchClassWeightsPerClass (138) */
     interface FrameSupportDispatchPerDispatchClassWeightsPerClass extends Struct {
         readonly normal: FrameSystemLimitsWeightsPerClass;
         readonly operational: FrameSystemLimitsWeightsPerClass;
         readonly mandatory: FrameSystemLimitsWeightsPerClass;
     }
 
-    /** @name FrameSystemLimitsWeightsPerClass (135) */
+    /** @name FrameSystemLimitsWeightsPerClass (139) */
     interface FrameSystemLimitsWeightsPerClass extends Struct {
         readonly baseExtrinsic: SpWeightsWeightV2Weight;
         readonly maxExtrinsic: Option<SpWeightsWeightV2Weight>;
@@ -1826,25 +1920,25 @@ declare module '@polkadot/types/lookup' {
         readonly reserved: Option<SpWeightsWeightV2Weight>;
     }
 
-    /** @name FrameSystemLimitsBlockLength (137) */
+    /** @name FrameSystemLimitsBlockLength (141) */
     interface FrameSystemLimitsBlockLength extends Struct {
         readonly max: FrameSupportDispatchPerDispatchClassU32;
     }
 
-    /** @name FrameSupportDispatchPerDispatchClassU32 (138) */
+    /** @name FrameSupportDispatchPerDispatchClassU32 (142) */
     interface FrameSupportDispatchPerDispatchClassU32 extends Struct {
         readonly normal: u32;
         readonly operational: u32;
         readonly mandatory: u32;
     }
 
-    /** @name SpWeightsRuntimeDbWeight (139) */
+    /** @name SpWeightsRuntimeDbWeight (143) */
     interface SpWeightsRuntimeDbWeight extends Struct {
         readonly read: u64;
         readonly write: u64;
     }
 
-    /** @name SpVersionRuntimeVersion (140) */
+    /** @name SpVersionRuntimeVersion (144) */
     interface SpVersionRuntimeVersion extends Struct {
         readonly specName: Text;
         readonly implName: Text;
@@ -1856,7 +1950,7 @@ declare module '@polkadot/types/lookup' {
         readonly systemVersion: u8;
     }
 
-    /** @name FrameSystemError (145) */
+    /** @name FrameSystemError (149) */
     interface FrameSystemError extends Enum {
         readonly isInvalidSpecName: boolean;
         readonly isSpecVersionNeedsToIncrease: boolean;
@@ -1879,10 +1973,10 @@ declare module '@polkadot/types/lookup' {
             | 'Unauthorized';
     }
 
-    /** @name SpConsensusBabeAppPublic (148) */
+    /** @name SpConsensusBabeAppPublic (152) */
     interface SpConsensusBabeAppPublic extends U8aFixed {}
 
-    /** @name SpConsensusBabeDigestsNextConfigDescriptor (151) */
+    /** @name SpConsensusBabeDigestsNextConfigDescriptor (155) */
     interface SpConsensusBabeDigestsNextConfigDescriptor extends Enum {
         readonly isV1: boolean;
         readonly asV1: {
@@ -1892,7 +1986,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'V1';
     }
 
-    /** @name SpConsensusBabeAllowedSlots (153) */
+    /** @name SpConsensusBabeAllowedSlots (157) */
     interface SpConsensusBabeAllowedSlots extends Enum {
         readonly isPrimarySlots: boolean;
         readonly isPrimaryAndSecondaryPlainSlots: boolean;
@@ -1900,7 +1994,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'PrimarySlots' | 'PrimaryAndSecondaryPlainSlots' | 'PrimaryAndSecondaryVRFSlots';
     }
 
-    /** @name SpConsensusBabeDigestsPreDigest (157) */
+    /** @name SpConsensusBabeDigestsPreDigest (161) */
     interface SpConsensusBabeDigestsPreDigest extends Enum {
         readonly isPrimary: boolean;
         readonly asPrimary: SpConsensusBabeDigestsPrimaryPreDigest;
@@ -1911,39 +2005,39 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Primary' | 'SecondaryPlain' | 'SecondaryVRF';
     }
 
-    /** @name SpConsensusBabeDigestsPrimaryPreDigest (158) */
+    /** @name SpConsensusBabeDigestsPrimaryPreDigest (162) */
     interface SpConsensusBabeDigestsPrimaryPreDigest extends Struct {
         readonly authorityIndex: u32;
         readonly slot: u64;
         readonly vrfSignature: SpCoreSr25519VrfVrfSignature;
     }
 
-    /** @name SpCoreSr25519VrfVrfSignature (159) */
+    /** @name SpCoreSr25519VrfVrfSignature (163) */
     interface SpCoreSr25519VrfVrfSignature extends Struct {
         readonly preOutput: U8aFixed;
         readonly proof: U8aFixed;
     }
 
-    /** @name SpConsensusBabeDigestsSecondaryPlainPreDigest (161) */
+    /** @name SpConsensusBabeDigestsSecondaryPlainPreDigest (165) */
     interface SpConsensusBabeDigestsSecondaryPlainPreDigest extends Struct {
         readonly authorityIndex: u32;
         readonly slot: u64;
     }
 
-    /** @name SpConsensusBabeDigestsSecondaryVRFPreDigest (162) */
+    /** @name SpConsensusBabeDigestsSecondaryVRFPreDigest (166) */
     interface SpConsensusBabeDigestsSecondaryVRFPreDigest extends Struct {
         readonly authorityIndex: u32;
         readonly slot: u64;
         readonly vrfSignature: SpCoreSr25519VrfVrfSignature;
     }
 
-    /** @name SpConsensusBabeBabeEpochConfiguration (164) */
+    /** @name SpConsensusBabeBabeEpochConfiguration (167) */
     interface SpConsensusBabeBabeEpochConfiguration extends Struct {
         readonly c: ITuple<[u64, u64]>;
         readonly allowedSlots: SpConsensusBabeAllowedSlots;
     }
 
-    /** @name PalletBabeCall (168) */
+    /** @name PalletBabeCall (171) */
     interface PalletBabeCall extends Enum {
         readonly isReportEquivocation: boolean;
         readonly asReportEquivocation: {
@@ -1962,7 +2056,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'ReportEquivocation' | 'ReportEquivocationUnsigned' | 'PlanConfigChange';
     }
 
-    /** @name SpConsensusSlotsEquivocationProof (169) */
+    /** @name SpConsensusSlotsEquivocationProof (172) */
     interface SpConsensusSlotsEquivocationProof extends Struct {
         readonly offender: SpConsensusBabeAppPublic;
         readonly slot: u64;
@@ -1970,7 +2064,7 @@ declare module '@polkadot/types/lookup' {
         readonly secondHeader: SpRuntimeHeader;
     }
 
-    /** @name SpRuntimeHeader (170) */
+    /** @name SpRuntimeHeader (173) */
     interface SpRuntimeHeader extends Struct {
         readonly parentHash: H256;
         readonly number: Compact<u32>;
@@ -1979,14 +2073,14 @@ declare module '@polkadot/types/lookup' {
         readonly digest: SpRuntimeDigest;
     }
 
-    /** @name SpSessionMembershipProof (171) */
+    /** @name SpSessionMembershipProof (174) */
     interface SpSessionMembershipProof extends Struct {
         readonly session: u32;
         readonly trieNodes: Vec<Bytes>;
         readonly validatorCount: u32;
     }
 
-    /** @name PalletBabeError (172) */
+    /** @name PalletBabeError (175) */
     interface PalletBabeError extends Enum {
         readonly isInvalidEquivocationProof: boolean;
         readonly isInvalidKeyOwnershipProof: boolean;
@@ -1996,7 +2090,7 @@ declare module '@polkadot/types/lookup' {
             'InvalidEquivocationProof' | 'InvalidKeyOwnershipProof' | 'DuplicateOffenceReport' | 'InvalidConfiguration';
     }
 
-    /** @name PalletTimestampCall (173) */
+    /** @name PalletTimestampCall (176) */
     interface PalletTimestampCall extends Enum {
         readonly isSet: boolean;
         readonly asSet: {
@@ -2005,14 +2099,14 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Set';
     }
 
-    /** @name PalletBalancesBalanceLock (175) */
+    /** @name PalletBalancesBalanceLock (178) */
     interface PalletBalancesBalanceLock extends Struct {
         readonly id: U8aFixed;
         readonly amount: u128;
         readonly reasons: PalletBalancesReasons;
     }
 
-    /** @name PalletBalancesReasons (176) */
+    /** @name PalletBalancesReasons (179) */
     interface PalletBalancesReasons extends Enum {
         readonly isFee: boolean;
         readonly isMisc: boolean;
@@ -2020,38 +2114,38 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Fee' | 'Misc' | 'All';
     }
 
-    /** @name PalletBalancesReserveData (179) */
+    /** @name PalletBalancesReserveData (182) */
     interface PalletBalancesReserveData extends Struct {
         readonly id: U8aFixed;
         readonly amount: u128;
     }
 
-    /** @name FrameSupportTokensMiscIdAmountRuntimeHoldReason (182) */
+    /** @name FrameSupportTokensMiscIdAmountRuntimeHoldReason (185) */
     interface FrameSupportTokensMiscIdAmountRuntimeHoldReason extends Struct {
         readonly id: Creditcoin3RuntimeRuntimeHoldReason;
         readonly amount: u128;
     }
 
-    /** @name FrameSupportTokensMiscIdAmountRuntimeFreezeReason (185) */
+    /** @name FrameSupportTokensMiscIdAmountRuntimeFreezeReason (188) */
     interface FrameSupportTokensMiscIdAmountRuntimeFreezeReason extends Struct {
         readonly id: Creditcoin3RuntimeRuntimeFreezeReason;
         readonly amount: u128;
     }
 
-    /** @name Creditcoin3RuntimeRuntimeFreezeReason (186) */
+    /** @name Creditcoin3RuntimeRuntimeFreezeReason (189) */
     interface Creditcoin3RuntimeRuntimeFreezeReason extends Enum {
         readonly isNominationPools: boolean;
         readonly asNominationPools: PalletNominationPoolsFreezeReason;
         readonly type: 'NominationPools';
     }
 
-    /** @name PalletNominationPoolsFreezeReason (187) */
+    /** @name PalletNominationPoolsFreezeReason (190) */
     interface PalletNominationPoolsFreezeReason extends Enum {
         readonly isPoolMinBalance: boolean;
         readonly type: 'PoolMinBalance';
     }
 
-    /** @name PalletBalancesCall (189) */
+    /** @name PalletBalancesCall (192) */
     interface PalletBalancesCall extends Enum {
         readonly isTransferAllowDeath: boolean;
         readonly asTransferAllowDeath: {
@@ -2110,14 +2204,14 @@ declare module '@polkadot/types/lookup' {
             | 'Burn';
     }
 
-    /** @name PalletBalancesAdjustmentDirection (191) */
+    /** @name PalletBalancesAdjustmentDirection (194) */
     interface PalletBalancesAdjustmentDirection extends Enum {
         readonly isIncrease: boolean;
         readonly isDecrease: boolean;
         readonly type: 'Increase' | 'Decrease';
     }
 
-    /** @name PalletBalancesError (192) */
+    /** @name PalletBalancesError (195) */
     interface PalletBalancesError extends Enum {
         readonly isVestingBalance: boolean;
         readonly isLiquidityRestrictions: boolean;
@@ -2146,7 +2240,7 @@ declare module '@polkadot/types/lookup' {
             | 'DeltaZero';
     }
 
-    /** @name PalletStakingStakingLedger (193) */
+    /** @name PalletStakingStakingLedger (196) */
     interface PalletStakingStakingLedger extends Struct {
         readonly stash: AccountId32;
         readonly total: Compact<u128>;
@@ -2155,26 +2249,26 @@ declare module '@polkadot/types/lookup' {
         readonly legacyClaimedRewards: Vec<u32>;
     }
 
-    /** @name PalletStakingUnlockChunk (195) */
+    /** @name PalletStakingUnlockChunk (198) */
     interface PalletStakingUnlockChunk extends Struct {
         readonly value: Compact<u128>;
         readonly era: Compact<u32>;
     }
 
-    /** @name PalletStakingNominations (198) */
+    /** @name PalletStakingNominations (201) */
     interface PalletStakingNominations extends Struct {
         readonly targets: Vec<AccountId32>;
         readonly submittedIn: u32;
         readonly suppressed: bool;
     }
 
-    /** @name PalletStakingActiveEraInfo (200) */
+    /** @name PalletStakingActiveEraInfo (203) */
     interface PalletStakingActiveEraInfo extends Struct {
         readonly index: u32;
         readonly start: Option<u64>;
     }
 
-    /** @name SpStakingPagedExposureMetadata (203) */
+    /** @name SpStakingPagedExposureMetadata (206) */
     interface SpStakingPagedExposureMetadata extends Struct {
         readonly total: Compact<u128>;
         readonly own: Compact<u128>;
@@ -2182,19 +2276,19 @@ declare module '@polkadot/types/lookup' {
         readonly pageCount: u32;
     }
 
-    /** @name SpStakingExposurePage (205) */
+    /** @name SpStakingExposurePage (208) */
     interface SpStakingExposurePage extends Struct {
         readonly pageTotal: Compact<u128>;
         readonly others: Vec<SpStakingIndividualExposure>;
     }
 
-    /** @name PalletStakingEraRewardPoints (206) */
+    /** @name PalletStakingEraRewardPoints (209) */
     interface PalletStakingEraRewardPoints extends Struct {
         readonly total: u32;
         readonly individual: BTreeMap<AccountId32, u32>;
     }
 
-    /** @name PalletStakingUnappliedSlash (212) */
+    /** @name PalletStakingUnappliedSlash (215) */
     interface PalletStakingUnappliedSlash extends Struct {
         readonly validator: AccountId32;
         readonly own: u128;
@@ -2203,7 +2297,7 @@ declare module '@polkadot/types/lookup' {
         readonly payout: u128;
     }
 
-    /** @name PalletStakingSlashingSlashingSpans (216) */
+    /** @name PalletStakingSlashingSlashingSpans (219) */
     interface PalletStakingSlashingSlashingSpans extends Struct {
         readonly spanIndex: u32;
         readonly lastStart: u32;
@@ -2211,13 +2305,13 @@ declare module '@polkadot/types/lookup' {
         readonly prior: Vec<u32>;
     }
 
-    /** @name PalletStakingSlashingSpanRecord (217) */
+    /** @name PalletStakingSlashingSpanRecord (220) */
     interface PalletStakingSlashingSpanRecord extends Struct {
         readonly slashed: u128;
         readonly paidOut: u128;
     }
 
-    /** @name PalletStakingPalletCall (218) */
+    /** @name PalletStakingPalletCall (221) */
     interface PalletStakingPalletCall extends Enum {
         readonly isBond: boolean;
         readonly asBond: {
@@ -2385,7 +2479,7 @@ declare module '@polkadot/types/lookup' {
             | 'ManualSlash';
     }
 
-    /** @name PalletStakingPalletConfigOpU128 (220) */
+    /** @name PalletStakingPalletConfigOpU128 (223) */
     interface PalletStakingPalletConfigOpU128 extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -2394,7 +2488,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletStakingPalletConfigOpU32 (221) */
+    /** @name PalletStakingPalletConfigOpU32 (224) */
     interface PalletStakingPalletConfigOpU32 extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -2403,7 +2497,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletStakingPalletConfigOpPercent (222) */
+    /** @name PalletStakingPalletConfigOpPercent (225) */
     interface PalletStakingPalletConfigOpPercent extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -2412,7 +2506,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletStakingPalletConfigOpPerbill (223) */
+    /** @name PalletStakingPalletConfigOpPerbill (226) */
     interface PalletStakingPalletConfigOpPerbill extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -2421,7 +2515,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletStakingPalletError (227) */
+    /** @name PalletStakingPalletError (230) */
     interface PalletStakingPalletError extends Enum {
         readonly isNotController: boolean;
         readonly isNotStash: boolean;
@@ -2494,23 +2588,23 @@ declare module '@polkadot/types/lookup' {
             | 'Restricted';
     }
 
-    /** @name SpStakingOffenceOffenceDetails (228) */
+    /** @name SpStakingOffenceOffenceDetails (231) */
     interface SpStakingOffenceOffenceDetails extends Struct {
         readonly offender: ITuple<[AccountId32, SpStakingExposure]>;
         readonly reporters: Vec<AccountId32>;
     }
 
-    /** @name Creditcoin3RuntimeOpaqueSessionKeys (232) */
+    /** @name Creditcoin3RuntimeOpaqueSessionKeys (235) */
     interface Creditcoin3RuntimeOpaqueSessionKeys extends Struct {
         readonly grandpa: SpConsensusGrandpaAppPublic;
         readonly babe: SpConsensusBabeAppPublic;
         readonly imOnline: PalletImOnlineSr25519AppSr25519Public;
     }
 
-    /** @name SpCoreCryptoKeyTypeId (237) */
+    /** @name SpCoreCryptoKeyTypeId (240) */
     interface SpCoreCryptoKeyTypeId extends U8aFixed {}
 
-    /** @name PalletSessionCall (238) */
+    /** @name PalletSessionCall (241) */
     interface PalletSessionCall extends Enum {
         readonly isSetKeys: boolean;
         readonly asSetKeys: {
@@ -2521,7 +2615,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'SetKeys' | 'PurgeKeys';
     }
 
-    /** @name PalletSessionError (239) */
+    /** @name PalletSessionError (242) */
     interface PalletSessionError extends Enum {
         readonly isInvalidProof: boolean;
         readonly isNoAssociatedValidatorId: boolean;
@@ -2531,7 +2625,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'InvalidProof' | 'NoAssociatedValidatorId' | 'DuplicatedKey' | 'NoKeys' | 'NoAccount';
     }
 
-    /** @name PalletGrandpaStoredState (240) */
+    /** @name PalletGrandpaStoredState (243) */
     interface PalletGrandpaStoredState extends Enum {
         readonly isLive: boolean;
         readonly isPendingPause: boolean;
@@ -2548,7 +2642,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Live' | 'PendingPause' | 'Paused' | 'PendingResume';
     }
 
-    /** @name PalletGrandpaStoredPendingChange (241) */
+    /** @name PalletGrandpaStoredPendingChange (244) */
     interface PalletGrandpaStoredPendingChange extends Struct {
         readonly scheduledAt: u32;
         readonly delay: u32;
@@ -2556,7 +2650,7 @@ declare module '@polkadot/types/lookup' {
         readonly forced: Option<u32>;
     }
 
-    /** @name PalletGrandpaCall (243) */
+    /** @name PalletGrandpaCall (246) */
     interface PalletGrandpaCall extends Enum {
         readonly isReportEquivocation: boolean;
         readonly asReportEquivocation: {
@@ -2576,13 +2670,13 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'ReportEquivocation' | 'ReportEquivocationUnsigned' | 'NoteStalled';
     }
 
-    /** @name SpConsensusGrandpaEquivocationProof (244) */
+    /** @name SpConsensusGrandpaEquivocationProof (247) */
     interface SpConsensusGrandpaEquivocationProof extends Struct {
         readonly setId: u64;
         readonly equivocation: SpConsensusGrandpaEquivocation;
     }
 
-    /** @name SpConsensusGrandpaEquivocation (245) */
+    /** @name SpConsensusGrandpaEquivocation (248) */
     interface SpConsensusGrandpaEquivocation extends Enum {
         readonly isPrevote: boolean;
         readonly asPrevote: FinalityGrandpaEquivocationPrevote;
@@ -2591,7 +2685,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Prevote' | 'Precommit';
     }
 
-    /** @name FinalityGrandpaEquivocationPrevote (246) */
+    /** @name FinalityGrandpaEquivocationPrevote (249) */
     interface FinalityGrandpaEquivocationPrevote extends Struct {
         readonly roundNumber: u64;
         readonly identity: SpConsensusGrandpaAppPublic;
@@ -2599,16 +2693,16 @@ declare module '@polkadot/types/lookup' {
         readonly second: ITuple<[FinalityGrandpaPrevote, SpConsensusGrandpaAppSignature]>;
     }
 
-    /** @name FinalityGrandpaPrevote (247) */
+    /** @name FinalityGrandpaPrevote (250) */
     interface FinalityGrandpaPrevote extends Struct {
         readonly targetHash: H256;
         readonly targetNumber: u32;
     }
 
-    /** @name SpConsensusGrandpaAppSignature (248) */
+    /** @name SpConsensusGrandpaAppSignature (251) */
     interface SpConsensusGrandpaAppSignature extends U8aFixed {}
 
-    /** @name FinalityGrandpaEquivocationPrecommit (250) */
+    /** @name FinalityGrandpaEquivocationPrecommit (253) */
     interface FinalityGrandpaEquivocationPrecommit extends Struct {
         readonly roundNumber: u64;
         readonly identity: SpConsensusGrandpaAppPublic;
@@ -2616,13 +2710,13 @@ declare module '@polkadot/types/lookup' {
         readonly second: ITuple<[FinalityGrandpaPrecommit, SpConsensusGrandpaAppSignature]>;
     }
 
-    /** @name FinalityGrandpaPrecommit (251) */
+    /** @name FinalityGrandpaPrecommit (254) */
     interface FinalityGrandpaPrecommit extends Struct {
         readonly targetHash: H256;
         readonly targetNumber: u32;
     }
 
-    /** @name PalletGrandpaError (253) */
+    /** @name PalletGrandpaError (256) */
     interface PalletGrandpaError extends Enum {
         readonly isPauseFailed: boolean;
         readonly isResumeFailed: boolean;
@@ -2641,7 +2735,7 @@ declare module '@polkadot/types/lookup' {
             | 'DuplicateOffenceReport';
     }
 
-    /** @name PalletImOnlineCall (256) */
+    /** @name PalletImOnlineCall (259) */
     interface PalletImOnlineCall extends Enum {
         readonly isHeartbeat: boolean;
         readonly asHeartbeat: {
@@ -2651,7 +2745,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Heartbeat';
     }
 
-    /** @name PalletImOnlineHeartbeat (257) */
+    /** @name PalletImOnlineHeartbeat (260) */
     interface PalletImOnlineHeartbeat extends Struct {
         readonly blockNumber: u32;
         readonly sessionIndex: u32;
@@ -2659,17 +2753,17 @@ declare module '@polkadot/types/lookup' {
         readonly validatorsLen: u32;
     }
 
-    /** @name PalletImOnlineSr25519AppSr25519Signature (258) */
+    /** @name PalletImOnlineSr25519AppSr25519Signature (261) */
     interface PalletImOnlineSr25519AppSr25519Signature extends U8aFixed {}
 
-    /** @name PalletImOnlineError (259) */
+    /** @name PalletImOnlineError (262) */
     interface PalletImOnlineError extends Enum {
         readonly isInvalidKey: boolean;
         readonly isDuplicatedHeartbeat: boolean;
         readonly type: 'InvalidKey' | 'DuplicatedHeartbeat';
     }
 
-    /** @name PalletBagsListListNode (260) */
+    /** @name PalletBagsListListNode (263) */
     interface PalletBagsListListNode extends Struct {
         readonly id: AccountId32;
         readonly prev: Option<AccountId32>;
@@ -2678,13 +2772,13 @@ declare module '@polkadot/types/lookup' {
         readonly score: u64;
     }
 
-    /** @name PalletBagsListListBag (261) */
+    /** @name PalletBagsListListBag (264) */
     interface PalletBagsListListBag extends Struct {
         readonly head: Option<AccountId32>;
         readonly tail: Option<AccountId32>;
     }
 
-    /** @name PalletBagsListCall (262) */
+    /** @name PalletBagsListCall (265) */
     interface PalletBagsListCall extends Enum {
         readonly isRebag: boolean;
         readonly asRebag: {
@@ -2702,7 +2796,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Rebag' | 'PutInFrontOf' | 'PutInFrontOfOther';
     }
 
-    /** @name PalletBagsListError (264) */
+    /** @name PalletBagsListError (267) */
     interface PalletBagsListError extends Enum {
         readonly isList: boolean;
         readonly asList: PalletBagsListListListError;
@@ -2710,7 +2804,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'List' | 'Locked';
     }
 
-    /** @name PalletBagsListListListError (265) */
+    /** @name PalletBagsListListListError (268) */
     interface PalletBagsListListListError extends Enum {
         readonly isDuplicate: boolean;
         readonly isNotHeavier: boolean;
@@ -2720,22 +2814,22 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Duplicate' | 'NotHeavier' | 'NotInSameBag' | 'NodeNotFound' | 'Locked';
     }
 
-    /** @name PalletTransactionPaymentReleases (268) */
+    /** @name PalletTransactionPaymentReleases (271) */
     interface PalletTransactionPaymentReleases extends Enum {
         readonly isV1Ancient: boolean;
         readonly isV2: boolean;
         readonly type: 'V1Ancient' | 'V2';
     }
 
-    /** @name FrameSupportStorageNoDrop (269) */
+    /** @name FrameSupportStorageNoDrop (272) */
     interface FrameSupportStorageNoDrop extends FrameSupportTokensFungibleImbalance {}
 
-    /** @name FrameSupportTokensFungibleImbalance (270) */
+    /** @name FrameSupportTokensFungibleImbalance (273) */
     interface FrameSupportTokensFungibleImbalance extends Struct {
         readonly amount: u128;
     }
 
-    /** @name PalletSudoCall (271) */
+    /** @name PalletSudoCall (274) */
     interface PalletSudoCall extends Enum {
         readonly isSudo: boolean;
         readonly asSudo: {
@@ -2759,7 +2853,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Sudo' | 'SudoUncheckedWeight' | 'SetKey' | 'SudoAs' | 'RemoveKey';
     }
 
-    /** @name PalletUtilityCall (273) */
+    /** @name PalletUtilityCall (276) */
     interface PalletUtilityCall extends Enum {
         readonly isBatch: boolean;
         readonly asBatch: {
@@ -2809,7 +2903,7 @@ declare module '@polkadot/types/lookup' {
             | 'DispatchAsFallible';
     }
 
-    /** @name Creditcoin3RuntimeOriginCaller (275) */
+    /** @name Creditcoin3RuntimeOriginCaller (278) */
     interface Creditcoin3RuntimeOriginCaller extends Enum {
         readonly isSystem: boolean;
         readonly asSystem: FrameSupportDispatchRawOrigin;
@@ -2818,7 +2912,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'System' | 'Ethereum';
     }
 
-    /** @name FrameSupportDispatchRawOrigin (276) */
+    /** @name FrameSupportDispatchRawOrigin (279) */
     interface FrameSupportDispatchRawOrigin extends Enum {
         readonly isRoot: boolean;
         readonly isSigned: boolean;
@@ -2828,14 +2922,14 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Root' | 'Signed' | 'None' | 'Authorized';
     }
 
-    /** @name PalletEthereumRawOrigin (277) */
+    /** @name PalletEthereumRawOrigin (280) */
     interface PalletEthereumRawOrigin extends Enum {
         readonly isEthereumTransaction: boolean;
         readonly asEthereumTransaction: H160;
         readonly type: 'EthereumTransaction';
     }
 
-    /** @name PalletProxyCall (278) */
+    /** @name PalletProxyCall (281) */
     interface PalletProxyCall extends Enum {
         readonly isProxy: boolean;
         readonly asProxy: {
@@ -2907,7 +3001,7 @@ declare module '@polkadot/types/lookup' {
             | 'PokeDeposit';
     }
 
-    /** @name PalletIdentityCall (280) */
+    /** @name PalletIdentityCall (283) */
     interface PalletIdentityCall extends Enum {
         readonly isAddRegistrar: boolean;
         readonly asAddRegistrar: {
@@ -3041,7 +3135,7 @@ declare module '@polkadot/types/lookup' {
             | 'KillUsername';
     }
 
-    /** @name PalletIdentityLegacyIdentityInfo (281) */
+    /** @name PalletIdentityLegacyIdentityInfo (284) */
     interface PalletIdentityLegacyIdentityInfo extends Struct {
         readonly additional: Vec<ITuple<[Data, Data]>>;
         readonly display: Data;
@@ -3054,7 +3148,7 @@ declare module '@polkadot/types/lookup' {
         readonly twitter: Data;
     }
 
-    /** @name PalletIdentityJudgement (317) */
+    /** @name PalletIdentityJudgement (320) */
     interface PalletIdentityJudgement extends Enum {
         readonly isUnknown: boolean;
         readonly isFeePaid: boolean;
@@ -3067,7 +3161,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Unknown' | 'FeePaid' | 'Reasonable' | 'KnownGood' | 'OutOfDate' | 'LowQuality' | 'Erroneous';
     }
 
-    /** @name SpRuntimeMultiSignature (319) */
+    /** @name SpRuntimeMultiSignature (322) */
     interface SpRuntimeMultiSignature extends Enum {
         readonly isEd25519: boolean;
         readonly asEd25519: U8aFixed;
@@ -3080,7 +3174,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Ed25519' | 'Sr25519' | 'Ecdsa' | 'Eth';
     }
 
-    /** @name PalletFastUnstakeCall (321) */
+    /** @name PalletFastUnstakeCall (324) */
     interface PalletFastUnstakeCall extends Enum {
         readonly isRegisterFastUnstake: boolean;
         readonly isDeregister: boolean;
@@ -3091,7 +3185,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'RegisterFastUnstake' | 'Deregister' | 'Control';
     }
 
-    /** @name PalletNominationPoolsCall (322) */
+    /** @name PalletNominationPoolsCall (325) */
     interface PalletNominationPoolsCall extends Enum {
         readonly isJoin: boolean;
         readonly asJoin: {
@@ -3250,7 +3344,7 @@ declare module '@polkadot/types/lookup' {
             | 'MigratePoolToDelegateStake';
     }
 
-    /** @name PalletNominationPoolsBondExtra (323) */
+    /** @name PalletNominationPoolsBondExtra (326) */
     interface PalletNominationPoolsBondExtra extends Enum {
         readonly isFreeBalance: boolean;
         readonly asFreeBalance: u128;
@@ -3258,7 +3352,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'FreeBalance' | 'Rewards';
     }
 
-    /** @name PalletNominationPoolsConfigOpU128 (324) */
+    /** @name PalletNominationPoolsConfigOpU128 (327) */
     interface PalletNominationPoolsConfigOpU128 extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -3267,7 +3361,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletNominationPoolsConfigOpU32 (325) */
+    /** @name PalletNominationPoolsConfigOpU32 (328) */
     interface PalletNominationPoolsConfigOpU32 extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -3276,7 +3370,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletNominationPoolsConfigOpPerbill (326) */
+    /** @name PalletNominationPoolsConfigOpPerbill (329) */
     interface PalletNominationPoolsConfigOpPerbill extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -3285,7 +3379,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletNominationPoolsConfigOpAccountId32 (327) */
+    /** @name PalletNominationPoolsConfigOpAccountId32 (330) */
     interface PalletNominationPoolsConfigOpAccountId32 extends Enum {
         readonly isNoop: boolean;
         readonly isSet: boolean;
@@ -3294,7 +3388,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Noop' | 'Set' | 'Remove';
     }
 
-    /** @name PalletEthereumCall (328) */
+    /** @name PalletEthereumCall (331) */
     interface PalletEthereumCall extends Enum {
         readonly isTransact: boolean;
         readonly asTransact: {
@@ -3303,7 +3397,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Transact';
     }
 
-    /** @name EthereumTransactionTransactionV3 (329) */
+    /** @name EthereumTransactionTransactionV3 (332) */
     interface EthereumTransactionTransactionV3 extends Enum {
         readonly isLegacy: boolean;
         readonly asLegacy: EthereumTransactionLegacyLegacyTransaction;
@@ -3316,7 +3410,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Legacy' | 'Eip2930' | 'Eip1559' | 'Eip7702';
     }
 
-    /** @name EthereumTransactionLegacyLegacyTransaction (330) */
+    /** @name EthereumTransactionLegacyLegacyTransaction (333) */
     interface EthereumTransactionLegacyLegacyTransaction extends Struct {
         readonly nonce: U256;
         readonly gasPrice: U256;
@@ -3327,7 +3421,7 @@ declare module '@polkadot/types/lookup' {
         readonly signature: EthereumTransactionLegacyTransactionSignature;
     }
 
-    /** @name EthereumTransactionLegacyTransactionAction (331) */
+    /** @name EthereumTransactionLegacyTransactionAction (334) */
     interface EthereumTransactionLegacyTransactionAction extends Enum {
         readonly isCall: boolean;
         readonly asCall: H160;
@@ -3335,14 +3429,14 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Call' | 'Create';
     }
 
-    /** @name EthereumTransactionLegacyTransactionSignature (332) */
+    /** @name EthereumTransactionLegacyTransactionSignature (335) */
     interface EthereumTransactionLegacyTransactionSignature extends Struct {
         readonly v: u64;
         readonly r: H256;
         readonly s: H256;
     }
 
-    /** @name EthereumTransactionEip2930Eip2930Transaction (334) */
+    /** @name EthereumTransactionEip2930Eip2930Transaction (337) */
     interface EthereumTransactionEip2930Eip2930Transaction extends Struct {
         readonly chainId: u64;
         readonly nonce: U256;
@@ -3355,20 +3449,20 @@ declare module '@polkadot/types/lookup' {
         readonly signature: EthereumTransactionEip2930TransactionSignature;
     }
 
-    /** @name EthereumTransactionEip2930AccessListItem (336) */
+    /** @name EthereumTransactionEip2930AccessListItem (339) */
     interface EthereumTransactionEip2930AccessListItem extends Struct {
         readonly address: H160;
         readonly storageKeys: Vec<H256>;
     }
 
-    /** @name EthereumTransactionEip2930TransactionSignature (337) */
+    /** @name EthereumTransactionEip2930TransactionSignature (340) */
     interface EthereumTransactionEip2930TransactionSignature extends Struct {
         readonly oddYParity: bool;
         readonly r: H256;
         readonly s: H256;
     }
 
-    /** @name EthereumTransactionEip1559Eip1559Transaction (338) */
+    /** @name EthereumTransactionEip1559Eip1559Transaction (341) */
     interface EthereumTransactionEip1559Eip1559Transaction extends Struct {
         readonly chainId: u64;
         readonly nonce: U256;
@@ -3382,7 +3476,7 @@ declare module '@polkadot/types/lookup' {
         readonly signature: EthereumTransactionEip2930TransactionSignature;
     }
 
-    /** @name EthereumTransactionEip7702Eip7702Transaction (339) */
+    /** @name EthereumTransactionEip7702Eip7702Transaction (342) */
     interface EthereumTransactionEip7702Eip7702Transaction extends Struct {
         readonly chainId: u64;
         readonly nonce: U256;
@@ -3397,7 +3491,7 @@ declare module '@polkadot/types/lookup' {
         readonly signature: EthereumTransactionEip2930TransactionSignature;
     }
 
-    /** @name EthereumTransactionEip7702AuthorizationListItem (341) */
+    /** @name EthereumTransactionEip7702AuthorizationListItem (344) */
     interface EthereumTransactionEip7702AuthorizationListItem extends Struct {
         readonly chainId: u64;
         readonly address: H160;
@@ -3405,14 +3499,14 @@ declare module '@polkadot/types/lookup' {
         readonly signature: EthereumTransactionEip2930MalleableTransactionSignature;
     }
 
-    /** @name EthereumTransactionEip2930MalleableTransactionSignature (342) */
+    /** @name EthereumTransactionEip2930MalleableTransactionSignature (345) */
     interface EthereumTransactionEip2930MalleableTransactionSignature extends Struct {
         readonly oddYParity: bool;
         readonly r: H256;
         readonly s: H256;
     }
 
-    /** @name PalletEvmCall (343) */
+    /** @name PalletEvmCall (346) */
     interface PalletEvmCall extends Enum {
         readonly isWithdraw: boolean;
         readonly asWithdraw: {
@@ -3460,7 +3554,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Withdraw' | 'Call' | 'Create' | 'Create2';
     }
 
-    /** @name PalletDynamicFeeCall (347) */
+    /** @name PalletDynamicFeeCall (350) */
     interface PalletDynamicFeeCall extends Enum {
         readonly isNoteMinGasPriceTarget: boolean;
         readonly asNoteMinGasPriceTarget: {
@@ -3469,7 +3563,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'NoteMinGasPriceTarget';
     }
 
-    /** @name PalletBaseFeeCall (348) */
+    /** @name PalletBaseFeeCall (351) */
     interface PalletBaseFeeCall extends Enum {
         readonly isSetBaseFeePerGas: boolean;
         readonly asSetBaseFeePerGas: {
@@ -3482,7 +3576,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'SetBaseFeePerGas' | 'SetElasticity';
     }
 
-    /** @name PalletHotfixSufficientsCall (349) */
+    /** @name PalletHotfixSufficientsCall (352) */
     interface PalletHotfixSufficientsCall extends Enum {
         readonly isHotfixIncAccountSufficients: boolean;
         readonly asHotfixIncAccountSufficients: {
@@ -3491,7 +3585,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'HotfixIncAccountSufficients';
     }
 
-    /** @name PalletAttestationCall (351) */
+    /** @name PalletAttestationCall (354) */
     interface PalletAttestationCall extends Enum {
         readonly isSetChainAttestationInterval: boolean;
         readonly asSetChainAttestationInterval: {
@@ -3653,7 +3747,7 @@ declare module '@polkadot/types/lookup' {
             | 'SetPeerRegistrationRequired';
     }
 
-    /** @name AttestorPrimitivesSignedAttestation (352) */
+    /** @name AttestorPrimitivesSignedAttestation (355) */
     interface AttestorPrimitivesSignedAttestation extends Struct {
         readonly attestation: AttestorPrimitivesAttestationData;
         readonly signature: U8aFixed;
@@ -3661,7 +3755,7 @@ declare module '@polkadot/types/lookup' {
         readonly continuityProof: AttestorPrimitivesBlockContinuityProof;
     }
 
-    /** @name AttestorPrimitivesAttestationData (353) */
+    /** @name AttestorPrimitivesAttestationData (356) */
     interface AttestorPrimitivesAttestationData extends Struct {
         readonly chainKey: u64;
         readonly headerNumber: u64;
@@ -3670,13 +3764,13 @@ declare module '@polkadot/types/lookup' {
         readonly prevDigest: Option<H256>;
     }
 
-    /** @name AttestorPrimitivesBlockContinuityProof (356) */
+    /** @name AttestorPrimitivesBlockContinuityProof (359) */
     interface AttestorPrimitivesBlockContinuityProof extends Struct {
         readonly lowerEndpointDigest: H256;
         readonly roots: Vec<H256>;
     }
 
-    /** @name PalletSupportedChainsCall (359) */
+    /** @name PalletSupportedChainsCall (362) */
     interface PalletSupportedChainsCall extends Enum {
         readonly isRegisterChain: boolean;
         readonly asRegisterChain: {
@@ -3710,10 +3804,10 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'RegisterChain' | 'RemoveChain' | 'SetMaturityStrategy' | 'SetChainName';
     }
 
-    /** @name PalletRandomnessCall (361) */
+    /** @name PalletRandomnessCall (364) */
     type PalletRandomnessCall = Null;
 
-    /** @name PalletMembershipCall (362) */
+    /** @name PalletMembershipCall (365) */
     interface PalletMembershipCall extends Enum {
         readonly isAddMember: boolean;
         readonly asAddMember: {
@@ -3745,7 +3839,7 @@ declare module '@polkadot/types/lookup' {
             'AddMember' | 'RemoveMember' | 'SwapMember' | 'ResetMembers' | 'ChangeKey' | 'SetPrime' | 'ClearPrime';
     }
 
-    /** @name PalletMigrationsCall (363) */
+    /** @name PalletMigrationsCall (366) */
     interface PalletMigrationsCall extends Enum {
         readonly isForceSetCursor: boolean;
         readonly asForceSetCursor: {
@@ -3765,7 +3859,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'ForceSetCursor' | 'ForceSetActiveCursor' | 'ForceOnboardMbms' | 'ClearHistoric';
     }
 
-    /** @name PalletMigrationsMigrationCursor (365) */
+    /** @name PalletMigrationsMigrationCursor (368) */
     interface PalletMigrationsMigrationCursor extends Enum {
         readonly isActive: boolean;
         readonly asActive: PalletMigrationsActiveCursor;
@@ -3773,14 +3867,14 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Active' | 'Stuck';
     }
 
-    /** @name PalletMigrationsActiveCursor (367) */
+    /** @name PalletMigrationsActiveCursor (370) */
     interface PalletMigrationsActiveCursor extends Struct {
         readonly index: u32;
         readonly innerCursor: Option<Bytes>;
         readonly startedAt: u32;
     }
 
-    /** @name PalletMigrationsHistoricCleanupSelector (369) */
+    /** @name PalletMigrationsHistoricCleanupSelector (372) */
     interface PalletMigrationsHistoricCleanupSelector extends Enum {
         readonly isSpecific: boolean;
         readonly asSpecific: Vec<Bytes>;
@@ -3792,7 +3886,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Specific' | 'Wildcard';
     }
 
-    /** @name PalletMultisigCall (371) */
+    /** @name PalletMultisigCall (374) */
     interface PalletMultisigCall extends Enum {
         readonly isAsMultiThreshold1: boolean;
         readonly asAsMultiThreshold1: {
@@ -3831,7 +3925,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'AsMultiThreshold1' | 'AsMulti' | 'ApproveAsMulti' | 'CancelAsMulti' | 'PokeDeposit';
     }
 
-    /** @name PalletSafeModeCall (373) */
+    /** @name PalletSafeModeCall (376) */
     interface PalletSafeModeCall extends Enum {
         readonly isEnter: boolean;
         readonly isForceEnter: boolean;
@@ -3864,7 +3958,7 @@ declare module '@polkadot/types/lookup' {
             | 'ForceReleaseDeposit';
     }
 
-    /** @name PalletTxPauseCall (374) */
+    /** @name PalletTxPauseCall (377) */
     interface PalletTxPauseCall extends Enum {
         readonly isPause: boolean;
         readonly asPause: {
@@ -3877,33 +3971,132 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Pause' | 'Unpause';
     }
 
-    /** @name PalletSudoError (376) */
+    /** @name PalletPreimageCall (379) */
+    interface PalletPreimageCall extends Enum {
+        readonly isNotePreimage: boolean;
+        readonly asNotePreimage: {
+            readonly bytes: Bytes;
+        } & Struct;
+        readonly isUnnotePreimage: boolean;
+        readonly asUnnotePreimage: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly isRequestPreimage: boolean;
+        readonly asRequestPreimage: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly isUnrequestPreimage: boolean;
+        readonly asUnrequestPreimage: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly isEnsureUpdated: boolean;
+        readonly asEnsureUpdated: {
+            readonly hashes: Vec<H256>;
+        } & Struct;
+        readonly type: 'NotePreimage' | 'UnnotePreimage' | 'RequestPreimage' | 'UnrequestPreimage' | 'EnsureUpdated';
+    }
+
+    /** @name PalletSchedulerCall (380) */
+    interface PalletSchedulerCall extends Enum {
+        readonly isSchedule: boolean;
+        readonly asSchedule: {
+            readonly when: u32;
+            readonly maybePeriodic: Option<ITuple<[u32, u32]>>;
+            readonly priority: u8;
+            readonly call: Call;
+        } & Struct;
+        readonly isCancel: boolean;
+        readonly asCancel: {
+            readonly when: u32;
+            readonly index: u32;
+        } & Struct;
+        readonly isScheduleNamed: boolean;
+        readonly asScheduleNamed: {
+            readonly id: U8aFixed;
+            readonly when: u32;
+            readonly maybePeriodic: Option<ITuple<[u32, u32]>>;
+            readonly priority: u8;
+            readonly call: Call;
+        } & Struct;
+        readonly isCancelNamed: boolean;
+        readonly asCancelNamed: {
+            readonly id: U8aFixed;
+        } & Struct;
+        readonly isScheduleAfter: boolean;
+        readonly asScheduleAfter: {
+            readonly after: u32;
+            readonly maybePeriodic: Option<ITuple<[u32, u32]>>;
+            readonly priority: u8;
+            readonly call: Call;
+        } & Struct;
+        readonly isScheduleNamedAfter: boolean;
+        readonly asScheduleNamedAfter: {
+            readonly id: U8aFixed;
+            readonly after: u32;
+            readonly maybePeriodic: Option<ITuple<[u32, u32]>>;
+            readonly priority: u8;
+            readonly call: Call;
+        } & Struct;
+        readonly isSetRetry: boolean;
+        readonly asSetRetry: {
+            readonly task: ITuple<[u32, u32]>;
+            readonly retries: u8;
+            readonly period: u32;
+        } & Struct;
+        readonly isSetRetryNamed: boolean;
+        readonly asSetRetryNamed: {
+            readonly id: U8aFixed;
+            readonly retries: u8;
+            readonly period: u32;
+        } & Struct;
+        readonly isCancelRetry: boolean;
+        readonly asCancelRetry: {
+            readonly task: ITuple<[u32, u32]>;
+        } & Struct;
+        readonly isCancelRetryNamed: boolean;
+        readonly asCancelRetryNamed: {
+            readonly id: U8aFixed;
+        } & Struct;
+        readonly type:
+            | 'Schedule'
+            | 'Cancel'
+            | 'ScheduleNamed'
+            | 'CancelNamed'
+            | 'ScheduleAfter'
+            | 'ScheduleNamedAfter'
+            | 'SetRetry'
+            | 'SetRetryNamed'
+            | 'CancelRetry'
+            | 'CancelRetryNamed';
+    }
+
+    /** @name PalletSudoError (382) */
     interface PalletSudoError extends Enum {
         readonly isRequireSudo: boolean;
         readonly type: 'RequireSudo';
     }
 
-    /** @name PalletUtilityError (377) */
+    /** @name PalletUtilityError (383) */
     interface PalletUtilityError extends Enum {
         readonly isTooManyCalls: boolean;
         readonly type: 'TooManyCalls';
     }
 
-    /** @name PalletProxyProxyDefinition (380) */
+    /** @name PalletProxyProxyDefinition (386) */
     interface PalletProxyProxyDefinition extends Struct {
         readonly delegate: AccountId32;
         readonly proxyType: Creditcoin3RuntimeProxyFilter;
         readonly delay: u32;
     }
 
-    /** @name PalletProxyAnnouncement (384) */
+    /** @name PalletProxyAnnouncement (390) */
     interface PalletProxyAnnouncement extends Struct {
         readonly real: AccountId32;
         readonly callHash: H256;
         readonly height: u32;
     }
 
-    /** @name PalletProxyError (386) */
+    /** @name PalletProxyError (392) */
     interface PalletProxyError extends Enum {
         readonly isTooMany: boolean;
         readonly isNotFound: boolean;
@@ -3924,33 +4117,33 @@ declare module '@polkadot/types/lookup' {
             | 'NoSelfProxy';
     }
 
-    /** @name PalletIdentityRegistration (387) */
+    /** @name PalletIdentityRegistration (393) */
     interface PalletIdentityRegistration extends Struct {
         readonly judgements: Vec<ITuple<[u32, PalletIdentityJudgement]>>;
         readonly deposit: u128;
         readonly info: PalletIdentityLegacyIdentityInfo;
     }
 
-    /** @name PalletIdentityRegistrarInfo (395) */
+    /** @name PalletIdentityRegistrarInfo (401) */
     interface PalletIdentityRegistrarInfo extends Struct {
         readonly account: AccountId32;
         readonly fee: u128;
         readonly fields: u64;
     }
 
-    /** @name PalletIdentityAuthorityProperties (398) */
+    /** @name PalletIdentityAuthorityProperties (404) */
     interface PalletIdentityAuthorityProperties extends Struct {
         readonly accountId: AccountId32;
         readonly allocation: u32;
     }
 
-    /** @name PalletIdentityUsernameInformation (399) */
+    /** @name PalletIdentityUsernameInformation (405) */
     interface PalletIdentityUsernameInformation extends Struct {
         readonly owner: AccountId32;
         readonly provider: PalletIdentityProvider;
     }
 
-    /** @name PalletIdentityProvider (400) */
+    /** @name PalletIdentityProvider (406) */
     interface PalletIdentityProvider extends Enum {
         readonly isAllocation: boolean;
         readonly isAuthorityDeposit: boolean;
@@ -3959,7 +4152,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Allocation' | 'AuthorityDeposit' | 'System';
     }
 
-    /** @name PalletIdentityError (402) */
+    /** @name PalletIdentityError (408) */
     interface PalletIdentityError extends Enum {
         readonly isTooManySubAccounts: boolean;
         readonly isNotFound: boolean;
@@ -4024,13 +4217,13 @@ declare module '@polkadot/types/lookup' {
             | 'InsufficientPrivileges';
     }
 
-    /** @name PalletFastUnstakeUnstakeRequest (403) */
+    /** @name PalletFastUnstakeUnstakeRequest (409) */
     interface PalletFastUnstakeUnstakeRequest extends Struct {
         readonly stashes: Vec<ITuple<[AccountId32, u128]>>;
         readonly checked: Vec<u32>;
     }
 
-    /** @name PalletFastUnstakeError (406) */
+    /** @name PalletFastUnstakeError (412) */
     interface PalletFastUnstakeError extends Enum {
         readonly isNotController: boolean;
         readonly isAlreadyQueued: boolean;
@@ -4042,7 +4235,7 @@ declare module '@polkadot/types/lookup' {
             'NotController' | 'AlreadyQueued' | 'NotFullyBonded' | 'NotQueued' | 'AlreadyHead' | 'CallNotAllowed';
     }
 
-    /** @name PalletNominationPoolsPoolMember (407) */
+    /** @name PalletNominationPoolsPoolMember (413) */
     interface PalletNominationPoolsPoolMember extends Struct {
         readonly poolId: u32;
         readonly points: u128;
@@ -4050,7 +4243,7 @@ declare module '@polkadot/types/lookup' {
         readonly unbondingEras: BTreeMap<u32, u128>;
     }
 
-    /** @name PalletNominationPoolsBondedPoolInner (412) */
+    /** @name PalletNominationPoolsBondedPoolInner (418) */
     interface PalletNominationPoolsBondedPoolInner extends Struct {
         readonly commission: PalletNominationPoolsCommission;
         readonly memberCounter: u32;
@@ -4059,7 +4252,7 @@ declare module '@polkadot/types/lookup' {
         readonly state: PalletNominationPoolsPoolState;
     }
 
-    /** @name PalletNominationPoolsCommission (413) */
+    /** @name PalletNominationPoolsCommission (419) */
     interface PalletNominationPoolsCommission extends Struct {
         readonly current: Option<ITuple<[Perbill, AccountId32]>>;
         readonly max: Option<Perbill>;
@@ -4068,7 +4261,7 @@ declare module '@polkadot/types/lookup' {
         readonly claimPermission: Option<PalletNominationPoolsCommissionClaimPermission>;
     }
 
-    /** @name PalletNominationPoolsPoolRoles (415) */
+    /** @name PalletNominationPoolsPoolRoles (421) */
     interface PalletNominationPoolsPoolRoles extends Struct {
         readonly depositor: AccountId32;
         readonly root: Option<AccountId32>;
@@ -4076,7 +4269,7 @@ declare module '@polkadot/types/lookup' {
         readonly bouncer: Option<AccountId32>;
     }
 
-    /** @name PalletNominationPoolsRewardPool (416) */
+    /** @name PalletNominationPoolsRewardPool (422) */
     interface PalletNominationPoolsRewardPool extends Struct {
         readonly lastRecordedRewardCounter: u128;
         readonly lastRecordedTotalPayouts: u128;
@@ -4085,22 +4278,22 @@ declare module '@polkadot/types/lookup' {
         readonly totalCommissionClaimed: u128;
     }
 
-    /** @name PalletNominationPoolsSubPools (417) */
+    /** @name PalletNominationPoolsSubPools (423) */
     interface PalletNominationPoolsSubPools extends Struct {
         readonly noEra: PalletNominationPoolsUnbondPool;
         readonly withEra: BTreeMap<u32, PalletNominationPoolsUnbondPool>;
     }
 
-    /** @name PalletNominationPoolsUnbondPool (418) */
+    /** @name PalletNominationPoolsUnbondPool (424) */
     interface PalletNominationPoolsUnbondPool extends Struct {
         readonly points: u128;
         readonly balance: u128;
     }
 
-    /** @name FrameSupportPalletId (423) */
+    /** @name FrameSupportPalletId (429) */
     interface FrameSupportPalletId extends U8aFixed {}
 
-    /** @name PalletNominationPoolsError (424) */
+    /** @name PalletNominationPoolsError (430) */
     interface PalletNominationPoolsError extends Enum {
         readonly isPoolNotFound: boolean;
         readonly isPoolMemberNotFound: boolean;
@@ -4182,7 +4375,7 @@ declare module '@polkadot/types/lookup' {
             | 'Restricted';
     }
 
-    /** @name PalletNominationPoolsDefensiveError (425) */
+    /** @name PalletNominationPoolsDefensiveError (431) */
     interface PalletNominationPoolsDefensiveError extends Enum {
         readonly isNotEnoughSpaceInUnbondPool: boolean;
         readonly isPoolNotFound: boolean;
@@ -4201,7 +4394,7 @@ declare module '@polkadot/types/lookup' {
             | 'SlashNotApplied';
     }
 
-    /** @name FpRpcTransactionStatus (427) */
+    /** @name FpRpcTransactionStatus (433) */
     interface FpRpcTransactionStatus extends Struct {
         readonly transactionHash: H256;
         readonly transactionIndex: u32;
@@ -4212,10 +4405,10 @@ declare module '@polkadot/types/lookup' {
         readonly logsBloom: EthbloomBloom;
     }
 
-    /** @name EthbloomBloom (430) */
+    /** @name EthbloomBloom (436) */
     interface EthbloomBloom extends U8aFixed {}
 
-    /** @name EthereumReceiptReceiptV4 (432) */
+    /** @name EthereumReceiptReceiptV4 (438) */
     interface EthereumReceiptReceiptV4 extends Enum {
         readonly isLegacy: boolean;
         readonly asLegacy: EthereumReceiptEip658ReceiptData;
@@ -4228,7 +4421,7 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Legacy' | 'Eip2930' | 'Eip1559' | 'Eip7702';
     }
 
-    /** @name EthereumReceiptEip658ReceiptData (433) */
+    /** @name EthereumReceiptEip658ReceiptData (439) */
     interface EthereumReceiptEip658ReceiptData extends Struct {
         readonly statusCode: u8;
         readonly usedGas: U256;
@@ -4236,14 +4429,14 @@ declare module '@polkadot/types/lookup' {
         readonly logs: Vec<EthereumLog>;
     }
 
-    /** @name EthereumBlock (434) */
+    /** @name EthereumBlock (440) */
     interface EthereumBlock extends Struct {
         readonly header: EthereumHeader;
         readonly transactions: Vec<EthereumTransactionTransactionV3>;
         readonly ommers: Vec<EthereumHeader>;
     }
 
-    /** @name EthereumHeader (435) */
+    /** @name EthereumHeader (441) */
     interface EthereumHeader extends Struct {
         readonly parentHash: H256;
         readonly ommersHash: H256;
@@ -4262,23 +4455,23 @@ declare module '@polkadot/types/lookup' {
         readonly nonce: EthereumTypesHashH64;
     }
 
-    /** @name EthereumTypesHashH64 (436) */
+    /** @name EthereumTypesHashH64 (442) */
     interface EthereumTypesHashH64 extends U8aFixed {}
 
-    /** @name PalletEthereumError (441) */
+    /** @name PalletEthereumError (447) */
     interface PalletEthereumError extends Enum {
         readonly isInvalidSignature: boolean;
         readonly isPreLogExists: boolean;
         readonly type: 'InvalidSignature' | 'PreLogExists';
     }
 
-    /** @name PalletEvmCodeMetadata (442) */
+    /** @name PalletEvmCodeMetadata (448) */
     interface PalletEvmCodeMetadata extends Struct {
         readonly size_: u64;
         readonly hash_: H256;
     }
 
-    /** @name PalletEvmError (444) */
+    /** @name PalletEvmError (450) */
     interface PalletEvmError extends Enum {
         readonly isBalanceLow: boolean;
         readonly isFeeOverflow: boolean;
@@ -4313,20 +4506,20 @@ declare module '@polkadot/types/lookup' {
             | 'AuthorizationListTooLarge';
     }
 
-    /** @name PalletHotfixSufficientsError (445) */
+    /** @name PalletHotfixSufficientsError (451) */
     interface PalletHotfixSufficientsError extends Enum {
         readonly isMaxAddressCountExceeded: boolean;
         readonly type: 'MaxAddressCountExceeded';
     }
 
-    /** @name AttestorPrimitivesAttestor (447) */
+    /** @name AttestorPrimitivesAttestor (453) */
     interface AttestorPrimitivesAttestor extends Struct {
         readonly blsPublicKey: Option<U8aFixed>;
         readonly status: AttestorPrimitivesAttestorStatus;
         readonly stash: AccountId32;
     }
 
-    /** @name AttestorPrimitivesAttestorStatus (449) */
+    /** @name AttestorPrimitivesAttestorStatus (455) */
     interface AttestorPrimitivesAttestorStatus extends Enum {
         readonly isActive: boolean;
         readonly isIdle: boolean;
@@ -4335,14 +4528,14 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'Active' | 'Idle' | 'Waiting' | 'Leaving';
     }
 
-    /** @name PalletAttestationRetiredAttestorBlsKeyEntry (451) */
+    /** @name PalletAttestationRetiredAttestorBlsKeyEntry (457) */
     interface PalletAttestationRetiredAttestorBlsKeyEntry extends Struct {
         readonly blsPublicKey: U8aFixed;
         readonly purgeAtEra: u32;
         readonly stash: AccountId32;
     }
 
-    /** @name PalletAttestationLedgerAttestorLedger (457) */
+    /** @name PalletAttestationLedgerAttestorLedger (463) */
     interface PalletAttestationLedgerAttestorLedger extends Struct {
         readonly stash: AccountId32;
         readonly totalStaked: Compact<u128>;
@@ -4350,13 +4543,13 @@ declare module '@polkadot/types/lookup' {
         readonly unlocking: Vec<PalletAttestationLedgerUnlockChunk>;
     }
 
-    /** @name PalletAttestationLedgerUnlockChunk (459) */
+    /** @name PalletAttestationLedgerUnlockChunk (465) */
     interface PalletAttestationLedgerUnlockChunk extends Struct {
         readonly value: Compact<u128>;
         readonly era: Compact<u32>;
     }
 
-    /** @name PalletAttestationClearOrRevertRemovedChainCleanupPhase (461) */
+    /** @name PalletAttestationClearOrRevertRemovedChainCleanupPhase (467) */
     interface PalletAttestationClearOrRevertRemovedChainCleanupPhase extends Enum {
         readonly isChillAttestors: boolean;
         readonly asChillAttestors: Option<Bytes>;
@@ -4376,13 +4569,13 @@ declare module '@polkadot/types/lookup' {
             | 'KickedAttestors';
     }
 
-    /** @name PalletAttestationClearOrRevertCheckpointPruningState (462) */
+    /** @name PalletAttestationClearOrRevertCheckpointPruningState (468) */
     interface PalletAttestationClearOrRevertCheckpointPruningState extends Struct {
         readonly stopHeight: u64;
         readonly nextPivot: u64;
     }
 
-    /** @name PalletAttestationError (463) */
+    /** @name PalletAttestationError (469) */
     interface PalletAttestationError extends Enum {
         readonly isAlreadyAttestor: boolean;
         readonly isAttestorListFull: boolean;
@@ -4535,7 +4728,7 @@ declare module '@polkadot/types/lookup' {
             | 'AttestorKicked';
     }
 
-    /** @name SupportedChainsPrimitivesSupportedChain (464) */
+    /** @name SupportedChainsPrimitivesSupportedChain (470) */
     interface SupportedChainsPrimitivesSupportedChain extends Struct {
         readonly chainId: u64;
         readonly chainName: Bytes;
@@ -4543,7 +4736,7 @@ declare module '@polkadot/types/lookup' {
         readonly maturityStrategy: Text;
     }
 
-    /** @name PalletSupportedChainsError (466) */
+    /** @name PalletSupportedChainsError (472) */
     interface PalletSupportedChainsError extends Enum {
         readonly isChainAlreadyRegistered: boolean;
         readonly isChainNotSupported: boolean;
@@ -4562,10 +4755,10 @@ declare module '@polkadot/types/lookup' {
             | 'TooManyChains';
     }
 
-    /** @name PalletRandomnessError (470) */
+    /** @name PalletRandomnessError (476) */
     type PalletRandomnessError = Null;
 
-    /** @name PalletMembershipError (472) */
+    /** @name PalletMembershipError (478) */
     interface PalletMembershipError extends Enum {
         readonly isAlreadyMember: boolean;
         readonly isNotMember: boolean;
@@ -4573,13 +4766,13 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'AlreadyMember' | 'NotMember' | 'TooManyMembers';
     }
 
-    /** @name PalletMigrationsError (473) */
+    /** @name PalletMigrationsError (479) */
     interface PalletMigrationsError extends Enum {
         readonly isOngoing: boolean;
         readonly type: 'Ongoing';
     }
 
-    /** @name PalletMultisigMultisig (475) */
+    /** @name PalletMultisigMultisig (481) */
     interface PalletMultisigMultisig extends Struct {
         readonly when: PalletMultisigTimepoint;
         readonly deposit: u128;
@@ -4587,7 +4780,7 @@ declare module '@polkadot/types/lookup' {
         readonly approvals: Vec<AccountId32>;
     }
 
-    /** @name PalletMultisigError (477) */
+    /** @name PalletMultisigError (483) */
     interface PalletMultisigError extends Enum {
         readonly isMinimumThreshold: boolean;
         readonly isAlreadyApproved: boolean;
@@ -4620,7 +4813,7 @@ declare module '@polkadot/types/lookup' {
             | 'AlreadyStored';
     }
 
-    /** @name PalletSafeModeError (478) */
+    /** @name PalletSafeModeError (484) */
     interface PalletSafeModeError extends Enum {
         readonly isEntered: boolean;
         readonly isExited: boolean;
@@ -4639,7 +4832,7 @@ declare module '@polkadot/types/lookup' {
             | 'CurrencyError';
     }
 
-    /** @name PalletTxPauseError (479) */
+    /** @name PalletTxPauseError (485) */
     interface PalletTxPauseError extends Enum {
         readonly isIsPaused: boolean;
         readonly isIsUnpaused: boolean;
@@ -4648,45 +4841,143 @@ declare module '@polkadot/types/lookup' {
         readonly type: 'IsPaused' | 'IsUnpaused' | 'Unpausable' | 'NotFound';
     }
 
-    /** @name Creditcoin3RuntimeCheckSender (484) */
+    /** @name PalletPreimageOldRequestStatus (488) */
+    interface PalletPreimageOldRequestStatus extends Enum {
+        readonly isUnrequested: boolean;
+        readonly asUnrequested: {
+            readonly deposit: ITuple<[AccountId32, u128]>;
+            readonly len: u32;
+        } & Struct;
+        readonly isRequested: boolean;
+        readonly asRequested: {
+            readonly deposit: Option<ITuple<[AccountId32, u128]>>;
+            readonly count: u32;
+            readonly len: Option<u32>;
+        } & Struct;
+        readonly type: 'Unrequested' | 'Requested';
+    }
+
+    /** @name PalletPreimageRequestStatus (490) */
+    interface PalletPreimageRequestStatus extends Enum {
+        readonly isUnrequested: boolean;
+        readonly asUnrequested: {
+            readonly ticket: ITuple<[AccountId32, u128]>;
+            readonly len: u32;
+        } & Struct;
+        readonly isRequested: boolean;
+        readonly asRequested: {
+            readonly maybeTicket: Option<ITuple<[AccountId32, u128]>>;
+            readonly count: u32;
+            readonly maybeLen: Option<u32>;
+        } & Struct;
+        readonly type: 'Unrequested' | 'Requested';
+    }
+
+    /** @name PalletPreimageError (495) */
+    interface PalletPreimageError extends Enum {
+        readonly isTooBig: boolean;
+        readonly isAlreadyNoted: boolean;
+        readonly isNotAuthorized: boolean;
+        readonly isNotNoted: boolean;
+        readonly isRequested: boolean;
+        readonly isNotRequested: boolean;
+        readonly isTooMany: boolean;
+        readonly isTooFew: boolean;
+        readonly type:
+            | 'TooBig'
+            | 'AlreadyNoted'
+            | 'NotAuthorized'
+            | 'NotNoted'
+            | 'Requested'
+            | 'NotRequested'
+            | 'TooMany'
+            | 'TooFew';
+    }
+
+    /** @name PalletSchedulerScheduled (498) */
+    interface PalletSchedulerScheduled extends Struct {
+        readonly maybeId: Option<U8aFixed>;
+        readonly priority: u8;
+        readonly call: FrameSupportPreimagesBounded;
+        readonly maybePeriodic: Option<ITuple<[u32, u32]>>;
+        readonly origin: Creditcoin3RuntimeOriginCaller;
+    }
+
+    /** @name FrameSupportPreimagesBounded (499) */
+    interface FrameSupportPreimagesBounded extends Enum {
+        readonly isLegacy: boolean;
+        readonly asLegacy: {
+            readonly hash_: H256;
+        } & Struct;
+        readonly isInline: boolean;
+        readonly asInline: Bytes;
+        readonly isLookup: boolean;
+        readonly asLookup: {
+            readonly hash_: H256;
+            readonly len: u32;
+        } & Struct;
+        readonly type: 'Legacy' | 'Inline' | 'Lookup';
+    }
+
+    /** @name SpRuntimeBlakeTwo256 (500) */
+    type SpRuntimeBlakeTwo256 = Null;
+
+    /** @name PalletSchedulerRetryConfig (503) */
+    interface PalletSchedulerRetryConfig extends Struct {
+        readonly totalRetries: u8;
+        readonly remaining: u8;
+        readonly period: u32;
+    }
+
+    /** @name PalletSchedulerError (504) */
+    interface PalletSchedulerError extends Enum {
+        readonly isFailedToSchedule: boolean;
+        readonly isNotFound: boolean;
+        readonly isTargetBlockNumberInPast: boolean;
+        readonly isRescheduleNoChange: boolean;
+        readonly isNamed: boolean;
+        readonly type: 'FailedToSchedule' | 'NotFound' | 'TargetBlockNumberInPast' | 'RescheduleNoChange' | 'Named';
+    }
+
+    /** @name Creditcoin3RuntimeCheckSender (507) */
     type Creditcoin3RuntimeCheckSender = Null;
 
-    /** @name FrameSystemExtensionsCheckSpecVersion (485) */
+    /** @name FrameSystemExtensionsCheckSpecVersion (508) */
     type FrameSystemExtensionsCheckSpecVersion = Null;
 
-    /** @name FrameSystemExtensionsCheckTxVersion (486) */
+    /** @name FrameSystemExtensionsCheckTxVersion (509) */
     type FrameSystemExtensionsCheckTxVersion = Null;
 
-    /** @name FrameSystemExtensionsCheckGenesis (487) */
+    /** @name FrameSystemExtensionsCheckGenesis (510) */
     type FrameSystemExtensionsCheckGenesis = Null;
 
-    /** @name FrameSystemExtensionsCheckNonce (490) */
+    /** @name FrameSystemExtensionsCheckNonce (513) */
     interface FrameSystemExtensionsCheckNonce extends Compact<u32> {}
 
-    /** @name FrameSystemExtensionsCheckWeight (491) */
+    /** @name FrameSystemExtensionsCheckWeight (514) */
     type FrameSystemExtensionsCheckWeight = Null;
 
-    /** @name PalletTransactionPaymentChargeTransactionPayment (492) */
+    /** @name PalletTransactionPaymentChargeTransactionPayment (515) */
     interface PalletTransactionPaymentChargeTransactionPayment extends Compact<u128> {}
 
-    /** @name FrameMetadataHashExtensionCheckMetadataHash (493) */
+    /** @name FrameMetadataHashExtensionCheckMetadataHash (516) */
     interface FrameMetadataHashExtensionCheckMetadataHash extends Struct {
         readonly mode: FrameMetadataHashExtensionMode;
     }
 
-    /** @name FrameMetadataHashExtensionMode (494) */
+    /** @name FrameMetadataHashExtensionMode (517) */
     interface FrameMetadataHashExtensionMode extends Enum {
         readonly isDisabled: boolean;
         readonly isEnabled: boolean;
         readonly type: 'Disabled' | 'Enabled';
     }
 
-    /** @name PalletAttestationExtensionsPrevalidateAttestationCommit (495) */
+    /** @name PalletAttestationExtensionsPrevalidateAttestationCommit (518) */
     type PalletAttestationExtensionsPrevalidateAttestationCommit = Null;
 
-    /** @name FrameSystemExtensionsWeightReclaim (496) */
+    /** @name FrameSystemExtensionsWeightReclaim (519) */
     type FrameSystemExtensionsWeightReclaim = Null;
 
-    /** @name Creditcoin3RuntimeRuntime (498) */
+    /** @name Creditcoin3RuntimeRuntime (521) */
     type Creditcoin3RuntimeRuntime = Null;
 } // declare module
