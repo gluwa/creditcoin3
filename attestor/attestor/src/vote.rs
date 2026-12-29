@@ -26,6 +26,9 @@ pub enum Gossip {
     Vote(Box<Vote>),
     /// Production starts over: every vote sent before this one may be for replaced blocks.
     Rebuilt,
+    /// Votes of a failed submission whose height has no local data right now (a rebuild cleared
+    /// it). They wait for it like votes that arrive early.
+    Held(Vec<Vote>),
 }
 
 /// Result of verifying a remote vote against the local AttestationData at the same height.

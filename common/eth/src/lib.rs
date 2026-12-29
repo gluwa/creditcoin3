@@ -1249,7 +1249,7 @@ const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Default bound on re-dialling the primary in [`Client::reconnect`].
 pub const DEFAULT_PRIMARY_DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Bound on re-dialling one fallback during [`Client::reconnect_with_deadline`]. Fallbacks are
+/// Longest re-dial of one fallback during [`Client::reconnect_with_deadline`]. Fallbacks are
 /// best-effort there; a slow one must not hold a repaired primary hostage.
 pub const FALLBACK_DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1588,8 +1588,8 @@ impl Client {
             .await
     }
 
-    /// Re-dial the primary under `primary_deadline`, then each fallback under its own
-    /// [`FALLBACK_DIAL_TIMEOUT`].
+    /// Re-dial the primary under `primary_deadline`, then each fallback under the same deadline or
+    /// [`FALLBACK_DIAL_TIMEOUT`], whichever is shorter.
     ///
     /// Success means the client can serve again: the primary came back, or at least one
     /// fallback is connected. A fallback that hangs or fails keeps its previous provider (if
@@ -1646,17 +1646,18 @@ impl Client {
         // Re-dial from the *configured* list, not from the providers currently held: a
         // fallback that was unreachable at startup (and therefore never became a provider) is
         // retried here instead of being lost for the life of the process.
+        let fallback_deadline = primary_deadline.min(FALLBACK_DIAL_TIMEOUT);
         let mut new_fallbacks = Vec::with_capacity(self.fallback_urls.len());
         for (idx, raw_url) in self.fallback_urls.iter().enumerate() {
             let previous = self
                 .fallback_providers
                 .iter()
                 .find(|fp| same_endpoint(raw_url, &fp.url));
-            let dialed = tokio::time::timeout(FALLBACK_DIAL_TIMEOUT, Self::init_rpc(raw_url))
+            let dialed = tokio::time::timeout(fallback_deadline, Self::init_rpc(raw_url))
                 .await
                 .map_err(|_| {
                     Error::ClientError(anyhow::anyhow!(
-                        "fallback dial timed out after {FALLBACK_DIAL_TIMEOUT:?}"
+                        "fallback dial timed out after {fallback_deadline:?}"
                     ))
                 })
                 .and_then(|r| r);

@@ -318,6 +318,14 @@ pub async fn run(
             // whenever the hint went stale-false (see `can_broadcast`).
             Some(message) = gossip_rx.recv() => match message {
                 crate::vote::Gossip::Rebuilt => outbox.clear(),
+                crate::vote::Gossip::Held(votes) => {
+                    let ready = hold_votes(&mut pending_votes, votes, |height| {
+                        shared.proof_cache.local_data(height).is_some()
+                    });
+                    for vote in ready {
+                        retry_pending_vote(&shared, vote).await;
+                    }
+                }
                 // Publish eagerly, but queue regardless of the result: Ok is not delivery (see
                 // the outbox comment above), so the vote stays until its height finalizes.
                 crate::vote::Gossip::Vote(vote) => {
@@ -613,6 +621,27 @@ type PendingVotes = std::collections::HashMap<
     attestor_primitives::Height,
     std::collections::HashMap<AttestorId, Vote>,
 >;
+
+/// Buffer the votes of a failed submission until their height has local data again. Votes whose
+/// local data is already back are returned for verification. A vote that arrived meanwhile keeps
+/// its attestor's slot: it is newer.
+fn hold_votes(
+    pending_votes: &mut PendingVotes,
+    votes: Vec<Vote>,
+    has_local_data: impl Fn(attestor_primitives::Height) -> bool,
+) -> Vec<Vote> {
+    let (ready, held): (Vec<_>, Vec<_>) = votes
+        .into_iter()
+        .partition(|vote| has_local_data(vote.height));
+    for vote in held {
+        pending_votes
+            .entry(vote.height)
+            .or_default()
+            .entry(vote.attestor.clone())
+            .or_insert(vote);
+    }
+    ready
+}
 
 /// Remove buffered heights at or below `produced_through`. Votes whose local data exists are
 /// returned for verification; the rest are stale/off-schedule and are dropped. Taking all ready
@@ -1840,7 +1869,7 @@ mod tests {
     }
 
     use super::{
-        apply_peer_registry, deny_decision, drain_pending_votes, ensure_local_peer_key,
+        apply_peer_registry, deny_decision, drain_pending_votes, ensure_local_peer_key, hold_votes,
         is_bufferable, note_attestor_peer, note_verified_vote_peer, update_peer_registry,
         PendingVotes,
     };
@@ -3180,6 +3209,33 @@ mod tests {
             vec![100, 120]
         );
         assert_eq!(pending.keys().copied().collect::<Vec<_>>(), vec![130]);
+    }
+
+    #[test]
+    fn held_votes_wait_for_the_rebuild_to_reach_their_height() {
+        let digest = |n| attestor_primitives::Digest::from([n; 32]);
+        let mut pending = PendingVotes::new();
+        let newer = Vote {
+            digest: digest(0xBB),
+            ..vote_at(110)
+        };
+        pending.entry(110).or_default().insert(att(1), newer);
+
+        // Nothing local yet: both are kept, and the newer vote keeps its slot.
+        let held = vec![vote_at(100), vote_at(110)];
+        assert!(hold_votes(&mut pending, held, |_| false).is_empty());
+        assert_eq!(pending[&110][&att(1)].digest, digest(0xBB));
+
+        // The rebuild announces the finalized height first; that must not drop them.
+        assert!(drain_pending_votes(&mut pending, 90, |_| false).is_empty());
+        let drained = drain_pending_votes(&mut pending, 100, |height| height == 100);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].height, 100);
+
+        // The data came back before the votes got here: verify them now.
+        let ready = hold_votes(&mut pending, vec![vote_at(100)], |_| true);
+        assert_eq!(ready.len(), 1);
+        assert!(!pending.contains_key(&100));
     }
 
     #[test]
