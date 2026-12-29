@@ -450,8 +450,7 @@ pub async fn run_proposer(
                         notices.clear_deferral();
                     }
                     Ok(Err(err)) => {
-                        // The whole chain: the outer context alone hides why a cycle failed.
-                        let err = format!("{err:#}");
+                        let err = cycle_error_text(&err);
                         tracing::warn!(%err, "attestor-set-update proposal cycle failed; will retry");
                         let rate_limited = eth::error_looks_rate_limited(&err);
                         pacer.after(rate_limited);
@@ -474,6 +473,12 @@ pub async fn run_proposer(
             }
         }
     }
+}
+
+/// The whole error chain, since the outer context alone hides why a cycle failed. A server can
+/// repeat its own URL, API key included, in its reply, so URLs in it are redacted.
+fn cycle_error_text(err: &anyhow::Error) -> String {
+    eth::redact_urls_in_text(&format!("{err:#}"))
 }
 
 #[cfg(test)]
@@ -559,6 +564,23 @@ mod tests {
             );
             assert!(!c.passes(active - 2, active), "active={active}");
         }
+    }
+
+    #[test]
+    fn a_server_repeating_its_url_does_not_put_the_key_in_the_log() {
+        let err = anyhow::anyhow!(
+            "error code -32005: rate limit for https://rpc.example/v2/a1b2c3d4e5f6a7b8c9d0?key=s3cret"
+        )
+        .context("read the attestor set");
+        let text = cycle_error_text(&err);
+        assert!(text.starts_with(
+            "read the attestor set: error code -32005: rate limit for https://rpc.example/"
+        ));
+        assert!(
+            !text.contains("a1b2c3d4") && !text.contains("s3cret"),
+            "{text}"
+        );
+        assert!(eth::error_looks_rate_limited(&text));
     }
 
     #[test]
