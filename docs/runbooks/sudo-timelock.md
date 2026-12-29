@@ -124,8 +124,9 @@ usually `sudo.sudo(<root call>)` with any root call. Common ones:
   A batch around `sudo.sudo` is refused.
 - The other sudo calls work too: `sudo.sudoUncheckedWeight`, `sudo.sudoAs` and `sudo.setKey`.
   Before moving the key, read the warning under [Replace a signer](#replace-a-signer).
-- `sudo.removeKey` is refused, so the key cannot be deleted by mistake. Deleting it would end root
-  calls and upgrades for good.
+- `sudo.removeKey` submitted directly is refused. Deleting the key would end root calls and
+  upgrades for good. Wrapped in another sudo call it still runs, as does any other root call that
+  clears the key, so check every call for it before signing.
 - Calls that are not in the sudo pallet are refused, apart from `scheduler.cancel`. To change P's
   delegates without the delay, use `sudo.sudoAs(P, proxy.addProxy(...))`.
 - Root calls run while safe mode is on, so a recovery can be done with the network stopped: enter
