@@ -1100,7 +1100,7 @@ pub enum ProxyFilter {
     // Stored on-chain by index: append new variants.
     /// Schedule any call at least [`SUDO_DELAY`] ahead, or cancel one.
     Timelock,
-    /// Use the sudo pallet in full, or cancel a scheduled call, without the delay.
+    /// Use the sudo pallet, except `remove_key`, or cancel a scheduled call, without the delay.
     Emergency,
 }
 
@@ -1136,11 +1136,13 @@ impl InstanceFilter<RuntimeCall> for ProxyFilter {
                 RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. }) => true,
                 _ => false,
             },
-            ProxyFilter::Emergency => matches!(
-                call,
-                RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. })
-                    | RuntimeCall::Sudo(_)
-            ),
+            ProxyFilter::Emergency => match call {
+                RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. }) => true,
+                // Guards against a slip, not an attacker: root can still clear the key.
+                RuntimeCall::Sudo(pallet_sudo::Call::remove_key {}) => false,
+                RuntimeCall::Sudo(_) => true,
+                _ => false,
+            },
         }
     }
 
@@ -4210,6 +4212,7 @@ mod sudo_timelock_tests {
                 |call| RuntimeCall::Utility(pallet_utility::Call::batch_all { calls: vec![call] });
             for call in [
                 batch(sudo(authorize_upgrade())),
+                RuntimeCall::Sudo(pallet_sudo::Call::remove_key {}),
                 schedule_after(0, sudo(root_only())),
                 schedule_after(SUDO_DELAY, sudo(root_only())),
                 RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {

@@ -10,7 +10,7 @@ Root calls go through two multisigs with the same five signers. Neither holds th
 The sudo key is a pure proxy account, called **P** below. It has no private key and can only be
 used through these two delegates. A scheduled call runs by itself when its time comes.
 
-The emergency path accepts every call of the sudo pallet. Four signers hold full root with no
+The emergency path accepts every call of the sudo pallet except `sudo.removeKey`. Four signers hold full root with no
 delay and no review window: the 72 hours only protect against three compromised keys, not four. The
 chain cannot tell an emergency from anything else, so signers must check that the call really
 cannot wait.
@@ -124,7 +124,8 @@ usually `sudo.sudo(<root call>)` with any root call. Common ones:
   A batch around `sudo.sudo` is refused.
 - The other sudo calls work too: `sudo.sudoUncheckedWeight`, `sudo.sudoAs` and `sudo.setKey`.
   Before moving the key, read the warning under [Replace a signer](#replace-a-signer).
-- **Never submit `sudo.removeKey`.** It deletes the sudo key for good: no root calls, no upgrades.
+- `sudo.removeKey` is refused, so the key cannot be deleted by mistake. Deleting it would end root
+  calls and upgrades for good.
 - Calls that are not in the sudo pallet are refused, apart from `scheduler.cancel`. To change P's
   delegates without the delay, use `sudo.sudoAs(P, proxy.addProxy(...))`.
 - Root calls run while safe mode is on, so a recovery can be done with the network stopped: enter
