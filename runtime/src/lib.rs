@@ -1025,8 +1025,8 @@ impl pallet_proxy::Config for Runtime {
 ///
 /// The sudo key is meant to be a pure proxy account with two delegates and no others: a multisig
 /// with [`ProxyFilter::Timelock`], which can only schedule calls this far ahead, and a
-/// higher-threshold one with [`ProxyFilter::Emergency`], which skips the wait for a short list of
-/// calls. The scheduler runs a call as the account that scheduled it, so `Sudo::sudo` works there.
+/// higher-threshold one with [`ProxyFilter::Emergency`], which uses the sudo pallet without the
+/// wait. The scheduler runs a call as the account that scheduled it, so `Sudo::sudo` works there.
 pub const SUDO_DELAY: BlockNumber = 3 * DAYS;
 
 /// The current sudo key, as a member set for `EnsureSignedBy`.
@@ -1100,7 +1100,7 @@ pub enum ProxyFilter {
     // Stored on-chain by index: append new variants.
     /// Schedule any call at least [`SUDO_DELAY`] ahead, or cancel one.
     Timelock,
-    /// Authorize an upgrade, run maintenance mode or cancel a scheduled call, without the delay.
+    /// Use the sudo pallet in full, or cancel a scheduled call, without the delay.
     Emergency,
 }
 
@@ -1136,24 +1136,11 @@ impl InstanceFilter<RuntimeCall> for ProxyFilter {
                 RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. }) => true,
                 _ => false,
             },
-            ProxyFilter::Emergency => match call {
-                RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. }) => true,
-                // Sudo dispatches as root, which no filter applies to: check the inner call here.
-                RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) => matches!(
-                    **call,
-                    RuntimeCall::System(frame_system::Call::authorize_upgrade { .. })
-                        | RuntimeCall::SafeMode(
-                            pallet_safe_mode::Call::force_enter { .. }
-                                | pallet_safe_mode::Call::force_extend { .. }
-                                | pallet_safe_mode::Call::force_exit { .. }
-                        )
-                        | RuntimeCall::TxPause(
-                            pallet_tx_pause::Call::pause { .. }
-                                | pallet_tx_pause::Call::unpause { .. }
-                        )
-                ),
-                _ => false,
-            },
+            ProxyFilter::Emergency => matches!(
+                call,
+                RuntimeCall::Scheduler(pallet_scheduler::Call::cancel { .. })
+                    | RuntimeCall::Sudo(_)
+            ),
         }
     }
 
@@ -4186,7 +4173,7 @@ mod sudo_timelock_tests {
     }
 
     #[test]
-    fn the_emergency_path_is_limited_to_upgrades_and_maintenance() {
+    fn the_emergency_path_runs_any_sudo_call_at_once() {
         let (mut ext, pure) = new_test_ext();
         ext.execute_with(|| {
             let name = || {
@@ -4202,6 +4189,15 @@ mod sudo_timelock_tests {
                 RuntimeCall::TxPause(pallet_tx_pause::Call::pause { full_name: name() }),
                 RuntimeCall::TxPause(pallet_tx_pause::Call::unpause { ident: name() }),
                 authorize_upgrade(),
+                root_only(),
+                RuntimeCall::Utility(pallet_utility::Call::batch_all {
+                    calls: vec![authorize_upgrade()],
+                }),
+                RuntimeCall::Balances(pallet_balances::Call::force_transfer {
+                    source: outsider().into(),
+                    dest: council().into(),
+                    value: CTC,
+                }),
             ] {
                 System::reset_events();
                 assert_ok!(via_proxy(&emergency(), &pure, sudo(call.clone())));
@@ -4213,21 +4209,7 @@ mod sudo_timelock_tests {
             let batch =
                 |call| RuntimeCall::Utility(pallet_utility::Call::batch_all { calls: vec![call] });
             for call in [
-                sudo(root_only()),
-                sudo(batch(authorize_upgrade())),
                 batch(sudo(authorize_upgrade())),
-                sudo(RuntimeCall::System(
-                    frame_system::Call::authorize_upgrade_without_checks {
-                        code_hash: H256::zero(),
-                    },
-                )),
-                RuntimeCall::Sudo(pallet_sudo::Call::set_key {
-                    new: emergency().into(),
-                }),
-                RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight {
-                    call: Box::new(authorize_upgrade()),
-                    weight: Default::default(),
-                }),
                 schedule_after(0, sudo(root_only())),
                 schedule_after(SUDO_DELAY, sudo(root_only())),
                 RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {
@@ -4242,6 +4224,26 @@ mod sudo_timelock_tests {
                     "{call:?}"
                 );
             }
+
+            // The rest of the sudo pallet, the key itself included.
+            for call in [
+                pallet_sudo::Call::sudo_unchecked_weight {
+                    call: Box::new(authorize_upgrade()),
+                    weight: Default::default(),
+                },
+                pallet_sudo::Call::sudo_as {
+                    who: outsider().into(),
+                    call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+                        remark: vec![],
+                    })),
+                },
+                pallet_sudo::Call::set_key {
+                    new: emergency().into(),
+                },
+            ] {
+                assert_ok!(via_proxy(&emergency(), &pure, RuntimeCall::Sudo(call)));
+            }
+            assert_eq!(pallet_sudo::Key::<Runtime>::get(), Some(emergency()));
         });
     }
 

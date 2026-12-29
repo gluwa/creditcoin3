@@ -5,15 +5,15 @@ Root calls go through two multisigs with the same five signers. Neither holds th
 | Path | Signers | Proxy type | What it can do |
 | --- | --- | --- | --- |
 | Regular | 3 of 5 | `Timelock` | Schedule any call at least 72 hours ahead, or cancel a scheduled one |
-| Emergency | 4 of 5 | `Emergency` | Run a short list of calls immediately, or cancel a scheduled one |
+| Emergency | 4 of 5 | `Emergency` | Run any sudo call immediately, or cancel a scheduled one |
 
 The sudo key is a pure proxy account, called **P** below. It has no private key and can only be
 used through these two delegates. A scheduled call runs by itself when its time comes.
 
-The emergency list is `system.authorizeUpgrade`, `safeMode.forceEnter`, `forceExtend` and
-`forceExit`, and `txPause.pause` and `unpause`. The chain cannot tell a security fix from any other
-upgrade, so signers must check that an emergency upgrade really is one. Four signers who can
-authorize any upgrade effectively hold full root.
+The emergency path accepts every call of the sudo pallet. Four signers hold full root with no
+delay and no review window: the 72 hours only protect against three compromised keys, not four. The
+chain cannot tell an emergency from anything else, so signers must check that the call really
+cannot wait.
 
 The delay is counted in blocks (`SUDO_DELAY`), so missed blocks make it longer, never shorter:
 
@@ -106,7 +106,8 @@ if the upgrade changed how that call is encoded, cancel it and schedule it again
 
 ## Use the emergency path
 
-Collect 4 of 5 approvals with proxy type `Emergency`. There is no delay. The inner calls are:
+Collect 4 of 5 approvals with proxy type `Emergency`. There is no delay. The inner call is
+usually `sudo.sudo(<root call>)` with any root call. Common ones:
 
 | Goal | Inner call |
 | --- | --- |
@@ -116,8 +117,18 @@ Collect 4 of 5 approvals with proxy type `Emergency`. There is no delay. The inn
 | Resume user transactions | `sudo.sudo(safeMode.forceExit())` |
 | Block one call | `sudo.sudo(txPause.pause([pallet, call]))` |
 | Unblock it | `sudo.sudo(txPause.unpause([pallet, call]))` |
+| Move funds back | `sudo.sudo(balances.forceTransfer(source, dest, value))` |
+| Write storage | `sudo.sudo(system.setStorage(items))` |
 
-- Submit one call at a time. Batches are refused.
+- To run several root calls at once, put the batch inside: `sudo.sudo(utility.batchAll([...]))`.
+  A batch around `sudo.sudo` is refused.
+- The other sudo calls work too: `sudo.sudoUncheckedWeight`, `sudo.sudoAs` and `sudo.setKey`.
+  Before moving the key, read the warning under [Replace a signer](#replace-a-signer).
+- **Never submit `sudo.removeKey`.** It deletes the sudo key for good: no root calls, no upgrades.
+- Calls that are not in the sudo pallet are refused, apart from `scheduler.cancel`. To change P's
+  delegates without the delay, use `sudo.sudoAs(P, proxy.addProxy(...))`.
+- Root calls run while safe mode is on, so a recovery can be done with the network stopped: enter
+  safe mode, run the calls, then `forceExit`.
 - For an upgrade, continue from step 3 of [Upgrade the runtime](#upgrade-the-runtime).
 - Safe mode ends by itself after about one day unless extended. A pause stays until it is lifted.
 - A single maintenance operator can also enter safe mode or pause a call, which is faster than
@@ -201,7 +212,7 @@ The outer transaction succeeds even when the call inside it fails, so watch thes
 
 | Error | Likely cause |
 | --- | --- |
-| `system.CallFiltered` | The call is not allowed on that path: a delay that is too short, a batch, or a root call sent directly. |
+| `system.CallFiltered` | The call is not allowed on that path: a delay that is too short, a batch around `sudo.sudo`, or a call outside the sudo pallet. |
 | `proxy.NotProxy` | Wrong proxy type for this multisig, wrong threshold or wrong signer set. |
 | `BadOrigin` from the scheduler | The account is not the current sudo key. |
 | `multisig.NoTimepoint` or `WrongTimepoint` | Use the timepoint of the operation that is already open. |
