@@ -241,7 +241,10 @@ async fn handle_submission_result(
         votes,
     } = submission;
     let unlock_if_unfinalized = should_unlock_if_unfinalized(&outcome);
-    let already_waited = matches!(outcome, Outcome::SlotNeverFreed);
+    let finality_wait = match outcome {
+        Outcome::RetryWindowClosed => LATE_COMMIT_GRACE,
+        _ => common::constants::ATTESTATION_TIMEOUT,
+    };
     // Set whenever we clear the validation lock for `height` below. Drives the held-vote
     // re-injection at the end: `mark_valid` deleted this height's fork at submit time, so an
     // unlocked height needs its votes back to reform the quorum (gossip won't redeliver them).
@@ -323,7 +326,7 @@ async fn handle_submission_result(
         Outcome::Finalized => {
             tracing::info!(height, "✅ finalized externally");
         }
-        Outcome::Unresolved | Outcome::SlotNeverFreed => {
+        Outcome::Unresolved | Outcome::RetryWindowClosed => {
             // Debug, not warn: every path that produces `Unresolved` already logs its own cause
             // at the appropriate level (bad-sig, exhausted retry window and watch timeout all
             // warn in `submit_one`; the benign txpool races log at info). Reaching here says
@@ -339,11 +342,14 @@ async fn handle_submission_result(
         }
     }
 
-    // Wait briefly for this height to finalize on chain before pulling the next stash. The
-    // retry window already covered that wait when the slot never freed.
-    if !already_waited {
-        wait_finalized(shared, height).await;
-    }
+    // Wait briefly for this height to finalize on chain before pulling the next stash.
+    wait_finalized(
+        &shared.token,
+        shared.latest_finalized_rx.clone(),
+        height,
+        finality_wait,
+    )
+    .await;
 
     // Unresolved/invalid outcome (timeout, txpool rejection, chilled skip, rpc failure): if the
     // height *still* hasn't finalized after the bounded wait, clear the local validation lock.
@@ -787,8 +793,9 @@ enum Outcome {
     /// the height if it still hasn't finalized after the bounded wait, so future votes and
     /// quorums aren't rejected forever behind a stale validation lock.
     Unresolved,
-    /// Another commit held the txpool slot for the whole retry window.
-    SlotNeverFreed,
+    /// The retry window ran out before the txpool took our commit. Like `Unresolved`, but most of
+    /// the wait for the height to finalize is already behind us.
+    RetryWindowClosed,
 }
 
 /// Max times the submitter will re-inject a single height's held votes after an unlock before
@@ -1000,7 +1007,7 @@ fn should_unlock_if_unfinalized(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Unresolved
-            | Outcome::SlotNeverFreed
+            | Outcome::RetryWindowClosed
             | Outcome::Eligible {
                 result: Err(subxt::Error::Transaction(
                     subxt::error::TransactionError::Invalid(_)
@@ -1084,7 +1091,7 @@ fn spawn_submission(
             OutcomeInternal::Eligible(result) => Outcome::Eligible { result },
             OutcomeInternal::Finalized => Outcome::Finalized,
             OutcomeInternal::Unresolved => Outcome::Unresolved,
-            OutcomeInternal::SlotNeverFreed => Outcome::SlotNeverFreed,
+            OutcomeInternal::RetryWindowClosed => Outcome::RetryWindowClosed,
         };
         Submission {
             height,
@@ -1106,7 +1113,7 @@ enum OutcomeInternal {
     Eligible(Result<subxt::blocks::ExtrinsicEvents<subxt::SubstrateConfig>, subxt::Error>),
     Finalized,
     Unresolved,
-    SlotNeverFreed,
+    RetryWindowClosed,
 }
 
 async fn submit_one(
@@ -1218,12 +1225,22 @@ async fn submit_one(
             };
             let fresh =
                 tokio::time::timeout_at(submit_deadline, revalidate_votes(shared, quorum)).await;
-            let Ok(Some(fresh)) = fresh else {
-                tracing::info!(
-                    height,
-                    "🗑️ quorum went stale before the retry, not resubmitting"
-                );
-                return OutcomeInternal::Unresolved;
+            let fresh = match fresh {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => {
+                    tracing::info!(
+                        height,
+                        "🗑️ quorum went stale before the retry, not resubmitting"
+                    );
+                    return OutcomeInternal::Unresolved;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        height,
+                        "⏰ retry window closed while re-checking the quorum"
+                    );
+                    return OutcomeInternal::RetryWindowClosed;
+                }
             };
             agg = fresh;
             if !*shared.can_attest_rx.borrow() {
@@ -1346,7 +1363,7 @@ async fn submit_one(
                         "⏰ submit retry window exhausted without txpool acceptance — \
                          releasing the pipeline (height unlocked for a later quorum)"
                     );
-                    return OutcomeInternal::Unresolved;
+                    return OutcomeInternal::RetryWindowClosed;
                 }
             }
         }
@@ -1417,7 +1434,7 @@ async fn wait_for_slot(
         }
         () = tokio::time::sleep_until(deadline) => {
             tracing::warn!(height, "⏰ txpool slot still taken at the end of the retry window");
-            Some(OutcomeInternal::SlotNeverFreed)
+            Some(OutcomeInternal::RetryWindowClosed)
         }
         () = tokio::time::sleep(pause) => None,
     }
@@ -1463,8 +1480,17 @@ async fn reconnect(shared: &Arc<Shared>) -> Result<(), ()> {
     }
 }
 
-async fn wait_finalized(shared: &Arc<Shared>, height: Height) {
-    let mut rx = shared.latest_finalized_rx.clone();
+/// How long to still wait for `height` once the retry window has closed: a commit included right
+/// at its end needs about two blocks (~15 s each in production) to finalize.
+const LATE_COMMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait up to `wait` for `height` to finalize, or for shutdown.
+async fn wait_finalized(
+    token: &tokio_util::sync::CancellationToken,
+    mut rx: tokio::sync::watch::Receiver<Option<AttestationInfo>>,
+    height: Height,
+    wait: std::time::Duration,
+) {
     if rx
         .borrow()
         .map(|info| info.height >= height)
@@ -1472,10 +1498,10 @@ async fn wait_finalized(shared: &Arc<Shared>, height: Height) {
     {
         return;
     }
-    let deadline = tokio::time::Instant::now() + common::constants::ATTESTATION_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + wait;
     loop {
         tokio::select! {
-            _ = shared.token.cancelled() => return,
+            _ = token.cancelled() => return,
             _ = tokio::time::sleep_until(deadline) => {
                 tracing::info!(height, "🏃 finalization timed out");
                 return;
@@ -1499,10 +1525,10 @@ mod tests {
 
     use super::{
         carry_heads, cleanup_marker, quorum_anchor, should_unlock_if_unfinalized,
-        take_reinject_budget, validate_proof_chain, wait_for_slot, wait_out_cleanup,
-        AttestationInfo, Outcome, OutcomeInternal, Preemptable, QueueHeads,
-        CLEANUP_NO_PROGRESS_TIMEOUT, CLEANUP_POLL_INTERVAL, MAX_REINJECTS_PER_HEIGHT,
-        SUBMISSION_BROADCAST, SUBMISSION_PENDING,
+        take_reinject_budget, validate_proof_chain, wait_finalized, wait_for_slot,
+        wait_out_cleanup, AttestationInfo, Outcome, OutcomeInternal, Preemptable, QueueHeads,
+        CLEANUP_NO_PROGRESS_TIMEOUT, CLEANUP_POLL_INTERVAL, LATE_COMMIT_GRACE,
+        MAX_REINJECTS_PER_HEIGHT, SUBMISSION_BROADCAST, SUBMISSION_PENDING,
     };
     use crate::proof_cache::CachedProof;
 
@@ -1607,7 +1633,7 @@ mod tests {
 
         assert!(matches!(
             wait(tokio::time::Instant::now()).await,
-            Some(OutcomeInternal::SlotNeverFreed)
+            Some(OutcomeInternal::RetryWindowClosed)
         ));
 
         tx.send_replace(landed(7));
@@ -1621,6 +1647,31 @@ mod tests {
             wait(deadline).await,
             Some(OutcomeInternal::Unresolved)
         ));
+    }
+
+    // A commit that lands just after the retry window closed is still seen; one that never lands
+    // costs only the grace.
+    #[tokio::test(start_paused = true)]
+    async fn wait_finalized_sees_a_late_commit_and_gives_up_after_the_grace() {
+        let token = tokio_util::sync::CancellationToken::new();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let start = tokio::time::Instant::now();
+        let lands_after = LATE_COMMIT_GRACE / 2;
+        tokio::join!(
+            wait_finalized(&token, rx.clone(), 7, LATE_COMMIT_GRACE),
+            async {
+                tokio::time::sleep(lands_after).await;
+                tx.send_replace(Some(AttestationInfo {
+                    height: 7,
+                    digest: Digest::zero(),
+                }));
+            }
+        );
+        assert_eq!(start.elapsed(), lands_after);
+
+        let start = tokio::time::Instant::now();
+        wait_finalized(&token, rx, 8, LATE_COMMIT_GRACE).await;
+        assert_eq!(start.elapsed(), LATE_COMMIT_GRACE);
     }
 
     // A long cleanup that keeps moving is waited out however long it takes.
