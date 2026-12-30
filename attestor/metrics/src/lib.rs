@@ -395,6 +395,7 @@ impl Metrics {
             labels::FailedState::UnknownAttestorVotes,
             labels::FailedState::NonMemberMessageVotes,
             labels::FailedState::NonMemberMessageVoteFlood,
+            labels::FailedState::UnverifiedMessageVotes,
         ] {
             drop(
                 metrics
@@ -724,6 +725,17 @@ impl Metrics {
             .inc();
     }
 
+    /// Count a message vote dropped because it cannot be counted as signed: a non-canonical
+    /// signature encoding, or a signer that does not match under our domain.
+    pub fn increase_unverified_message_vote_count(&self) {
+        self.0
+            .metrics_error
+            .get_or_create(&labels::LabelFailedState {
+                failed_state: labels::FailedState::UnverifiedMessageVotes,
+            })
+            .inc();
+    }
+
     /// Count a peer disconnected for relaying more non-member message votes than its budget.
     pub fn increase_non_member_message_vote_flood_count(&self) {
         self.0
@@ -872,6 +884,8 @@ mod labels {
         NonMemberMessageVotes,
         /// A peer disconnected for relaying more non-member message votes than its budget.
         NonMemberMessageVoteFlood,
+        /// A message vote dropped because it cannot be counted as signed.
+        UnverifiedMessageVotes,
     }
 
     #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -969,5 +983,15 @@ mod tests {
         let encoded = metrics.encode();
         assert!(encoded.contains(&format!("{dropped} 2\n")), "{encoded}");
         assert!(encoded.contains(&format!("{flood} 1\n")), "{encoded}");
+    }
+
+    #[test]
+    fn unverified_message_votes_start_at_zero_and_count() {
+        let metrics = metrics();
+        let series = "failed_states_total{failed_state=\"UnverifiedMessageVotes\"}";
+        assert!(metrics.encode().contains(&format!("{series} 0\n")));
+        metrics.increase_unverified_message_vote_count();
+        let encoded = metrics.encode();
+        assert!(encoded.contains(&format!("{series} 1\n")), "{encoded}");
     }
 }

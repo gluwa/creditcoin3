@@ -30,7 +30,7 @@ use crate::shared::Shared;
 use crate::tasks::write_ability::reobservation::{
     CooldownMap, QueuePush, ReobsKey, ReobsQueue, REOBS_FAILURE_INTERVAL,
 };
-use crate::tasks::write_ability::{ingest, pending};
+use crate::tasks::write_ability::{ingest, pending, signing};
 use crate::vote::{verify_vote, VerifyResult};
 
 /// Consecutive failed pings on a single connection before we reap it.
@@ -79,6 +79,7 @@ const NON_MEMBER_VOTE_TRACKED_PEERS: usize = 1024;
 /// Per-neighbour token bucket for gossiped message votes whose signer is outside our attestor-set
 /// view. Such a vote is ignored, not rejected (our view may lag the chain), so gossipsub scoring
 /// never sees it; this budget is what stops an unregistered peer from sending them without limit.
+/// A second instance is the per-peer allowance for signer mismatches (see [`mismatch_verdict`]).
 /// A peer keeps its spent budget across a disconnect, so reconnecting does not buy a new burst.
 #[derive(Default)]
 struct NonMemberVoteBudget(std::collections::HashMap<libp2p::PeerId, PeerVoteBudget>);
@@ -419,6 +420,7 @@ pub async fn run(
     let mut reobs_admission = ReobsAdmission::new(Instant::now());
     // Per-neighbour budget for message votes from signers outside our attestor-set view.
     let mut non_member_votes = NonMemberVoteBudget::default();
+    let mut mismatched_votes = NonMemberVoteBudget::default();
 
     let mut local_produced_rx = shared.local_produced_rx.clone();
     let mut latest_finalized_rx = shared.latest_finalized_rx.clone();
@@ -570,6 +572,7 @@ pub async fn run(
                     &mut peers_by_attestor,
                     &mut reobs_admission,
                     &mut non_member_votes,
+                    &mut mismatched_votes,
                     &peer_registry,
                     event,
                 ).await;
@@ -982,6 +985,7 @@ async fn handle_swarm(
     peers_by_attestor: &mut Vec<(AttestorId, libp2p::PeerId)>,
     reobs_admission: &mut ReobsAdmission,
     non_member_votes: &mut NonMemberVoteBudget,
+    mismatched_votes: &mut NonMemberVoteBudget,
     peer_registry: &crate::peer_registry::Registry,
     event: libp2p::swarm::SwarmEvent<behavior::P2PBehaviorEvent>,
 ) {
@@ -1074,10 +1078,10 @@ async fn handle_swarm(
             let is_message_vote = mv_topic.is_some_and(|t| message.topic == t.hash());
             let is_reobs = reobs_topic.is_some_and(|t| message.topic == t.hash());
             let is_set_update = set_update_topic.is_some_and(|t| message.topic == t.hash());
-            let mut non_member = false;
-            let decision = if is_message_vote {
-                let (decision, from_non_member) = handle_message_vote(shared, &message.data);
-                non_member = from_non_member;
+            let mut charge = VoteCharge::None;
+            let mut decision = if is_message_vote {
+                let (decision, vote_charge) = handle_message_vote(shared, &message.data);
+                charge = vote_charge;
                 decision
             } else if is_reobs {
                 handle_reobservation_request(
@@ -1096,7 +1100,14 @@ async fn handle_swarm(
                 // SCALE blob (a bounded attestor set + one signature + chain id + nonce), so anything
                 // past `MAX_SET_UPDATE_FRAME_BYTES` is not a real vote — `Ignore` it (no propagation,
                 // no peer penalty). Legitimately-sized frames still `Accept` and relay (bugbot).
-                if message.data.len() > MAX_SET_UPDATE_FRAME_BYTES {
+                //
+                // A frame that does decode but carries a non-canonical signature encoding is also
+                // Ignored: the relayer and the destination accept only the canonical one, and a
+                // re-encoded copy relayed ahead of it must not take its signer's place.
+                if message.data.len() > MAX_SET_UPDATE_FRAME_BYTES
+                    || SetUpdateVote::decode_bytes(&message.data)
+                        .is_ok_and(|vote| !signing::is_canonical(&vote.signature))
+                {
                     libp2p::gossipsub::MessageAcceptance::Ignore
                 } else {
                     libp2p::gossipsub::MessageAcceptance::Accept
@@ -1137,6 +1148,12 @@ async fn handle_swarm(
                     }
                 }
             };
+            if charge == VoteCharge::SignerMismatch {
+                decision = mismatch_verdict(mismatched_votes, propagation_source, Instant::now());
+                if matches!(decision, libp2p::gossipsub::MessageAcceptance::Reject) {
+                    shared.metrics.increase_invalid_gossipsub_count();
+                }
+            }
             if let Err(err) = swarm
                 .behaviour_mut()
                 .gossipsub
@@ -1144,7 +1161,7 @@ async fn handle_swarm(
             {
                 tracing::warn!(%message_id, %err, "gossipsub validation-result report failed");
             }
-            if non_member
+            if charge == VoteCharge::NonMember
                 && charge_non_member_vote(
                     swarm,
                     non_member_votes,
@@ -1736,14 +1753,41 @@ enum Acceptance {
 /// Validate + count an incoming message vote (write-ability), mapping the result to a gossipsub
 /// acceptance. Delegates the real work to [`ingest::validate_and_count`]; we only translate the
 /// decision and surface a reached-threshold milestone.
+/// What a gossiped message vote costs the neighbour that relayed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoteCharge {
+    None,
+    /// Charged to [`NonMemberVoteBudget`]; unreserved peers are evicted once it is spent.
+    NonMember,
+    /// Charged to the mismatch allowance; past it the vote is Rejected (see [`mismatch_verdict`]).
+    SignerMismatch,
+}
+
+/// The verdict on a message vote whose signature does not recover to its advertised signer. The
+/// vote carries no domain, so a node whose view of the destination validator differs from ours
+/// produces exactly these: Ignore them up to each peer's allowance, which covers such a window,
+/// and Reject beyond it so gossipsub scoring penalizes the relay as before. Reserved peers are not
+/// exempt: each of these costs a signature recovery on the swarm task.
+fn mismatch_verdict(
+    allowance: &mut NonMemberVoteBudget,
+    peer: libp2p::PeerId,
+    now: Instant,
+) -> libp2p::gossipsub::MessageAcceptance {
+    if allowance.spend(peer, now) {
+        libp2p::gossipsub::MessageAcceptance::Ignore
+    } else {
+        libp2p::gossipsub::MessageAcceptance::Reject
+    }
+}
+
 fn handle_message_vote(
     shared: &Arc<Shared>,
     bytes: &[u8],
-) -> (libp2p::gossipsub::MessageAcceptance, bool) {
+) -> (libp2p::gossipsub::MessageAcceptance, VoteCharge) {
     use libp2p::gossipsub::MessageAcceptance;
     let Some(state) = &shared.message_votes else {
         // Topic isn't subscribed when disabled, so this is unreachable in practice.
-        return (MessageAcceptance::Ignore, false);
+        return (MessageAcceptance::Ignore, VoteCharge::None);
     };
     let decision = match ingest::validate_and_count(state, shared.chain_key, bytes) {
         ingest::Acceptance::Accept {
@@ -1759,14 +1803,24 @@ fn handle_message_vote(
         ingest::Acceptance::Ignore => MessageAcceptance::Ignore,
         ingest::Acceptance::NonMember => {
             shared.metrics.increase_non_member_message_vote_count();
-            return (MessageAcceptance::Ignore, true);
+            return (MessageAcceptance::Ignore, VoteCharge::NonMember);
+        }
+        // Not charged: deciding it costs a byte comparison, and nodes without the check relay
+        // these in good faith.
+        ingest::Acceptance::NonCanonical => {
+            shared.metrics.increase_unverified_message_vote_count();
+            MessageAcceptance::Ignore
+        }
+        ingest::Acceptance::SignerMismatch => {
+            shared.metrics.increase_unverified_message_vote_count();
+            return (MessageAcceptance::Ignore, VoteCharge::SignerMismatch);
         }
         ingest::Acceptance::Reject => {
             shared.metrics.increase_invalid_gossipsub_count();
             MessageAcceptance::Reject
         }
     };
-    (decision, false)
+    (decision, VoteCharge::None)
 }
 
 /// Charges a message vote from a non-member signer to the neighbour that relayed it, and evicts
@@ -3686,6 +3740,29 @@ mod tests {
                     .map(|e| e.node.value.iter().cloned().collect())
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn signer_mismatches_are_ignored_within_the_allowance_then_rejected() {
+        use libp2p::gossipsub::MessageAcceptance;
+        let (peer, other) = (libp2p::PeerId::random(), libp2p::PeerId::random());
+        let t0 = std::time::Instant::now();
+        let mut allowance = super::NonMemberVoteBudget::default();
+        for _ in 0..super::NON_MEMBER_VOTE_BURST as usize {
+            assert!(matches!(
+                super::mismatch_verdict(&mut allowance, peer, t0),
+                MessageAcceptance::Ignore
+            ));
+        }
+        // Past the allowance gossipsub scoring takes over, for any peer.
+        assert!(matches!(
+            super::mismatch_verdict(&mut allowance, peer, t0),
+            MessageAcceptance::Reject
+        ));
+        assert!(matches!(
+            super::mismatch_verdict(&mut allowance, other, t0),
+            MessageAcceptance::Ignore
+        ));
     }
 
     #[test]
