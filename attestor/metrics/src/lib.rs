@@ -48,11 +48,11 @@ struct Store {
     /// - _CPU usage_ (via [`global_cpu_usage`])
     /// - _RAM usage_ (via [`used_memory`])
     ///
-    /// See [`update_hardware`] for implementation details.
+    /// Sampled in the background by [`HardwareSampler`] and published with [`set_hardware`].
     ///
     /// [`global_cpu_usage`]: sysinfo::System::global_cpu_usage
     /// [`used_memory`]: sysinfo::System::used_memory
-    /// [`update_hardware`]: Self::update_hardware
+    /// [`set_hardware`]: Metrics::set_hardware
     pub metrics_hardware: prometheus_client::metrics::family::Family<
         labels::LabelHardware,
         prometheus_client::metrics::gauge::Gauge<f64, std::sync::atomic::AtomicU64>,
@@ -414,58 +414,20 @@ impl Metrics {
         buffer
     }
 
-    pub async fn update_hardware(&self) {
-        if let Ok(pid) = sysinfo::get_current_pid() {
-            // We initialize a new hardware interface on each call to avoid having to acquire a
-            // blocking lock on a global resource due to mutable requirements on
-            // `refresh_specifics`.
-            let specifics = sysinfo::RefreshKind::nothing()
-                .with_cpu(sysinfo::CpuRefreshKind::nothing().with_cpu_usage())
-                .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram())
-                .with_processes(
-                    sysinfo::ProcessRefreshKind::nothing()
-                        .with_cpu()
-                        .with_memory(),
-                );
-            let mut sys = sysinfo::System::new_with_specifics(specifics);
-
-            // NOTE: CPU USAGE
-            //
-            // From the sysinfo docs: "Please note that the result [of calling global_cpu_usage]
-            // will very likely be inaccurate at the first call. You need to call
-            // [refresh_cpu_usage] at least twice (with a bit of time between each call, like 200
-            // ms, take a look at MINIMUM_CPU_UPDATE_INTERVAL for more information) to get accurate
-            // value as it uses previous results to compute the next value."
-            tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
-            sys.refresh_specifics(specifics);
-
-            // NOTE: METRICS
-            //
-            // Methods like `global_cpu_usage` target system-wide hardware metrics -we need to make
-            // sure we retrieve hardware data for the current process only.
-            if let Some(process) = sys.process(pid) {
-                let cpu_process = process.cpu_usage() as f64;
-                let cpu_count = sys.cpus().len() as f64;
-                let usage_cpu = cpu_process / cpu_count;
-
-                let memory_process = process.memory() as f64;
-                let memory_total = sys.total_memory() as f64;
-                let usage_memory = (memory_process / memory_total) * 100.0;
-
-                self.0
-                    .metrics_hardware
-                    .get_or_create(&labels::LabelHardware {
-                        hardware: labels::Hardware::Cpu,
-                    })
-                    .set(usage_cpu);
-                self.0
-                    .metrics_hardware
-                    .get_or_create(&labels::LabelHardware {
-                        hardware: labels::Hardware::Memory,
-                    })
-                    .set(usage_memory);
-            }
-        };
+    /// Publish a [`HardwareSample`]. Cheap: the sampling itself happens off the request path.
+    pub fn set_hardware(&self, sample: HardwareSample) {
+        self.0
+            .metrics_hardware
+            .get_or_create(&labels::LabelHardware {
+                hardware: labels::Hardware::Cpu,
+            })
+            .set(sample.cpu_percent);
+        self.0
+            .metrics_hardware
+            .get_or_create(&labels::LabelHardware {
+                hardware: labels::Hardware::Memory,
+            })
+            .set(sample.memory_percent);
     }
 
     pub fn set_attestation_local(&self, height: attestor_primitives::Height) {
@@ -813,6 +775,67 @@ mod labels {
     }
 }
 
+/// This process's share of CPU and memory, in percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HardwareSample {
+    pub cpu_percent: f64,
+    pub memory_percent: f64,
+}
+
+/// Reads this process's CPU and memory use from one long-lived [`sysinfo::System`].
+///
+/// [`Self::sample`] reads `/proc` synchronously: call it from a blocking thread, never from an
+/// async task. Keeping the `System` between samples also makes CPU usage the average since the
+/// previous sample, so no sleep is needed between two refreshes.
+#[derive(Debug)]
+pub struct HardwareSampler {
+    sys: sysinfo::System,
+    pid: Option<sysinfo::Pid>,
+}
+
+impl Default for HardwareSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HardwareSampler {
+    pub fn new() -> Self {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+        Self {
+            sys,
+            pid: sysinfo::get_current_pid().ok(),
+        }
+    }
+
+    /// Refresh only this process and the memory totals. Blocking.
+    pub fn sample(&mut self) -> Option<HardwareSample> {
+        let pid = self.pid?;
+        self.sys
+            .refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+        self.sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory(),
+        );
+        let process = self.sys.process(pid)?;
+        let cpus = self.sys.cpus().len().max(1) as f64;
+        let total_memory = self.sys.total_memory();
+        let memory_percent = if total_memory == 0 {
+            0.0
+        } else {
+            process.memory() as f64 / total_memory as f64 * 100.0
+        };
+        Some(HardwareSample {
+            cpu_percent: process.cpu_usage() as f64 / cpus,
+            memory_percent,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +856,29 @@ mod tests {
     }
 
     const CTC: u128 = 1_000_000_000_000_000_000;
+
+    #[test]
+    fn hardware_samples_are_read_off_the_request_path_and_published() {
+        let mut sampler = super::HardwareSampler::new();
+        let first = sampler.sample().expect("the current process is visible");
+        let second = sampler.sample().expect("the current process is visible");
+        for sample in [first, second] {
+            assert!(sample.cpu_percent >= 0.0, "{sample:?}");
+            assert!(
+                sample.memory_percent > 0.0 && sample.memory_percent <= 100.0,
+                "{sample:?}"
+            );
+        }
+
+        let metrics = metrics();
+        metrics.set_hardware(super::HardwareSample {
+            cpu_percent: 12.5,
+            memory_percent: 3.25,
+        });
+        let encoded = metrics.encode();
+        assert!(encoded.contains("12.5"), "{encoded}");
+        assert!(encoded.contains("3.25"), "{encoded}");
+    }
 
     #[test]
     fn balances_are_encoded_in_ctc() {

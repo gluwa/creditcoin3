@@ -154,7 +154,7 @@ impl Attestor {
         let api_metrics: Arc<std::sync::OnceLock<metrics::Metrics>> =
             Arc::new(std::sync::OnceLock::new());
         let api_listener =
-            tokio::net::TcpListener::bind(format!("0.0.0.0:{}", self.config.api.port))
+            tokio::net::TcpListener::bind((self.config.api.host, self.config.api.port))
                 .await
                 .map_err(Error::Io)?;
 
