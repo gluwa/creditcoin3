@@ -20,6 +20,7 @@ import type {
     u16,
     u32,
     u64,
+    u8,
 } from '@polkadot/types-codec';
 import type { ITuple } from '@polkadot/types-codec/types';
 import type { AccountId32, H160, H256, Perbill, Permill } from '@polkadot/types/interfaces/runtime';
@@ -1045,6 +1046,24 @@ declare module '@polkadot/api-base/types/events' {
              **/
             [key: string]: AugmentedEvent<ApiType>;
         };
+        preimage: {
+            /**
+             * A preimage has ben cleared.
+             **/
+            Cleared: AugmentedEvent<ApiType, [hash_: H256], { hash_: H256 }>;
+            /**
+             * A preimage has been noted.
+             **/
+            Noted: AugmentedEvent<ApiType, [hash_: H256], { hash_: H256 }>;
+            /**
+             * A preimage has been requested.
+             **/
+            Requested: AugmentedEvent<ApiType, [hash_: H256], { hash_: H256 }>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
         proxy: {
             /**
              * An announcement was placed to make a call in the future.
@@ -1192,6 +1211,81 @@ declare module '@polkadot/api-base/types/events' {
              * The safe-mode was extended until inclusively this block.
              **/
             Extended: AugmentedEvent<ApiType, [until: u32], { until: u32 }>;
+            /**
+             * Generic event
+             **/
+            [key: string]: AugmentedEvent<ApiType>;
+        };
+        scheduler: {
+            /**
+             * Agenda is incomplete from `when`.
+             **/
+            AgendaIncomplete: AugmentedEvent<ApiType, [when: u32], { when: u32 }>;
+            /**
+             * The call for the provided hash was not found so the task has been aborted.
+             **/
+            CallUnavailable: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed> }
+            >;
+            /**
+             * Canceled some task.
+             **/
+            Canceled: AugmentedEvent<ApiType, [when: u32, index: u32], { when: u32; index: u32 }>;
+            /**
+             * Dispatched some task.
+             **/
+            Dispatched: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>, result: Result<Null, SpRuntimeDispatchError>],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed>; result: Result<Null, SpRuntimeDispatchError> }
+            >;
+            /**
+             * The given task was unable to be renewed since the agenda is full at that block.
+             **/
+            PeriodicFailed: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed> }
+            >;
+            /**
+             * The given task can never be executed since it is overweight.
+             **/
+            PermanentlyOverweight: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed> }
+            >;
+            /**
+             * Cancel a retry configuration for some task.
+             **/
+            RetryCancelled: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed> }
+            >;
+            /**
+             * The given task was unable to be retried since the agenda is full at that block or there
+             * was not enough weight to reschedule it.
+             **/
+            RetryFailed: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed> }
+            >;
+            /**
+             * Set a retry configuration for some task.
+             **/
+            RetrySet: AugmentedEvent<
+                ApiType,
+                [task: ITuple<[u32, u32]>, id: Option<U8aFixed>, period: u32, retries: u8],
+                { task: ITuple<[u32, u32]>; id: Option<U8aFixed>; period: u32; retries: u8 }
+            >;
+            /**
+             * Scheduled some task.
+             **/
+            Scheduled: AugmentedEvent<ApiType, [when: u32, index: u32], { when: u32; index: u32 }>;
             /**
              * Generic event
              **/

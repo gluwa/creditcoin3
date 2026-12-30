@@ -25,6 +25,7 @@ import type {
     u16,
     u32,
     u64,
+    u8,
 } from '@polkadot/types-codec';
 import type { AnyNumber, IMethod, ITuple } from '@polkadot/types-codec/types';
 import type {
@@ -2666,6 +2667,62 @@ declare module '@polkadot/api-base/types/submittable' {
              **/
             [key: string]: SubmittableExtrinsicFunction<ApiType>;
         };
+        preimage: {
+            /**
+             * Ensure that the bulk of pre-images is upgraded.
+             *
+             * The caller pays no fee if at least 90% of pre-images were successfully updated.
+             **/
+            ensureUpdated: AugmentedSubmittable<
+                (hashes: Vec<H256> | (H256 | string | Uint8Array)[]) => SubmittableExtrinsic<ApiType>,
+                [Vec<H256>]
+            >;
+            /**
+             * Register a preimage on-chain.
+             *
+             * If the preimage was previously requested, no fees or deposits are taken for providing
+             * the preimage. Otherwise, a deposit is taken proportional to the size of the preimage.
+             **/
+            notePreimage: AugmentedSubmittable<
+                (bytes: Bytes | string | Uint8Array) => SubmittableExtrinsic<ApiType>,
+                [Bytes]
+            >;
+            /**
+             * Request a preimage be uploaded to the chain without paying any fees or deposits.
+             *
+             * If the preimage requests has already been provided on-chain, we unreserve any deposit
+             * a user may have paid, and take the control of the preimage out of their hands.
+             **/
+            requestPreimage: AugmentedSubmittable<
+                (hash: H256 | string | Uint8Array) => SubmittableExtrinsic<ApiType>,
+                [H256]
+            >;
+            /**
+             * Clear an unrequested preimage from the runtime storage.
+             *
+             * If `len` is provided, then it will be a much cheaper operation.
+             *
+             * - `hash`: The hash of the preimage to be removed from the store.
+             * - `len`: The length of the preimage of `hash`.
+             **/
+            unnotePreimage: AugmentedSubmittable<
+                (hash: H256 | string | Uint8Array) => SubmittableExtrinsic<ApiType>,
+                [H256]
+            >;
+            /**
+             * Clear a previously made request for a preimage.
+             *
+             * NOTE: THIS MUST NOT BE CALLED ON `hash` MORE TIMES THAN `request_preimage`.
+             **/
+            unrequestPreimage: AugmentedSubmittable<
+                (hash: H256 | string | Uint8Array) => SubmittableExtrinsic<ApiType>,
+                [H256]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
         proxy: {
             /**
              * Register a proxy account for the sender that is able to make calls on its behalf.
@@ -2689,7 +2746,15 @@ declare module '@polkadot/api-base/types/submittable' {
                         | { Address20: any }
                         | string
                         | Uint8Array,
-                    proxyType: Creditcoin3RuntimeProxyFilter | 'All' | 'NonTransfer' | 'Staking' | number | Uint8Array,
+                    proxyType:
+                        | Creditcoin3RuntimeProxyFilter
+                        | 'All'
+                        | 'NonTransfer'
+                        | 'Staking'
+                        | 'Timelock'
+                        | 'Emergency'
+                        | number
+                        | Uint8Array,
                     delay: u32 | AnyNumber | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
                 [MultiAddress, Creditcoin3RuntimeProxyFilter, u32]
@@ -2748,7 +2813,15 @@ declare module '@polkadot/api-base/types/submittable' {
              **/
             createPure: AugmentedSubmittable<
                 (
-                    proxyType: Creditcoin3RuntimeProxyFilter | 'All' | 'NonTransfer' | 'Staking' | number | Uint8Array,
+                    proxyType:
+                        | Creditcoin3RuntimeProxyFilter
+                        | 'All'
+                        | 'NonTransfer'
+                        | 'Staking'
+                        | 'Timelock'
+                        | 'Emergency'
+                        | number
+                        | Uint8Array,
                     delay: u32 | AnyNumber | Uint8Array,
                     index: u16 | AnyNumber | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
@@ -2783,7 +2856,15 @@ declare module '@polkadot/api-base/types/submittable' {
                         | { Address20: any }
                         | string
                         | Uint8Array,
-                    proxyType: Creditcoin3RuntimeProxyFilter | 'All' | 'NonTransfer' | 'Staking' | number | Uint8Array,
+                    proxyType:
+                        | Creditcoin3RuntimeProxyFilter
+                        | 'All'
+                        | 'NonTransfer'
+                        | 'Staking'
+                        | 'Timelock'
+                        | 'Emergency'
+                        | number
+                        | Uint8Array,
                     index: u16 | AnyNumber | Uint8Array,
                     height: Compact<u32> | AnyNumber | Uint8Array,
                     extIndex: Compact<u32> | AnyNumber | Uint8Array,
@@ -2831,6 +2912,8 @@ declare module '@polkadot/api-base/types/submittable' {
                         | 'All'
                         | 'NonTransfer'
                         | 'Staking'
+                        | 'Timelock'
+                        | 'Emergency'
                         | number,
                     call: Call | IMethod | string | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
@@ -2877,6 +2960,8 @@ declare module '@polkadot/api-base/types/submittable' {
                         | 'All'
                         | 'NonTransfer'
                         | 'Staking'
+                        | 'Timelock'
+                        | 'Emergency'
                         | number,
                     call: Call | IMethod | string | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
@@ -2965,7 +3050,15 @@ declare module '@polkadot/api-base/types/submittable' {
                         | { Address20: any }
                         | string
                         | Uint8Array,
-                    proxyType: Creditcoin3RuntimeProxyFilter | 'All' | 'NonTransfer' | 'Staking' | number | Uint8Array,
+                    proxyType:
+                        | Creditcoin3RuntimeProxyFilter
+                        | 'All'
+                        | 'NonTransfer'
+                        | 'Staking'
+                        | 'Timelock'
+                        | 'Emergency'
+                        | number
+                        | Uint8Array,
                     delay: u32 | AnyNumber | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
                 [MultiAddress, Creditcoin3RuntimeProxyFilter, u32]
@@ -3093,6 +3186,159 @@ declare module '@polkadot/api-base/types/submittable' {
                     block: u32 | AnyNumber | Uint8Array,
                 ) => SubmittableExtrinsic<ApiType>,
                 [AccountId32, u32]
+            >;
+            /**
+             * Generic tx
+             **/
+            [key: string]: SubmittableExtrinsicFunction<ApiType>;
+        };
+        scheduler: {
+            /**
+             * Cancel an anonymously scheduled task.
+             **/
+            cancel: AugmentedSubmittable<
+                (
+                    when: u32 | AnyNumber | Uint8Array,
+                    index: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u32, u32]
+            >;
+            /**
+             * Cancel a named scheduled task.
+             **/
+            cancelNamed: AugmentedSubmittable<
+                (id: U8aFixed | string | Uint8Array) => SubmittableExtrinsic<ApiType>,
+                [U8aFixed]
+            >;
+            /**
+             * Removes the retry configuration of a task.
+             **/
+            cancelRetry: AugmentedSubmittable<
+                (
+                    task: ITuple<[u32, u32]> | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                ) => SubmittableExtrinsic<ApiType>,
+                [ITuple<[u32, u32]>]
+            >;
+            /**
+             * Cancel the retry configuration of a named task.
+             **/
+            cancelRetryNamed: AugmentedSubmittable<
+                (id: U8aFixed | string | Uint8Array) => SubmittableExtrinsic<ApiType>,
+                [U8aFixed]
+            >;
+            /**
+             * Anonymously schedule a task.
+             **/
+            schedule: AugmentedSubmittable<
+                (
+                    when: u32 | AnyNumber | Uint8Array,
+                    maybePeriodic:
+                        | Option<ITuple<[u32, u32]>>
+                        | null
+                        | Uint8Array
+                        | ITuple<[u32, u32]>
+                        | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                    priority: u8 | AnyNumber | Uint8Array,
+                    call: Call | IMethod | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u32, Option<ITuple<[u32, u32]>>, u8, Call]
+            >;
+            /**
+             * Anonymously schedule a task after a delay.
+             **/
+            scheduleAfter: AugmentedSubmittable<
+                (
+                    after: u32 | AnyNumber | Uint8Array,
+                    maybePeriodic:
+                        | Option<ITuple<[u32, u32]>>
+                        | null
+                        | Uint8Array
+                        | ITuple<[u32, u32]>
+                        | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                    priority: u8 | AnyNumber | Uint8Array,
+                    call: Call | IMethod | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [u32, Option<ITuple<[u32, u32]>>, u8, Call]
+            >;
+            /**
+             * Schedule a named task.
+             **/
+            scheduleNamed: AugmentedSubmittable<
+                (
+                    id: U8aFixed | string | Uint8Array,
+                    when: u32 | AnyNumber | Uint8Array,
+                    maybePeriodic:
+                        | Option<ITuple<[u32, u32]>>
+                        | null
+                        | Uint8Array
+                        | ITuple<[u32, u32]>
+                        | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                    priority: u8 | AnyNumber | Uint8Array,
+                    call: Call | IMethod | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [U8aFixed, u32, Option<ITuple<[u32, u32]>>, u8, Call]
+            >;
+            /**
+             * Schedule a named task after a delay.
+             **/
+            scheduleNamedAfter: AugmentedSubmittable<
+                (
+                    id: U8aFixed | string | Uint8Array,
+                    after: u32 | AnyNumber | Uint8Array,
+                    maybePeriodic:
+                        | Option<ITuple<[u32, u32]>>
+                        | null
+                        | Uint8Array
+                        | ITuple<[u32, u32]>
+                        | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                    priority: u8 | AnyNumber | Uint8Array,
+                    call: Call | IMethod | string | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [U8aFixed, u32, Option<ITuple<[u32, u32]>>, u8, Call]
+            >;
+            /**
+             * Set a retry configuration for a task so that, in case its scheduled run fails, it will
+             * be retried after `period` blocks, for a total amount of `retries` retries or until it
+             * succeeds.
+             *
+             * Tasks which need to be scheduled for a retry are still subject to weight metering and
+             * agenda space, same as a regular task. If a periodic task fails, it will be scheduled
+             * normally while the task is retrying.
+             *
+             * Tasks scheduled as a result of a retry for a periodic task are unnamed, non-periodic
+             * clones of the original task. Their retry configuration will be derived from the
+             * original task's configuration, but will have a lower value for `remaining` than the
+             * original `total_retries`.
+             **/
+            setRetry: AugmentedSubmittable<
+                (
+                    task: ITuple<[u32, u32]> | [u32 | AnyNumber | Uint8Array, u32 | AnyNumber | Uint8Array],
+                    retries: u8 | AnyNumber | Uint8Array,
+                    period: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [ITuple<[u32, u32]>, u8, u32]
+            >;
+            /**
+             * Set a retry configuration for a named task so that, in case its scheduled run fails, it
+             * will be retried after `period` blocks, for a total amount of `retries` retries or until
+             * it succeeds.
+             *
+             * Tasks which need to be scheduled for a retry are still subject to weight metering and
+             * agenda space, same as a regular task. If a periodic task fails, it will be scheduled
+             * normally while the task is retrying.
+             *
+             * Tasks scheduled as a result of a retry for a periodic task are unnamed, non-periodic
+             * clones of the original task. Their retry configuration will be derived from the
+             * original task's configuration, but will have a lower value for `remaining` than the
+             * original `total_retries`.
+             **/
+            setRetryNamed: AugmentedSubmittable<
+                (
+                    id: U8aFixed | string | Uint8Array,
+                    retries: u8 | AnyNumber | Uint8Array,
+                    period: u32 | AnyNumber | Uint8Array,
+                ) => SubmittableExtrinsic<ApiType>,
+                [U8aFixed, u8, u32]
             >;
             /**
              * Generic tx

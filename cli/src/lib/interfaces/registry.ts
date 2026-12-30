@@ -57,6 +57,7 @@ import type {
     FrameSupportDispatchPerDispatchClassWeightsPerClass,
     FrameSupportDispatchRawOrigin,
     FrameSupportPalletId,
+    FrameSupportPreimagesBounded,
     FrameSupportStorageNoDrop,
     FrameSupportTokensFungibleImbalance,
     FrameSupportTokensMiscBalanceStatus,
@@ -181,6 +182,12 @@ import type {
     PalletNominationPoolsSubPools,
     PalletNominationPoolsUnbondPool,
     PalletOffencesEvent,
+    PalletPreimageCall,
+    PalletPreimageError,
+    PalletPreimageEvent,
+    PalletPreimageHoldReason,
+    PalletPreimageOldRequestStatus,
+    PalletPreimageRequestStatus,
     PalletProxyAnnouncement,
     PalletProxyCall,
     PalletProxyDepositKind,
@@ -195,6 +202,11 @@ import type {
     PalletSafeModeEvent,
     PalletSafeModeExitReason,
     PalletSafeModeHoldReason,
+    PalletSchedulerCall,
+    PalletSchedulerError,
+    PalletSchedulerEvent,
+    PalletSchedulerRetryConfig,
+    PalletSchedulerScheduled,
     PalletSessionCall,
     PalletSessionError,
     PalletSessionEvent,
@@ -251,6 +263,7 @@ import type {
     SpConsensusSlotsEquivocationProof,
     SpCoreCryptoKeyTypeId,
     SpCoreSr25519VrfVrfSignature,
+    SpRuntimeBlakeTwo256,
     SpRuntimeDigest,
     SpRuntimeDigestDigestItem,
     SpRuntimeDispatchError,
@@ -325,6 +338,7 @@ declare module '@polkadot/types/types/registry' {
         FrameSupportDispatchPerDispatchClassWeightsPerClass: FrameSupportDispatchPerDispatchClassWeightsPerClass;
         FrameSupportDispatchRawOrigin: FrameSupportDispatchRawOrigin;
         FrameSupportPalletId: FrameSupportPalletId;
+        FrameSupportPreimagesBounded: FrameSupportPreimagesBounded;
         FrameSupportStorageNoDrop: FrameSupportStorageNoDrop;
         FrameSupportTokensFungibleImbalance: FrameSupportTokensFungibleImbalance;
         FrameSupportTokensMiscBalanceStatus: FrameSupportTokensMiscBalanceStatus;
@@ -449,6 +463,12 @@ declare module '@polkadot/types/types/registry' {
         PalletNominationPoolsSubPools: PalletNominationPoolsSubPools;
         PalletNominationPoolsUnbondPool: PalletNominationPoolsUnbondPool;
         PalletOffencesEvent: PalletOffencesEvent;
+        PalletPreimageCall: PalletPreimageCall;
+        PalletPreimageError: PalletPreimageError;
+        PalletPreimageEvent: PalletPreimageEvent;
+        PalletPreimageHoldReason: PalletPreimageHoldReason;
+        PalletPreimageOldRequestStatus: PalletPreimageOldRequestStatus;
+        PalletPreimageRequestStatus: PalletPreimageRequestStatus;
         PalletProxyAnnouncement: PalletProxyAnnouncement;
         PalletProxyCall: PalletProxyCall;
         PalletProxyDepositKind: PalletProxyDepositKind;
@@ -463,6 +483,11 @@ declare module '@polkadot/types/types/registry' {
         PalletSafeModeEvent: PalletSafeModeEvent;
         PalletSafeModeExitReason: PalletSafeModeExitReason;
         PalletSafeModeHoldReason: PalletSafeModeHoldReason;
+        PalletSchedulerCall: PalletSchedulerCall;
+        PalletSchedulerError: PalletSchedulerError;
+        PalletSchedulerEvent: PalletSchedulerEvent;
+        PalletSchedulerRetryConfig: PalletSchedulerRetryConfig;
+        PalletSchedulerScheduled: PalletSchedulerScheduled;
         PalletSessionCall: PalletSessionCall;
         PalletSessionError: PalletSessionError;
         PalletSessionEvent: PalletSessionEvent;
@@ -519,6 +544,7 @@ declare module '@polkadot/types/types/registry' {
         SpConsensusSlotsEquivocationProof: SpConsensusSlotsEquivocationProof;
         SpCoreCryptoKeyTypeId: SpCoreCryptoKeyTypeId;
         SpCoreSr25519VrfVrfSignature: SpCoreSr25519VrfVrfSignature;
+        SpRuntimeBlakeTwo256: SpRuntimeBlakeTwo256;
         SpRuntimeDigest: SpRuntimeDigest;
         SpRuntimeDigestDigestItem: SpRuntimeDigestDigestItem;
         SpRuntimeDispatchError: SpRuntimeDispatchError;

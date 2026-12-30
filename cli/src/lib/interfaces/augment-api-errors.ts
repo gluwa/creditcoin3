@@ -853,6 +853,44 @@ declare module '@polkadot/api-base/types/errors' {
              **/
             [key: string]: AugmentedError<ApiType>;
         };
+        preimage: {
+            /**
+             * Preimage has already been noted on-chain.
+             **/
+            AlreadyNoted: AugmentedError<ApiType>;
+            /**
+             * The user is not authorized to perform this action.
+             **/
+            NotAuthorized: AugmentedError<ApiType>;
+            /**
+             * The preimage cannot be removed since it has not yet been noted.
+             **/
+            NotNoted: AugmentedError<ApiType>;
+            /**
+             * The preimage request cannot be removed since no outstanding requests exist.
+             **/
+            NotRequested: AugmentedError<ApiType>;
+            /**
+             * A preimage may not be removed when there are outstanding requests.
+             **/
+            Requested: AugmentedError<ApiType>;
+            /**
+             * Preimage is too large to store on-chain.
+             **/
+            TooBig: AugmentedError<ApiType>;
+            /**
+             * Too few hashes were requested to be upgraded (i.e. zero).
+             **/
+            TooFew: AugmentedError<ApiType>;
+            /**
+             * More than `MAX_HASH_UPGRADE_BULK_COUNT` hashes were requested to be upgraded at once.
+             **/
+            TooMany: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
         proxy: {
             /**
              * Account is already a proxy.
@@ -926,6 +964,32 @@ declare module '@polkadot/api-base/types/errors' {
              * This functionality of the pallet is disabled by the configuration.
              **/
             NotConfigured: AugmentedError<ApiType>;
+            /**
+             * Generic error
+             **/
+            [key: string]: AugmentedError<ApiType>;
+        };
+        scheduler: {
+            /**
+             * Failed to schedule a call
+             **/
+            FailedToSchedule: AugmentedError<ApiType>;
+            /**
+             * Attempt to use a non-named function on a named task.
+             **/
+            Named: AugmentedError<ApiType>;
+            /**
+             * Cannot find the scheduled call.
+             **/
+            NotFound: AugmentedError<ApiType>;
+            /**
+             * Reschedule failed because it does not change scheduled time.
+             **/
+            RescheduleNoChange: AugmentedError<ApiType>;
+            /**
+             * Given target block number is in the past.
+             **/
+            TargetBlockNumberInPast: AugmentedError<ApiType>;
             /**
              * Generic error
              **/
