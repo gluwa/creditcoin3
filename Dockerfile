@@ -71,6 +71,17 @@ WORKDIR /creditcoin-node/cli
 RUN yarn install && yarn build && yarn pack
 
 
+# Trivy and Docker Scout cannot see the crates inside the Rust binaries (they are not built with
+# cargo-auditable, which would change the runtime Wasm hash), so the image carries a CycloneDX
+# SBOM of Cargo.lock instead. Trivy reads any `*.cdx.json` it finds in an image.
+FROM runtime-base AS cargo-sbom
+USER 0
+RUN apt-get install -y --no-install-recommends python3
+USER creditcoin
+COPY Cargo.lock .github/cargo-lock-to-cyclonedx.py /tmp/
+RUN python3 /tmp/cargo-lock-to-cyclonedx.py /tmp/Cargo.lock /tmp/creditcoin3-cargo.cdx.json
+
+
 FROM runtime-base AS packaged-base
 EXPOSE 30333/tcp
 EXPOSE 30333/udp
@@ -79,6 +90,7 @@ ENTRYPOINT [ "/bin/creditcoin3-node" ]
 
 COPY --from=cli-builder  --chown=creditcoin:creditcoin /creditcoin-node/cli/creditcoin-v*.tgz /creditcoin-node/
 COPY --chown=creditcoin:creditcoin chainspecs /
+COPY --from=cargo-sbom /tmp/creditcoin3-cargo.cdx.json /usr/share/sbom/creditcoin3-cargo.cdx.json
 
 USER 0
 RUN npm install -g /creditcoin-node/creditcoin-v*.tgz

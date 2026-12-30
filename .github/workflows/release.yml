@@ -260,6 +260,13 @@ jobs:
           name: subxt
           merge-multiple: true
 
+      # CycloneDX SBOM of Cargo.lock, copied out of the node image by build-docker.yml.
+      - name: Download Cargo.lock SBOM
+        uses: actions/download-artifact@v8
+        with:
+          path: artifact
+          name: cargo-sbom
+
       - name: Download changelog
         uses: actions/download-artifact@v8
         with:
@@ -327,6 +334,7 @@ jobs:
             artifact/archiver-${{ needs.sanity-check.outputs.TAG_NAME }}*
             artifact/attestor-binaries-${{ needs.sanity-check.outputs.TAG_NAME }}*
             artifact/creditcoin-${{ needs.sanity-check.outputs.TAG_NAME }}*
+            artifact/creditcoin3-cargo-${{ needs.sanity-check.outputs.TAG_NAME }}.cdx.json
             artifact/proof-gen-api-server-${{ needs.sanity-check.outputs.TAG_NAME }}*
             artifact/subwasm
             artifact/subxt
