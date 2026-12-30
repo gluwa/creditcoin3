@@ -14,18 +14,16 @@ use sp_consensus_babe::AuthorityId as BabeId;
 use sp_consensus_grandpa::AuthorityId as GrandpaId;
 #[allow(unused_imports)]
 use sp_core::ecdsa;
-use sp_core::{crypto::Ss58Codec, sr25519, storage::Storage, Pair, Public, H160, U256};
+use sp_core::{crypto::Ss58Codec, sr25519, Pair, Public, H160, U256};
 use sp_runtime::{
     traits::{IdentifyAccount, Verify},
     Perbill,
 };
-use sp_state_machine::BasicExternalities;
 // Frontier
 use creditcoin3_runtime::{
     opaque::SessionKeys, pallet_evm::AddressMapping as _, used_addresses, AccountId,
-    AddressMapping, AttestationConfig, BabeConfig, Balance, EnableManualSeal, ImOnlineId,
-    RuntimeGenesisConfig, SS58Prefix, SessionConfig, Signature, StakingConfig,
-    SupportedChainsConfig, WASM_BINARY,
+    AddressMapping, AttestationConfig, BabeConfig, Balance, ImOnlineId, RuntimeGenesisConfig,
+    SS58Prefix, SessionConfig, Signature, StakingConfig, SupportedChainsConfig, WASM_BINARY,
 };
 
 // The URL for the telemetry server.
@@ -42,26 +40,6 @@ pub struct Extensions {
 }
 
 pub type ChainSpec = sc_service::GenericChainSpec<Extensions>;
-
-/// Extension for the dev genesis config to support a custom changes to the genesis state.
-#[derive(Serialize, Deserialize)]
-pub struct DevGenesisExt {
-    /// Genesis config.
-    genesis_config: RuntimeGenesisConfig,
-    /// The flag that if enable manual-seal mode.
-    enable_manual_seal: Option<bool>,
-}
-
-impl sp_runtime::BuildStorage for DevGenesisExt {
-    fn assimilate_storage(&self, storage: &mut Storage) -> Result<(), String> {
-        BasicExternalities::execute_with_storage(storage, || {
-            if let Some(enable_manual_seal) = &self.enable_manual_seal {
-                EnableManualSeal::set(enable_manual_seal);
-            }
-        });
-        self.genesis_config.assimilate_storage(storage)
-    }
-}
 
 /// Generate a crypto pair from seed.
 pub fn get_from_seed<TPublic: Public>(seed: &str) -> <TPublic::Pair as Pair>::Public {

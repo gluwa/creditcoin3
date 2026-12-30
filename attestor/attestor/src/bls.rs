@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn sole_member_only_when_the_set_is_exactly_this_attestor() {
         let me = id(1);
-        assert!(BlsStore::for_tests(0, &[me.clone()]).is_sole_member(&me));
+        assert!(BlsStore::for_tests(0, std::slice::from_ref(&me)).is_sole_member(&me));
         // Another member, even one we hold no BLS key for, means gossip is needed.
         assert!(!BlsStore::for_tests(0, &[me.clone(), id(2)]).is_sole_member(&me));
         // Elected alone, but it is someone else: we are not even in the set.

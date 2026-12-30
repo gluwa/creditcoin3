@@ -229,7 +229,7 @@ pub fn validate_checkpoint_ranges(ranges: &[CheckpointRangeType]) -> Result<()> 
             }
 
             let block_count = range.block_count();
-            if block_count as usize % range.checkpoint_interval != 0 {
+            if !(block_count as usize).is_multiple_of(range.checkpoint_interval) {
                 anyhow::bail!(
                     "Range {}: block count ({}) must be divisible by checkpoint_interval \
                      ({}). Range covers blocks {} to {} (inclusive).",

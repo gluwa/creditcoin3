@@ -55,6 +55,7 @@ pub type Block = frame_system::mocking::MockBlockU32<Runtime>;
     Deserialize,
     derive_more::Display,
     TypeInfo,
+    Default,
 )]
 pub enum Account {
     Alice,
@@ -62,14 +63,9 @@ pub enum Account {
     Charlie,
     AttestorA,
     AttestorB,
+    #[default]
     Bogus,
     Precompile,
-}
-
-impl Default for Account {
-    fn default() -> Self {
-        Self::Bogus
-    }
 }
 
 impl AddressMapping<Account> for Account {

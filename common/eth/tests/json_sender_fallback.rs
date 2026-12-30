@@ -170,9 +170,10 @@ async fn a_provider_reporting_a_wrong_sender_is_skipped_for_the_next_endpoint() 
 
     let primary = Mock::start(forged, receipts.clone());
     let fallback = Mock::start(block, receipts);
-    let client = Client::new_with_fallbacks(&primary.url, &[fallback.url.clone()], None)
-        .await
-        .unwrap();
+    let client =
+        Client::new_with_fallbacks(&primary.url, std::slice::from_ref(&fallback.url), None)
+            .await
+            .unwrap();
 
     let fetched = client.get_block(NUMBER, EncodingVersion::V1).await.unwrap();
 
@@ -189,9 +190,10 @@ async fn a_provider_dropping_a_block_body_is_skipped_for_the_next_endpoint() {
 
     let primary = Mock::start(truncated, json!([]));
     let fallback = Mock::start(block, receipts);
-    let client = Client::new_with_fallbacks(&primary.url, &[fallback.url.clone()], None)
-        .await
-        .unwrap();
+    let client =
+        Client::new_with_fallbacks(&primary.url, std::slice::from_ref(&fallback.url), None)
+            .await
+            .unwrap();
 
     let fetched = client.get_block(NUMBER, EncodingVersion::V1).await.unwrap();
 
