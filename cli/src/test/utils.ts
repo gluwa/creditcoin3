@@ -255,19 +255,58 @@ export function killCreditcoinNodes() {
     commandSync(`killall -9 creditcoin3-node`);
 }
 
+// Whether the node answers a call that needs no runtime, to tell a node that isn't up yet from one
+// that is slow to serve its metadata or state.
+async function nodeHealth(wsUrl: string): Promise<string> {
+    const start = Date.now();
+    try {
+        const response = await fetch(wsUrl.replace(/^ws/, 'http'), {
+            method: 'POST',
+            // eslint-disable-next-line @typescript-eslint/naming-convention
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'system_health', params: [] }),
+            signal: AbortSignal.timeout(1_500),
+        });
+        return `system_health answered in ${Date.now() - start} ms: ${await response.text()}`;
+    } catch (error) {
+        return `system_health failed after ${Date.now() - start} ms: ${String(error)}`;
+    }
+}
+
 export async function expectIsFinalizing() {
-    // note: create this object here b/c the calling environment is just outside
-    // the test suite and we don't yet have access to an API object :-(
-    const api = (await newApi((global as any).CREDITCOIN_API_URL)).api;
+    const url = (global as any).CREDITCOIN_API_URL;
 
-    const chainStatus = await getChainStatus(api);
+    // The calling beforeEach() gives up after 10 s without saying what it was waiting for, so report
+    // that shortly before. Written to stderr directly because the tests run with `jest --silent`.
+    const start = Date.now();
+    let step = 'connecting and loading the metadata';
+    const log = (message: string) => process.stderr.write(`expectIsFinalizing: ${message}\n`);
+    const slow = setTimeout(() => {
+        const waited = Date.now() - start;
+        const stuckAt = step;
+        void nodeHealth(url).then((health) => log(`still ${stuckAt} after ${waited} ms; ${health}`));
+    }, 7_000);
 
-    // tolerate at most 5 blocks difference
-    expect(chainStatus.bestNumber - chainStatus.bestFinalizedNumber).toBeLessThanOrEqual(5);
+    try {
+        // note: create this object here b/c the calling environment is just outside
+        // the test suite and we don't yet have access to an API object :-(
+        const api = (await newApi(url)).api;
+        const connected = Date.now() - start;
 
-    // disconnect b/c Alice will start reporting: Too many connections. Please try again later.
-    // which causes the calling beforeEach() to timeout after the 8th .test.ts file is executed
-    await api.disconnect();
+        step = 'reading the chain status';
+        const chainStatus = await getChainStatus(api);
+        const total = Date.now() - start;
+        if (total > 5_000) log(`slow: connected after ${connected} ms, chain status after ${total} ms`);
+
+        // tolerate at most 5 blocks difference
+        expect(chainStatus.bestNumber - chainStatus.bestFinalizedNumber).toBeLessThanOrEqual(5);
+
+        // disconnect b/c Alice will start reporting: Too many connections. Please try again later.
+        // which causes the calling beforeEach() to timeout after the 8th .test.ts file is executed
+        await api.disconnect();
+    } finally {
+        clearTimeout(slow);
+    }
 }
 
 export function randomIntBetween(min: number, max: number) {
