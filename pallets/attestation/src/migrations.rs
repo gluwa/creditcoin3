@@ -5,20 +5,28 @@
 //! (lower_endpoint_digest, roots).
 
 use frame_support::{
+    migrations::VersionedMigration,
     pallet_prelude::*,
-    traits::{GetStorageVersion, OnRuntimeUpgrade},
+    traits::{GetStorageVersion, OnRuntimeUpgrade, UncheckedOnRuntimeUpgrade},
     weights::Weight,
 };
 #[cfg(feature = "try-runtime")]
 use parity_scale_codec::DecodeAll;
 use parity_scale_codec::{Decode, Encode};
 use sp_core::H256;
-use sp_runtime::AccountId32;
 #[cfg(feature = "try-runtime")]
 use sp_runtime::TryRuntimeError;
+use sp_runtime::{
+    helpers_128bit::multiply_by_rational_with_rounding,
+    traits::{SaturatedConversion, Zero},
+    AccountId32, Rounding, Saturating,
+};
 use sp_std::{collections::btree_map::BTreeMap, marker::PhantomData, vec::Vec};
 
-use crate::pallet::{Attestations, AttestorsCount, Config, Pallet};
+use crate::{
+    pallet::{Attestations, AttestorCollateral, Attestors, AttestorsCount, Config, Ledger, Pallet},
+    BalanceOf,
+};
 use attestor_primitives::{
     block::ContinuityProof, AttestationData, BlsSignature, Digest, SignedAttestation,
 };
@@ -290,6 +298,104 @@ impl<T: Config> OnRuntimeUpgrade for MigrateAttestorsCountV1ToV2<T> {
         }
 
         log::info!("AttestorsCount post_upgrade: verified counts match Attestors storage");
+        Ok(())
+    }
+}
+
+/// Migration V2 -> V3: record the bond of every attestor registered before
+/// [`AttestorCollateral`] existed.
+pub type BackfillAttestorCollateralV2ToV3<T> = VersionedMigration<
+    2,
+    3,
+    BackfillAttestorCollateral<T>,
+    Pallet<T>,
+    <T as frame_system::Config>::DbWeight,
+>;
+
+/// The amount each attestor bonded back then is no longer known, only its stash's active total.
+/// What the recorded bonds do not account for is split over the stash's attestors without a
+/// record in proportion to the bond their chains require (evenly if none do), so the records of a
+/// stash add up to its active stake.
+pub struct BackfillAttestorCollateral<T>(PhantomData<T>);
+
+impl<T: Config> BackfillAttestorCollateral<T> {
+    fn required(chain_key: attestor_primitives::ChainKey) -> u128 {
+        Pallet::<T>::min_bond_requirement(chain_key).saturated_into()
+    }
+}
+
+impl<T: Config> UncheckedOnRuntimeUpgrade for BackfillAttestorCollateral<T> {
+    fn on_runtime_upgrade() -> Weight {
+        let mut weight = Weight::zero();
+        // Per stash: the sum of its recorded bonds, and its attestors without a record.
+        let mut stashes = BTreeMap::<T::AccountId, (BalanceOf<T>, Vec<_>)>::new();
+        for (chain_key, attestor_id, attestor) in Attestors::<T>::iter() {
+            weight.saturating_accrue(T::DbWeight::get().reads(2));
+            let (recorded, missing) = stashes.entry(attestor.stash).or_default();
+            match AttestorCollateral::<T>::get(chain_key, &attestor_id) {
+                Some(bond) => recorded.saturating_accrue(bond),
+                None => missing.push((chain_key, attestor_id)),
+            }
+        }
+
+        for (stash, (recorded, missing)) in stashes {
+            if missing.is_empty() {
+                continue;
+            }
+            weight.saturating_accrue(T::DbWeight::get().reads_writes(1, missing.len() as u64));
+            let active = Ledger::<T>::get(&stash).map_or_else(Zero::zero, |ledger| ledger.active);
+            let mut unrecorded = active.saturating_sub(recorded);
+            let mut left = missing.len() as u32;
+            // Share in proportion to what each attestor's chain requires.
+            weight.saturating_accrue(T::DbWeight::get().reads(missing.len() as u64));
+            let mut required_left = missing
+                .iter()
+                .map(|(chain_key, _)| Self::required(*chain_key))
+                .fold(0u128, |sum, bond| sum.saturating_add(bond));
+            for (chain_key, attestor_id) in missing {
+                // Dividing what is left by who is left hands out the rounding remainder too.
+                let required = Self::required(chain_key);
+                let bond = multiply_by_rational_with_rounding(
+                    unrecorded.saturated_into::<u128>(),
+                    required,
+                    required_left,
+                    Rounding::Down,
+                )
+                .map_or_else(
+                    || unrecorded / left.into(),
+                    SaturatedConversion::saturated_into,
+                );
+                required_left = required_left.saturating_sub(required);
+                unrecorded.saturating_reduce(bond);
+                left.saturating_reduce(1);
+                AttestorCollateral::<T>::insert(chain_key, &attestor_id, bond);
+                log::info!(
+                    "AttestorCollateral migration: recorded {bond:?} for {attestor_id:?} on chain {chain_key}"
+                );
+            }
+        }
+        weight
+    }
+
+    #[cfg(feature = "try-runtime")]
+    fn post_upgrade(_state: Vec<u8>) -> Result<(), TryRuntimeError> {
+        let mut recorded = BTreeMap::<T::AccountId, BalanceOf<T>>::new();
+        for (chain_key, attestor_id, attestor) in Attestors::<T>::iter() {
+            let bond = AttestorCollateral::<T>::get(chain_key, &attestor_id)
+                .ok_or("AttestorCollateral post_upgrade: attestor without a recorded bond")?;
+            recorded
+                .entry(attestor.stash)
+                .or_default()
+                .saturating_accrue(bond);
+        }
+        for (stash, total) in recorded {
+            let active = Ledger::<T>::get(&stash).map_or_else(Zero::zero, |ledger| ledger.active);
+            if total != active {
+                log::warn!(
+                    "AttestorCollateral post_upgrade: {stash:?} has {active:?} active, {total:?} recorded"
+                );
+            }
+        }
         Ok(())
     }
 }

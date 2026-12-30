@@ -24,7 +24,7 @@ use attestor_primitives::{Digest, Height};
 use bls_signatures::Serialize as _;
 
 use crate::error::Error;
-use crate::shared::Shared;
+use crate::shared::{AttestationInfo, Shared};
 
 pub async fn run(shared: Arc<Shared>, pool_rx: Receiver) -> Result<(), Error> {
     let mut in_flight: Option<tokio::task::JoinHandle<Submission>> = None;
@@ -241,6 +241,10 @@ async fn handle_submission_result(
         votes,
     } = submission;
     let unlock_if_unfinalized = should_unlock_if_unfinalized(&outcome);
+    let finality_wait = match outcome {
+        Outcome::RetryWindowClosed => LATE_COMMIT_GRACE,
+        _ => common::constants::ATTESTATION_TIMEOUT,
+    };
     // Set whenever we clear the validation lock for `height` below. Drives the held-vote
     // re-injection at the end: `mark_valid` deleted this height's fork at submit time, so an
     // unlocked height needs its votes back to reform the quorum (gossip won't redeliver them).
@@ -322,7 +326,7 @@ async fn handle_submission_result(
         Outcome::Finalized => {
             tracing::info!(height, "✅ finalized externally");
         }
-        Outcome::Unresolved => {
+        Outcome::Unresolved | Outcome::RetryWindowClosed => {
             // Debug, not warn: every path that produces `Unresolved` already logs its own cause
             // at the appropriate level (bad-sig, exhausted retry window and watch timeout all
             // warn in `submit_one`; the benign txpool races log at info). Reaching here says
@@ -339,7 +343,13 @@ async fn handle_submission_result(
     }
 
     // Wait briefly for this height to finalize on chain before pulling the next stash.
-    wait_finalized(shared, height).await;
+    wait_finalized(
+        &shared.token,
+        shared.latest_finalized_rx.clone(),
+        height,
+        finality_wait,
+    )
+    .await;
 
     // Unresolved/invalid outcome (timeout, txpool rejection, chilled skip, rpc failure): if the
     // height *still* hasn't finalized after the bounded wait, clear the local validation lock.
@@ -428,22 +438,22 @@ async fn handle_submission_result(
             .map(|info| info.height >= height)
             .unwrap_or(false);
         if !finalized && take_reinject_budget(reinject_budget, height) {
-            reinject_votes(shared, height, &votes);
+            reinject_votes(
+                &shared.pool_send,
+                &shared.gossip_tx,
+                shared
+                    .proof_cache
+                    .local_data(height)
+                    .map(|data| data.digest),
+                height,
+                votes,
+            );
         }
     }
 }
 
-/// Re-check a stashed quorum against the *live* chain state immediately before submission:
-///
-/// 1. Drop votes whose signer left the active attestor set (the runtime filters `attestors` to
-///    `ActiveAttestors`; a stale signer in the aggregate yields `InvalidBlsSignature`).
-/// 2. Re-fetch the live quorum (`2/3+1` of `|ActiveAttestors|`) and require the surviving vote
-///    count to still satisfy it (otherwise the runtime rejects with `MajorityNotReached`).
-///
-/// If signers were dropped but the quorum still stands, the BLS aggregate and attestor list are
-/// rebuilt from the surviving votes. Returns `None` when the quorum no longer satisfies the live
-/// threshold (or the threshold fetch was cancelled at shutdown) — the caller drops the stash and
-/// unlocks the height.
+/// Re-check a stashed quorum against the *live* chain state immediately before submission: its
+/// anchor must be the finalized digest, and its votes must pass [`revalidate_votes`].
 async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Option<Aggregated> {
     // Anchor check first (cheap, no RPC). A stash was continuity-validated *at stash time*,
     // where `validate_proof_chain`'s pipeline case accepts a proof tail linking to the
@@ -472,6 +482,21 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
         }
     }
 
+    revalidate_votes(shared, stashed).await
+}
+
+/// Re-check the votes of a stashed or retried quorum against the *live* chain state:
+///
+/// 1. Drop votes whose signer left the active attestor set (the runtime filters `attestors` to
+///    `ActiveAttestors`; a stale signer in the aggregate yields `InvalidBlsSignature`).
+/// 2. Re-fetch the live quorum (`2/3+1` of `|ActiveAttestors|`) and require the surviving vote
+///    count to still satisfy it (otherwise the runtime rejects with `MajorityNotReached`).
+///
+/// If signers were dropped but the quorum still stands, the BLS aggregate and attestor list are
+/// rebuilt from the surviving votes. Returns `None` when the quorum no longer satisfies the live
+/// threshold (or the threshold fetch was cancelled at shutdown) — the caller drops the quorum and
+/// unlocks the height.
+async fn revalidate_votes(shared: &Arc<Shared>, held: SignedQuorum) -> Option<Aggregated> {
     let chain_key = shared.chain_key;
     // `Client::quorum` reads the active set and the target from one storage snapshot. Deriving
     // from the target alone would overshoot on any chain whose target sits above the
@@ -482,7 +507,7 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
     .await
     .ok()? as usize;
 
-    let votes: Vec<Vote> = stashed
+    let votes: Vec<Vote> = held
         .votes
         .iter()
         .filter(|v| shared.bls_store.pubkey(v.attestor.account_id()).is_some())
@@ -491,21 +516,21 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
 
     if votes.len() < threshold {
         tracing::warn!(
-            digest = ?stashed.digest,
-            height = stashed.height,
+            digest = ?held.digest,
+            height = held.height,
             needed = threshold,
             got = votes.len(),
-            "🗳️ stashed quorum below live threshold"
+            "🗳️ held quorum below live threshold"
         );
         return None;
     }
 
-    let mut signed = stashed.signed;
-    if votes.len() < stashed.votes.len() {
+    let mut signed = held.signed;
+    if votes.len() < held.votes.len() {
         // Some signers went inactive — rebuild the aggregate from the surviving votes.
         let sigs = votes.iter().map(|v| v.signature_bls.0).collect::<Vec<_>>();
         let agg_sig = bls_signatures::aggregate(&sigs)
-            .map_err(|err| tracing::warn!(?err, "bls re-aggregation of stashed quorum failed"))
+            .map_err(|err| tracing::warn!(?err, "bls re-aggregation of held quorum failed"))
             .ok()?;
         let agg_bytes = agg_sig.as_bytes();
         signed.signature = agg_bytes[..].first_chunk::<96>().copied()?;
@@ -513,8 +538,8 @@ async fn revalidate_stashed(shared: &Arc<Shared>, stashed: SignedQuorum) -> Opti
     }
 
     Some(Aggregated {
-        height: stashed.height,
-        digest: stashed.digest,
+        height: held.height,
+        digest: held.digest,
         attestation_signed: signed,
         votes,
     })
@@ -777,6 +802,9 @@ enum Outcome {
     /// the height if it still hasn't finalized after the bounded wait, so future votes and
     /// quorums aren't rejected forever behind a stale validation lock.
     Unresolved,
+    /// The pool slot was still taken when the retry window ran out. Like `Unresolved`, but we were
+    /// already watching for the height to finalize during the window.
+    RetryWindowClosed,
 }
 
 /// Max times the submitter will re-inject a single height's held votes after an unlock before
@@ -969,10 +997,29 @@ fn take_reinject_budget(state: &mut Option<(Height, u8)>, height: Height) -> boo
 /// `Sender::send` path, so the active-set check, height-admissibility window (its lower bound
 /// just dropped when the lock cleared), and `invalid` tombstones all still apply — a tombstoned
 /// (bad) fork's votes are rejected here rather than re-forming the quorum we already lost.
-fn reinject_votes(shared: &Arc<Shared>, height: Height, votes: &[Vote]) {
+///
+/// After a rebuild the held votes may be for replaced blocks, so only those matching `local`, the
+/// attestor's own current digest for the height, go back. While the rebuild has not reached the
+/// height again there is nothing to compare with: the p2p task keeps them until it has.
+fn reinject_votes(
+    pool: &attestor_pool::Sender,
+    gossip: &tokio::sync::mpsc::UnboundedSender<crate::vote::Gossip>,
+    local: Option<Digest>,
+    height: Height,
+    votes: Vec<Vote>,
+) {
+    let Some(local) = local else {
+        tracing::info!(
+            height,
+            held = votes.len(),
+            "♻️ no local data after a rebuild; keeping held votes until it is back"
+        );
+        let _ = gossip.send(crate::vote::Gossip::Held(votes));
+        return;
+    };
     let mut accepted = 0usize;
-    for vote in votes {
-        if let Some(Ok(())) = shared.pool_send.send(vote.clone()) {
+    for vote in votes.iter().filter(|vote| vote.digest == local) {
+        if let Some(Ok(())) = pool.send(vote.clone()) {
             accepted += 1;
         }
     }
@@ -988,6 +1035,7 @@ fn should_unlock_if_unfinalized(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Unresolved
+            | Outcome::RetryWindowClosed
             | Outcome::Eligible {
                 result: Err(subxt::Error::Transaction(
                     subxt::error::TransactionError::Invalid(_)
@@ -1004,6 +1052,20 @@ fn quorum_anchor(signed: &common::types::AttestationSigned) -> Option<Digest> {
         .continuity_proof
         .tail_prev_digest()
         .or_else(|| signed.prev_digest())
+}
+
+/// Whether the chain finalized something other than the quorum's anchor at or above the anchor's
+/// height, so the proof can no longer extend it. A lower finalized height is not a conflict: the
+/// anchor may be a pending parent, or the finalized watch may lag.
+fn anchor_superseded(
+    signed: &common::types::AttestationSigned,
+    height: Height,
+    finalized: Option<AttestationInfo>,
+) -> bool {
+    let start = signed.continuity_proof.start_block_number(height);
+    finalized.is_some_and(|info| {
+        info.height >= start.saturating_sub(1) && Some(info.digest) != quorum_anchor(signed)
+    })
 }
 
 /// Submission states shared between the validation loop and a submission task.
@@ -1057,6 +1119,7 @@ fn spawn_submission(
             OutcomeInternal::Eligible(result) => Outcome::Eligible { result },
             OutcomeInternal::Finalized => Outcome::Finalized,
             OutcomeInternal::Unresolved => Outcome::Unresolved,
+            OutcomeInternal::RetryWindowClosed => Outcome::RetryWindowClosed,
         };
         Submission {
             height,
@@ -1078,9 +1141,14 @@ enum OutcomeInternal {
     Eligible(Result<subxt::blocks::ExtrinsicEvents<subxt::SubstrateConfig>, subxt::Error>),
     Finalized,
     Unresolved,
+    RetryWindowClosed,
 }
 
-async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> OutcomeInternal {
+async fn submit_one(
+    shared: &Arc<Shared>,
+    mut agg: Aggregated,
+    state: &AtomicU8,
+) -> OutcomeInternal {
     let height = agg.height;
 
     if !*shared.can_attest_rx.borrow() {
@@ -1143,20 +1211,17 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     }
 
     // Submit.
-    let call = cc_client::cc3::tx()
-        .attestation()
-        .commit_attestation(agg.attestation_signed.into());
     const POOL_INVALID_TX: i32 = 1010;
     // Txpool refused to admit our tx alongside an in-pool one ("Priority is too low"). That
     // in-pool tx is normally a *peer's* commit_attestation for the same attestation, not ours:
     // `PrevalidateAttestationCommit` tags every admitted commit with
     // `provides = (chain_key, digest)` precisely so the pool keeps one submission per
     // attestation and the every-attestor-submits race is deduplicated at admission. All copies
-    // carry the default priority 0, and replacement needs strictly-greater priority, so
-    // whichever attestor arrives first wins and the rest land here. Resubmitting cannot succeed
-    // while that tx is pending — retrying would spin at wire speed against a healthy node.
-    // Losing this race costs nothing: we are rejected before fees, and the winner's stored
-    // `SignedAttestation` credits every signer in `attestors`, including us.
+    // carry the same priority, and replacement needs strictly-greater priority, so whichever
+    // attestor arrives first wins and the rest land here. Losing this race costs nothing: we are
+    // rejected before fees, and the winner's stored `SignedAttestation` credits every signer in
+    // `attestors`, including us. We keep retrying at `RESUBMIT_PAUSE` until that is settled:
+    // once the winner's tx is in a block our copy is refused as stale (1010).
     const POOL_TOO_LOW_PRIORITY: i32 = 1014;
     // Pace the generic rpc-error retry arm. `Client::reconnect` succeeds instantly against a
     // healthy node (and a success resets its shared backoff), so without a pause a
@@ -1174,7 +1239,60 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     // finalizes it externally).
     let submit_deadline = tokio::time::Instant::now() + common::constants::ATTESTATION_TIMEOUT;
 
+    let mut waiting_for_slot = false;
+    let mut retrying = false;
     let submit_handle = loop {
+        // Eligibility, the active set or the threshold may have changed since the last attempt,
+        // and a stale submission would only burn fees.
+        if retrying {
+            let quorum = SignedQuorum {
+                height,
+                digest: agg.digest,
+                signed: agg.attestation_signed,
+                votes: agg.votes,
+            };
+            let fresh =
+                tokio::time::timeout_at(submit_deadline, revalidate_votes(shared, quorum)).await;
+            let fresh = match fresh {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => {
+                    tracing::info!(
+                        height,
+                        "🗑️ quorum went stale before the retry, not resubmitting"
+                    );
+                    return OutcomeInternal::Unresolved;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        height,
+                        "⏰ retry window closed while re-checking the quorum"
+                    );
+                    return OutcomeInternal::Unresolved;
+                }
+            };
+            agg = fresh;
+            if !*shared.can_attest_rx.borrow() {
+                tracing::info!(height, "⏳ chilled, skipping resubmission");
+                return OutcomeInternal::Unresolved;
+            }
+            let finalized = *shared.latest_finalized_rx.borrow();
+            if finalized.is_some_and(|info| info.height >= height) {
+                return OutcomeInternal::Finalized;
+            }
+            if anchor_superseded(&agg.attestation_signed, height, finalized) {
+                tracing::info!(
+                    height,
+                    ?finalized,
+                    "⚓ another attestation finalized past the anchor, not resubmitting"
+                );
+                return OutcomeInternal::Unresolved;
+            }
+        }
+        retrying = true;
+
+        let call = cc_client::cc3::tx()
+            .attestation()
+            .commit_attestation(agg.attestation_signed.clone().into());
         match shared
             .cc3
             .api()
@@ -1214,19 +1332,6 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
                             );
                             return OutcomeInternal::Unresolved;
                         }
-                        if obj.code == POOL_TOO_LOW_PRIORITY {
-                            // A commit for this same `(chain_key, digest)` — normally a peer's,
-                            // see POOL_TOO_LOW_PRIORITY — already holds the pool slot. Same shape
-                            // as the 1010 race: Unresolved lets the handler's bounded wait
-                            // observe it landing, and unlocks the height if it never does.
-                            tracing::info!(
-                                height,
-                                code = obj.code,
-                                "🚦 attestation already pending in txpool — lost the submit race, awaiting its resolution"
-                            );
-                            let _ = reconnect(shared).await;
-                            return OutcomeInternal::Unresolved;
-                        }
                         // Usually "another attestor won the race" — but that competing tx
                         // hasn't finalized yet, so classify as Unresolved: if it does land,
                         // the handler's bounded wait observes it; if not, the height is
@@ -1240,16 +1345,28 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
                         return OutcomeInternal::Unresolved;
                     }
                     if obj.code == POOL_TOO_LOW_PRIORITY {
-                        // A same-nonce tx (ours, still pending) already occupies the pool
-                        // slot — see POOL_TOO_LOW_PRIORITY. Same shape as the 1010 race:
-                        // Unresolved lets the handler's bounded wait observe it landing,
-                        // and unlocks the height if it never does.
-                        tracing::info!(
+                        // A peer's commit for this attestation, or a same-nonce tx of ours,
+                        // holds the slot — see POOL_TOO_LOW_PRIORITY.
+                        if !waiting_for_slot {
+                            waiting_for_slot = true;
+                            tracing::info!(
+                                height,
+                                code = obj.code,
+                                "🚦 attestation already pending in txpool — retrying until it lands or leaves the pool"
+                            );
+                        }
+                        if let Some(outcome) = wait_for_slot(
+                            &shared.token,
+                            shared.latest_finalized_rx.clone(),
                             height,
-                            code = obj.code,
-                            "🚦 same-nonce tx already pending in txpool — awaiting its resolution"
-                        );
-                        return OutcomeInternal::Unresolved;
+                            submit_deadline,
+                            RESUBMIT_PAUSE,
+                        )
+                        .await
+                        {
+                            return outcome;
+                        }
+                        continue;
                     }
                 }
                 tracing::warn!(height, ?err, "submission rpc error");
@@ -1325,6 +1442,32 @@ async fn submit_one(shared: &Arc<Shared>, agg: Aggregated, state: &AtomicU8) -> 
     }
 }
 
+/// Pause before retrying a submission whose pool slot is taken. `Some` ends the submission
+/// instead: `height` finalized, the retry window closed, or we are shutting down.
+async fn wait_for_slot(
+    token: &tokio_util::sync::CancellationToken,
+    mut finalized: tokio::sync::watch::Receiver<Option<AttestationInfo>>,
+    height: Height,
+    deadline: tokio::time::Instant,
+    pause: std::time::Duration,
+) -> Option<OutcomeInternal> {
+    tokio::select! {
+        biased;
+        () = token.cancelled() => Some(OutcomeInternal::Unresolved),
+        landed = finalized.wait_for(|info| info.as_ref().is_some_and(|i| i.height >= height)) => {
+            Some(match landed {
+                Ok(_) => OutcomeInternal::Finalized,
+                Err(_) => OutcomeInternal::Unresolved,
+            })
+        }
+        () = tokio::time::sleep_until(deadline) => {
+            tracing::warn!(height, "⏰ txpool slot still taken at the end of the retry window");
+            Some(OutcomeInternal::RetryWindowClosed)
+        }
+        () = tokio::time::sleep(pause) => None,
+    }
+}
+
 /// Wait until the cc3 finalized-watch channel reports `info.height >= height`.
 async fn await_block_attested(shared: &Arc<Shared>, height: Height) {
     let mut rx = shared.latest_finalized_rx.clone();
@@ -1365,8 +1508,17 @@ async fn reconnect(shared: &Arc<Shared>) -> Result<(), ()> {
     }
 }
 
-async fn wait_finalized(shared: &Arc<Shared>, height: Height) {
-    let mut rx = shared.latest_finalized_rx.clone();
+/// How long to still wait for `height` once the retry window has closed: a commit included right
+/// at its end needs about two blocks (~15 s each in production) to finalize.
+const LATE_COMMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait up to `wait` for `height` to finalize, or for shutdown.
+async fn wait_finalized(
+    token: &tokio_util::sync::CancellationToken,
+    mut rx: tokio::sync::watch::Receiver<Option<AttestationInfo>>,
+    height: Height,
+    wait: std::time::Duration,
+) {
     if rx
         .borrow()
         .map(|info| info.height >= height)
@@ -1374,10 +1526,10 @@ async fn wait_finalized(shared: &Arc<Shared>, height: Height) {
     {
         return;
     }
-    let deadline = tokio::time::Instant::now() + common::constants::ATTESTATION_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + wait;
     loop {
         tokio::select! {
-            _ = shared.token.cancelled() => return,
+            _ = token.cancelled() => return,
             _ = tokio::time::sleep_until(deadline) => {
                 tracing::info!(height, "🏃 finalization timed out");
                 return;
@@ -1401,9 +1553,10 @@ mod tests {
 
     use super::{
         carry_heads, cleanup_marker, quorum_anchor, should_unlock_if_unfinalized,
-        take_reinject_budget, validate_proof_chain, wait_out_cleanup, Outcome, Preemptable,
-        QueueHeads, CLEANUP_NO_PROGRESS_TIMEOUT, CLEANUP_POLL_INTERVAL, MAX_REINJECTS_PER_HEIGHT,
-        SUBMISSION_BROADCAST, SUBMISSION_PENDING,
+        take_reinject_budget, validate_proof_chain, wait_finalized, wait_for_slot,
+        wait_out_cleanup, AttestationInfo, Outcome, OutcomeInternal, Preemptable, QueueHeads,
+        CLEANUP_NO_PROGRESS_TIMEOUT, CLEANUP_POLL_INTERVAL, LATE_COMMIT_GRACE,
+        MAX_REINJECTS_PER_HEIGHT, SUBMISSION_BROADCAST, SUBMISSION_PENDING,
     };
     use crate::proof_cache::CachedProof;
 
@@ -1486,6 +1639,69 @@ mod tests {
         assert_eq!(start.elapsed(), 3 * CLEANUP_POLL_INTERVAL);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_slot_retries_until_the_height_lands_or_the_window_closes() {
+        let token = tokio_util::sync::CancellationToken::new();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let pause = std::time::Duration::from_secs(2);
+        let start = tokio::time::Instant::now();
+        let deadline = start + 10 * pause;
+        let wait = |deadline| wait_for_slot(&token, rx.clone(), 7, deadline, pause);
+        let landed = |height| {
+            Some(AttestationInfo {
+                height,
+                digest: Digest::zero(),
+            })
+        };
+
+        // Slot still taken, and a lower height landing changes nothing: retry after the pause.
+        tx.send_replace(landed(6));
+        assert!(wait(deadline).await.is_none());
+        assert_eq!(start.elapsed(), pause);
+
+        assert!(matches!(
+            wait(tokio::time::Instant::now()).await,
+            Some(OutcomeInternal::RetryWindowClosed)
+        ));
+
+        tx.send_replace(landed(7));
+        assert!(matches!(
+            wait(deadline).await,
+            Some(OutcomeInternal::Finalized)
+        ));
+
+        token.cancel();
+        assert!(matches!(
+            wait(deadline).await,
+            Some(OutcomeInternal::Unresolved)
+        ));
+    }
+
+    // A commit that lands just after the retry window closed is still seen; one that never lands
+    // costs only the grace.
+    #[tokio::test(start_paused = true)]
+    async fn wait_finalized_sees_a_late_commit_and_gives_up_after_the_grace() {
+        let token = tokio_util::sync::CancellationToken::new();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let start = tokio::time::Instant::now();
+        let lands_after = LATE_COMMIT_GRACE / 2;
+        tokio::join!(
+            wait_finalized(&token, rx.clone(), 7, LATE_COMMIT_GRACE),
+            async {
+                tokio::time::sleep(lands_after).await;
+                tx.send_replace(Some(AttestationInfo {
+                    height: 7,
+                    digest: Digest::zero(),
+                }));
+            }
+        );
+        assert_eq!(start.elapsed(), lands_after);
+
+        let start = tokio::time::Instant::now();
+        wait_finalized(&token, rx, 8, LATE_COMMIT_GRACE).await;
+        assert_eq!(start.elapsed(), LATE_COMMIT_GRACE);
+    }
+
     // A long cleanup that keeps moving is waited out however long it takes.
     #[tokio::test(start_paused = true)]
     async fn wait_out_cleanup_keeps_waiting_while_the_cleanup_makes_progress() {
@@ -1555,6 +1771,49 @@ mod tests {
     }
 
     #[test]
+    fn held_votes_wait_while_a_rebuild_has_no_local_data() {
+        use super::reinject_votes;
+        let account = |n| cc_client::AccountId32::from([n; 32]);
+        let (pool, _rx) = attestor_pool::attestation_pool(attestor_pool::Config {
+            attestors: (1..4).map(account).collect(),
+            quorum: std::num::NonZero::new(3).unwrap(),
+            attestation_interval: std::num::NonZero::new(1).unwrap(),
+            start_height: 0,
+            max_catchup: std::num::NonZero::new(1_000).unwrap(),
+            start_digest: None,
+            start_height_finalized: None,
+            metrics: Box::new(attestor_pool::NoMetrics),
+        });
+        let (gossip, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let vote = |n: u8| attestor_pool::Vote {
+            chain_key: 1,
+            height: 7,
+            digest: Digest::from([0xAA; 32]),
+            attestor: attestor_primitives::AttestorId::from_public([n; 32]),
+            signature_bls: attestor_primitives::bls::WrapEncode(
+                bls_signatures::PrivateKey::new([n; 32]).sign([0u8; 1]),
+            ),
+        };
+        let votes = || vec![vote(1), vote(2)];
+
+        // Cleared by a rebuild: nothing to compare with, so every vote is kept.
+        reinject_votes(&pool, &gossip, None, 7, votes());
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(crate::vote::Gossip::Held(held)) if held.len() == 2
+        ));
+
+        // The rebuild came to another digest: the votes are for replaced blocks.
+        reinject_votes(&pool, &gossip, Some(Digest::from([0xBB; 32])), 7, votes());
+        assert!(sent.try_recv().is_err());
+
+        // Same digest: back into the pool, which now knows them.
+        reinject_votes(&pool, &gossip, Some(Digest::from([0xAA; 32])), 7, votes());
+        assert!(sent.try_recv().is_err());
+        assert!(matches!(pool.send(vote(1)), Some(Err(_))));
+    }
+
+    #[test]
     fn invalid_transaction_unlocks_if_competing_finalization_never_arrives() {
         let outcome = Outcome::Eligible {
             result: Err(subxt::Error::Transaction(
@@ -1615,6 +1874,38 @@ mod tests {
             continuity_proof: Default::default(),
         };
         assert_eq!(quorum_anchor(&signed), Some(prev));
+    }
+
+    #[test]
+    fn anchor_is_superseded_only_by_another_digest_at_or_above_its_height() {
+        let anchor = Digest::from([0x22; 32]);
+        let other = Digest::from([0x33; 32]);
+        let mut signed = attestor_primitives::SignedAttestation {
+            attestation: cached(Some(anchor)).attestation_data,
+            signature: [0u8; 96],
+            attestors: vec![],
+            continuity_proof: Default::default(),
+        };
+        let superseded = |signed: &_, height, digest| {
+            super::anchor_superseded(signed, 10, Some(AttestationInfo { height, digest }))
+        };
+
+        // An empty proof puts the anchor at height 9.
+        assert!(!super::anchor_superseded(&signed, 10, None));
+        assert!(!superseded(&signed, 9, anchor));
+        // The parent is still pending, or the watch lags.
+        assert!(!superseded(&signed, 8, other));
+        assert!(superseded(&signed, 9, other));
+
+        // Three proof blocks put it at height 6.
+        signed.continuity_proof = attestor_primitives::block::ContinuityProof {
+            lower_endpoint_digest: anchor,
+            roots: vec![Digest::zero(); 3],
+        };
+        assert!(!superseded(&signed, 6, anchor));
+        assert!(!superseded(&signed, 5, other));
+        assert!(superseded(&signed, 6, other));
+        assert!(superseded(&signed, 7, other));
     }
 
     #[test]

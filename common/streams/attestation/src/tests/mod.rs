@@ -32,6 +32,36 @@ async fn attestation_ready_simple(
     assert!(attestation.continuity_proof.is_empty());
 }
 
+/// Catching up from an anchor off the interval grid produces targets off the grid too. They must
+/// stay on the schedule peers use to decide which early votes to hold.
+#[rstest::rstest]
+#[tokio::test]
+async fn catchup_from_off_grid_anchor_stays_on_schedule(
+    #[future]
+    #[with(5, nonzero!(10), nonzero!(20))]
+    attestations: (mock::RootSender, mock::TipSender, crate::StreamAttestation),
+) {
+    let (mut roots, mut tip, mut stream_attestation) = attestations.await;
+
+    // The tip is far ahead, so the catch-up bound (5 + 20) decides where production stops.
+    for _ in 5..=40 {
+        tip.send_ready();
+    }
+    assert!(poll!(stream_attestation).is_pending());
+    for _ in 5..=25 {
+        roots.send_ready();
+    }
+
+    for expected in [25, 15] {
+        let std::task::Poll::Ready(Some(attestation)) = poll!(stream_attestation) else {
+            panic!("Failed to generate attestation");
+        };
+
+        assert_eq!(attestation.header_number(), expected);
+        assert!(crate::on_schedule(expected, 5, 10));
+    }
+}
+
 /// `note_attestation_finalization` should set `computed` to a valid range. Values like 1..0 are
 /// invalid as the end of the range is used is assumed to be strictly greater than its start.
 #[rstest::rstest]
@@ -488,4 +518,42 @@ async fn root_cache_must_shrink_with_attestation_interval(
 
     assert_eq!(attestation.header_number(), 2);
     assert_eq!(attestation.continuity_proof.len(), 1);
+}
+
+/// Resetting to the last finalized attestation drops every cached root, and the stream fetches
+/// them again. Recovering from a source reorg relies on it.
+#[rstest::rstest]
+#[tokio::test]
+async fn reversion_to_the_finalized_attestation_drops_the_cached_roots(
+    #[future]
+    #[with(0, nonzero!(2), nonzero!(2))]
+    attestations: (mock::RootSender, mock::TipSender, crate::StreamAttestation),
+) {
+    let (mut roots, mut tip, mut stream_attestation) = attestations.await;
+    assert_eq!(stream_attestation.newest_cached(), None);
+
+    for _ in 0..=2 {
+        roots.send_ready();
+        tip.send_ready();
+    }
+    assert!(poll!(stream_attestation).is_ready());
+    assert_eq!(
+        stream_attestation.newest_cached().map(|(height, _)| height),
+        Some(2)
+    );
+
+    let finalized = stream_attestation.attestation_prev;
+    stream_attestation
+        .note_attestation_chain_reversion(finalized)
+        .await;
+    assert_eq!(stream_attestation.newest_cached(), None);
+
+    for _ in 0..=2 {
+        roots.send_ready();
+        tip.send_ready();
+    }
+    let std::task::Poll::Ready(Some(attestation)) = poll!(stream_attestation) else {
+        panic!("Failed to generate attestation");
+    };
+    assert_eq!(attestation.header_number(), 2);
 }

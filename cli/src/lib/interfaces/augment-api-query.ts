@@ -165,9 +165,8 @@ declare module '@polkadot/api-base/types/storage' {
             > &
                 QueryableStorageEntry<ApiType, [u64]>;
             /**
-             * Stake bonded for each attestor at registration, settled on unregistration. Attestors
-             * registered before this map existed have no entry and fall back to the current
-             * [`MinBondRequirement`].
+             * Stake bonded for each attestor at registration, settled on unregistration. Every
+             * registered attestor has an entry.
              **/
             attestorCollateral: AugmentedQuery<
                 ApiType,

@@ -1,4 +1,5 @@
-import { WebSocketProvider, ethers } from 'ethers';
+import { ethers } from 'ethers';
+import { WebSocketProvider } from '../webSocketProvider';
 
 // BLOCKHASH(n) must return a hash only for the 256 blocks before the current one, and zero for
 // anything else. It used to return the genesis hash for n = 0 at any height, and a hash for the

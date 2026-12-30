@@ -18,15 +18,21 @@ const ZERO32: &str = "0x00000000000000000000000000000000000000000000000000000000
 
 /// Header-only block JSON for `number`, enough for alloy's `Block` to deserialize. The hash
 /// encodes `salt` and `number`, so two mocks with the same salt agree on every block (one canonical
-/// chain) and mocks with different salts are on different forks.
+/// chain) and mocks with different salts are on different forks. Block 100 is new, and each block
+/// below it is a minute older, so a tag a few blocks down is as old as a real one.
 fn header(number: u64, salt: u8) -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let timestamp = now - 100u64.saturating_sub(number) * 60;
     json!({
         "hash": block_hash(number, salt), "parentHash": ZERO32, "sha3Uncles": ZERO32,
         "miner": "0x0000000000000000000000000000000000000000",
         "stateRoot": ZERO32, "transactionsRoot": ZERO32, "receiptsRoot": ZERO32,
         "logsBloom": format!("0x{}", "00".repeat(256)),
         "difficulty": "0x0", "number": format!("{number:#x}"), "gasLimit": "0x1c9c380",
-        "gasUsed": "0x0", "timestamp": "0x64", "extraData": "0x", "mixHash": ZERO32,
+        "gasUsed": "0x0", "timestamp": format!("{timestamp:#x}"), "extraData": "0x", "mixHash": ZERO32,
         "nonce": "0x0000000000000000", "baseFeePerGas": "0x1",
         "transactions": [], "uncles": []
     })
@@ -312,6 +318,8 @@ async fn fixed_lag_ignores_a_head_the_node_does_not_serve() {
     }
     assert!(client.serves_block(100).await.unwrap());
     assert!(!client.serves_block(101).await.unwrap());
+    assert!(client.block_hash(100).await.unwrap().is_some());
+    assert_eq!(client.block_hash(101).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -367,11 +375,12 @@ async fn erroring_primary_falls_through_to_the_fallback_provider() {
     assert!(backup.tag_reads.load(Ordering::SeqCst) >= 2);
 }
 
-/// The primary's answer leads. A fallback whose tag is elsewhere, ahead or behind, is asked for the
-/// block at the candidate height and confirms the candidate's identity by hash; a fallback that is
-/// behind never drags the boundary down. Both providers are asked the tag each time.
+/// The primary's answer leads when a fallback's own tag is at or above it: the fallback is asked
+/// for the block at the candidate height and confirms it by hash. A primary ahead of every synced
+/// fallback is not taken at its word; the highest fallback tag is used. Both providers are asked
+/// the tag each time.
 #[tokio::test]
-async fn the_primary_leads_and_fallbacks_confirm_or_step_aside() {
+async fn the_primary_leads_only_up_to_what_a_fallback_tag_backs() {
     // Fallback ahead of the primary: it confirms the primary's block by hash.
     let primary = Mock::start(Some(88), Some(66), false);
     let ahead = Mock::start(Some(90), Some(70), false);
@@ -388,8 +397,8 @@ async fn the_primary_leads_and_fallbacks_confirm_or_step_aside() {
     assert_eq!(primary.tag_reads.load(Ordering::SeqCst), 1);
     assert_eq!(ahead.tag_reads.load(Ordering::SeqCst), 1);
 
-    // Fallback whose tag is behind the primary: its tag cannot confirm, so it is asked for the
-    // block at the primary's height and confirms that by hash. It does not hold the primary back.
+    // Fallback that holds the primary's block but reports the tag below it: the block exists, yet
+    // nothing but the primary says it carries the tag, so the fallback's answer is used.
     let primary = Mock::start(Some(90), Some(70), false);
     let behind = Mock::start(Some(88), Some(66), false);
     let client = Client::new_with_fallbacks(&primary.url, std::slice::from_ref(&behind.url), None)
@@ -400,8 +409,120 @@ async fn the_primary_leads_and_fallbacks_confirm_or_step_aside() {
             .get_block_number_by_tag(BlockTag::Finalized)
             .await
             .unwrap(),
-        70
+        66
     );
+}
+
+/// A primary that maps `safe` to `latest` names a block every synced fallback holds, so the hash
+/// check alone passes. The fallbacks' own tag answers must bound it; one that backs the primary is
+/// enough, so a single fallback with a stuck tag does not hold an honest primary back.
+#[tokio::test]
+async fn an_over_reporting_primary_is_bounded_by_the_fallbacks_tags() {
+    let over_reporting = Mock::start(Some(100), Some(100), false);
+    let honest = Mock::start(Some(88), Some(66), false);
+    let honest_behind = Mock::start(Some(86), Some(64), false);
+    let client = Client::new_with_fallbacks(
+        &over_reporting.url,
+        &[honest_behind.url.clone(), honest.url.clone()],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client.get_block_by_tag(BlockTag::Safe).await.unwrap(),
+        TaggedBlock {
+            number: 88,
+            hash: block_hash(88, 0).parse().unwrap(),
+        }
+    );
+
+    let primary = Mock::start(Some(90), Some(70), false);
+    let stuck_tag = Mock::start(Some(40), Some(20), false);
+    let backing = Mock::start(Some(90), Some(70), false);
+    let client = Client::new_with_fallbacks(
+        &primary.url,
+        &[stuck_tag.url.clone(), backing.url.clone()],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client
+            .get_block_number_by_tag(BlockTag::Safe)
+            .await
+            .unwrap(),
+        90
+    );
+}
+
+/// A block that is only seconds old is the chain head, not a settled block, so a fallback that does
+/// not have it yet still bounds the primary.
+#[tokio::test]
+async fn an_over_reporting_primary_is_bounded_by_a_fallback_without_its_head() {
+    let over_reporting = Mock::start(Some(100), Some(100), false);
+    let one_block_behind = Mock::start_with(Some(88), Some(66), false, 0, 99);
+    let stuck_tag = Mock::start(Some(40), Some(20), false);
+    for fallbacks in [
+        vec![one_block_behind.url.clone()],
+        vec![one_block_behind.url.clone(), stuck_tag.url.clone()],
+    ] {
+        let client = Client::new_with_fallbacks(&over_reporting.url, &fallbacks, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .get_block_number_by_tag(BlockTag::Safe)
+                .await
+                .unwrap(),
+            88
+        );
+    }
+}
+
+/// When the chain itself is slow to finalize, an honest tag is old too. A synced fallback with such a
+/// tag must still bound a primary that reports its head.
+#[tokio::test]
+async fn an_old_tag_of_a_synced_fallback_still_bounds_an_over_reporting_primary() {
+    let over_reporting = Mock::start(Some(100), Some(100), false);
+    let one_block_behind = Mock::start_with(Some(30), Some(30), false, 0, 99);
+    let client = Client::new_with_fallbacks(
+        &over_reporting.url,
+        std::slice::from_ref(&one_block_behind.url),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client
+            .get_block_number_by_tag(BlockTag::Finalized)
+            .await
+            .unwrap(),
+        30
+    );
+}
+
+/// On a chain that finalizes within seconds every tagged block is young, so a fallback that stopped
+/// syncing long ago must not count as one that is merely a block behind.
+#[tokio::test]
+async fn a_long_stopped_fallback_cannot_pin_a_fast_finalizing_chain() {
+    let primary = Mock::start(Some(100), Some(100), false);
+    let stopped = Mock::start_with(Some(30), Some(30), false, 0, 35);
+    let healthy = Mock::start_with(Some(99), Some(99), false, 0, 99);
+    for (fallbacks, expected) in [
+        (vec![stopped.url.clone()], 100),
+        (vec![stopped.url.clone(), healthy.url.clone()], 99),
+    ] {
+        let client = Client::new_with_fallbacks(&primary.url, &fallbacks, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .get_block_number_by_tag(BlockTag::Finalized)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
 }
 
 /// A fallback that stopped syncing keeps answering the same tag height forever, its block at that

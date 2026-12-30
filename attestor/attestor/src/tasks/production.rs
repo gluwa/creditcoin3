@@ -18,10 +18,29 @@ use std::sync::Arc;
 
 use futures::{StreamExt as _, TryStreamExt as _};
 
+use attestor_primitives::Digest;
 use cc_client::attestation::CcEvent;
 
 use crate::error::Error;
 use crate::shared::{AttestationInfo, Shared};
+
+/// How often the newest cached source block is compared with the source chain. New blocks are
+/// already checked by parent hash; this covers a full cache, when no new block is fetched.
+const SOURCE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Bound on the read and on the reconnect of one such comparison, which holds up the production
+/// loop while it runs.
+const SOURCE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Bound on one provider call or dial in it. Short enough that a primary that hangs leaves time
+/// for two backups.
+const SOURCE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Rebuilds in a row, without a new attestation in between, before the task gives up.
+const MAX_REBUILDS: u32 = 5;
+
+/// Pause before the first such rebuild. It doubles each time.
+const REBUILD_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub async fn run(
     shared: Arc<Shared>,
@@ -203,6 +222,13 @@ pub async fn run(
     // from the `borrow()` read below so its seen-version tracking is independent.
     let mut eligibility_rx = shared.can_attest_rx.clone();
 
+    // The check's own connection: `current_source_hash` reconnects it when a read fails.
+    let mut source_client = shared.eth.clone().with_call_timeout(SOURCE_CALL_TIMEOUT);
+    let mut rebuilds = 0u32;
+    let mut reorg_check = ReorgCheck::default();
+    let mut source_check = tokio::time::interval(SOURCE_CHECK_INTERVAL);
+    source_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         let can_attest = *shared.can_attest_rx.borrow();
         tokio::select! {
@@ -235,6 +261,29 @@ pub async fn run(
                 }
             }
 
+            _ = source_check.tick(), if can_attest => {
+                let Some((height, cached)) = stream_attestation.newest_cached() else {
+                    reorg_check = ReorgCheck::default();
+                    continue;
+                };
+                let current = tokio::select! {
+                    _ = shared.token.cancelled() => return Ok(()),
+                    current = current_source_hash(&mut source_client, height) => current,
+                };
+                if reorg_check.observe(cached, current) {
+                    tracing::warn!(
+                        height,
+                        ?cached,
+                        ?current,
+                        "🔀 source chain reorged under the cached roots — rebuilding from the last finalized attestation"
+                    );
+                    tokio::select! {
+                        _ = shared.token.cancelled() => return Ok(()),
+                        () = restart_from(&shared, &mut stream_attestation, latest_cc3) => {}
+                    }
+                }
+            }
+
             maybe_attestation = stream_attestation.next(), if can_attest => {
                 // The stream ends on a block no retry can fix, or on an interrupt. Fail fast on the
                 // first so the supervisor restarts us; a `Some(..)` pattern would instead silently
@@ -245,11 +294,34 @@ pub async fn run(
                         shared.token.cancelled().await;
                         return Ok(());
                     }
-                    return Err(Error::EthStream(
-                        roots_ended_by.take().unwrap_or(stream::eth::Error::StreamEnd),
-                    ));
+                    let err = roots_ended_by.take().unwrap_or(stream::eth::Error::StreamEnd);
+                    // The new blocks do not build on the cached ones: the source chain reorged.
+                    // Fetching from the last finalized attestation again picks up the new chain.
+                    if matches!(err, stream::eth::Error::ParentMismatch { .. })
+                        && rebuilds < MAX_REBUILDS
+                    {
+                        let delay = REBUILD_DELAY * 2u32.pow(rebuilds);
+                        rebuilds += 1;
+                        tracing::warn!(
+                            %err,
+                            rebuilds,
+                            "🔀 source chain reorged — rebuilding from the last finalized attestation"
+                        );
+                        // Before the pause, so nothing built on the replaced blocks is sent in it.
+                        forget_votes(&shared, latest_cc3);
+                        tokio::select! {
+                            _ = shared.token.cancelled() => return Ok(()),
+                            () = async {
+                                tokio::time::sleep(delay).await;
+                                restart_from(&shared, &mut stream_attestation, latest_cc3).await;
+                            } => {}
+                        }
+                        continue;
+                    }
+                    return Err(Error::EthStream(err));
                 };
                 emit_local(&shared, &attestation).await;
+                rebuilds = 0;
                 // Refresh the source-chain lag gauge with the tip the stream is tracking —
                 // the config-time seed would otherwise never be updated after startup and the
                 // gauge would drift into meaninglessness. Tip is 0 until the tip stream has
@@ -319,7 +391,11 @@ async fn emit_local(shared: &Arc<Shared>, attestation: &common::types::Attestati
     // only covers votes that reached it). The p2p task drains unconditionally, bounding memory
     // by its processing rate. A closed channel means p2p has exited; the supervisor will act on
     // that.
-    if shared.gossip_tx.send(vote).is_err() {
+    if shared
+        .gossip_tx
+        .send(crate::vote::Gossip::Vote(Box::new(vote)))
+        .is_err()
+    {
         tracing::warn!(?digest, "📭 gossip channel closed");
     }
 
@@ -672,44 +748,103 @@ async fn handle_one(
             tracing::warn!(height, ?digest, "💥 attestation chain reversion");
             let info = AttestationInfo { height, digest };
             *latest_cc3 = info;
-            shared
-                .pool_send
-                .note_attestation_chain_reversion(height, digest);
-            shared.proof_cache.clear();
-            stream_attestation
-                .note_attestation_chain_reversion(stream::util::AttestationInfo { height, digest })
-                .await;
-            let _ = shared.latest_finalized_tx.send(Some(info));
-            // Roll local-production tracking back to the revert height too. Otherwise p2p keeps
-            // the pre-revert (higher) height as "locally produced", skewing its pending-vote
-            // pruning until production re-produces past the rollback.
-            let _ = shared.local_produced_tx.send(Some(height));
-
-            // Reset metrics so operator dashboards reflect the post-rollback state immediately
-            // rather than continuing to show stale local/finalized heights and a misleading lag.
-            // Without this, the gauges would only drift back to reality on the next emit_local
-            // / cc3 finalization, which can be several blocks away after a deep revert.
-            shared.metrics.set_attestation_finalized(height);
-            shared.metrics.set_attestation_local(height);
-            shared.metrics.update_attestation_lag_eth(
-                height,
-                height,
-                shared.attestation_interval(),
-            );
-            shared.metrics.update_attestation_lag_cc3(
-                height,
-                height,
-                shared.attestation_interval(),
-            );
-            // Re-arm the health stall axis: the rebuild from the revert height to the first
-            // post-revert emit_local can exceed the stall deadline while peers keep finalizing
-            // (uneven recovery), which is exactly axis 2's trigger shape — without this the pod
-            // gets restarted mid-catch-up and re-does the same rebuild.
-            shared.health.rearm_stall_window();
+            restart_from(shared, stream_attestation, info).await;
         }
     }
 
     Ok(())
+}
+
+/// Drop the votes and proofs built above `info`, here and in the p2p outbox.
+fn forget_votes(shared: &Shared, AttestationInfo { height, digest }: AttestationInfo) {
+    shared
+        .pool_send
+        .note_attestation_chain_reversion(height, digest);
+    shared.proof_cache.clear();
+    // Same channel as the votes, so it cannot overtake or erase newer ones.
+    let _ = shared.gossip_tx.send(crate::vote::Gossip::Rebuilt);
+}
+
+/// Drop everything built above `info` (votes, proofs, cached source roots) and produce again from
+/// there. Used when the attestation chain is reverted, and when the source chain reorged under
+/// roots this attestor already cached.
+async fn restart_from(
+    shared: &Arc<Shared>,
+    stream_attestation: &mut stream::attestation::StreamAttestation,
+    info: AttestationInfo,
+) {
+    let AttestationInfo { height, digest } = info;
+    forget_votes(shared, info);
+    stream_attestation
+        .note_attestation_chain_reversion(stream::util::AttestationInfo { height, digest })
+        .await;
+    let _ = shared.latest_finalized_tx.send(Some(info));
+    // Roll local-production tracking back to the revert height too. Otherwise p2p keeps
+    // the pre-revert (higher) height as "locally produced", skewing its pending-vote
+    // pruning until production re-produces past the rollback.
+    let _ = shared.local_produced_tx.send(Some(height));
+
+    // Reset metrics so operator dashboards reflect the post-rollback state immediately
+    // rather than continuing to show stale local/finalized heights and a misleading lag.
+    // Without this, the gauges would only drift back to reality on the next emit_local
+    // / cc3 finalization, which can be several blocks away after a deep revert.
+    shared.metrics.set_attestation_finalized(height);
+    shared.metrics.set_attestation_local(height);
+    shared
+        .metrics
+        .update_attestation_lag_eth(height, height, shared.attestation_interval());
+    shared
+        .metrics
+        .update_attestation_lag_cc3(height, height, shared.attestation_interval());
+    // Re-arm the health stall axis: the rebuild from the revert height to the first
+    // post-revert emit_local can exceed the stall deadline while peers keep finalizing
+    // (uneven recovery), which is exactly axis 2's trigger shape — without this the pod
+    // gets restarted mid-catch-up and re-does the same rebuild.
+    shared.health.rearm_stall_window();
+}
+
+/// Decides from periodic re-reads of the newest cached source block whether the source chain
+/// reorged under the cache. Two mismatches in a row on the same cached block are needed, so one
+/// stray answer from a lagging or forked endpoint does not discard good work.
+#[derive(Default)]
+struct ReorgCheck {
+    /// The cached hash that did not match last time.
+    suspected: Option<Digest>,
+}
+
+impl ReorgCheck {
+    /// `current` is the hash the source chain has now, `None` if it could not be read.
+    fn observe(&mut self, cached: Digest, current: Option<Digest>) -> bool {
+        let mismatch = current.is_some_and(|current| current != cached);
+        let reorged = mismatch && self.suspected == Some(cached);
+        self.suspected = (mismatch && !reorged).then_some(cached);
+        reorged
+    }
+}
+
+/// The hash the source chain has at `height` now, or `None` if it cannot be read right now.
+///
+/// A dead connection inside `eth::Client` never repairs itself, so a failed read reconnects it.
+async fn current_source_hash(
+    eth: &mut eth::Client,
+    height: attestor_primitives::Height,
+) -> Option<Digest> {
+    match tokio::time::timeout(SOURCE_CHECK_TIMEOUT, eth.block_hash(height)).await {
+        Ok(Ok(hash)) => return hash.map(|hash| Digest::from(*hash)),
+        Ok(Err(err)) => tracing::warn!(height, %err, "source check failed; reconnecting"),
+        Err(_) => tracing::warn!(height, "source check timed out; reconnecting"),
+    }
+    if !matches!(
+        tokio::time::timeout(
+            SOURCE_CHECK_TIMEOUT,
+            eth.reconnect_with_deadline(SOURCE_CALL_TIMEOUT)
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("source check could not reconnect; trying again next time");
+    }
+    None
 }
 
 // ------------------------------ [ Helper: wait for genesis maturity ] ------------------------- //
@@ -953,11 +1088,122 @@ async fn wait_for_genesis(
 #[cfg(test)]
 mod tests {
     use super::{
-        eligibility_action, genesis_step, wait_until_eligible, wait_until_mature,
-        EligibilityAction, GenesisStep,
+        current_source_hash, eligibility_action, genesis_step, wait_until_eligible,
+        wait_until_mature, EligibilityAction, GenesisStep, ReorgCheck,
     };
     use attestor_primitives::Digest;
     use cc_client::attestation::{BlockAttestedMetadata, CcEvent};
+
+    #[test]
+    fn a_reorg_needs_two_mismatches_in_a_row() {
+        let (cached, other) = (Digest::from([1; 32]), Digest::from([2; 32]));
+        let mut check = ReorgCheck::default();
+        assert!(!check.observe(cached, Some(cached)));
+        assert!(!check.observe(cached, Some(other)));
+        // A match or an unreadable block in between starts over.
+        assert!(!check.observe(cached, Some(cached)));
+        assert!(!check.observe(cached, Some(other)));
+        assert!(!check.observe(cached, None));
+        assert!(!check.observe(cached, Some(other)));
+        assert!(check.observe(cached, Some(other)));
+        // Reported once; the rebuilt cache starts clean.
+        assert!(!check.observe(cached, Some(other)));
+        // A mismatch on another cached block does not confirm the first one.
+        let rebuilt = Digest::from([3; 32]);
+        assert!(!check.observe(rebuilt, Some(other)));
+        assert!(check.observe(rebuilt, Some(other)));
+    }
+
+    /// Minimal JSON-RPC endpoint on chain 1337. It answers `eth_chainId` until `hangs` is set and
+    /// a block request with a header hashed `0x11..`; anything else is accepted and never answered.
+    async fn mock_source(
+        listener: tokio::net::TcpListener,
+        serves_blocks: bool,
+        hangs: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut held = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = String::new();
+            while !request.ends_with('}') {
+                let mut buf = [0u8; 4096];
+                match stream.read(&mut buf).await {
+                    Ok(n) if n > 0 => request.push_str(std::str::from_utf8(&buf[..n]).unwrap()),
+                    _ => break,
+                }
+            }
+            let zero = format!("0x{}", "00".repeat(32));
+            let result = if hangs.load(std::sync::atomic::Ordering::SeqCst) {
+                None
+            } else if request.contains("eth_chainId") {
+                Some(r#""0x539""#.to_owned())
+            } else if serves_blocks && request.contains("eth_getBlockByNumber") {
+                Some(format!(
+                    r#"{{"hash":"0x{hash}","parentHash":"{zero}","sha3Uncles":"{zero}",
+                    "miner":"0x{miner}","stateRoot":"{zero}","transactionsRoot":"{zero}",
+                    "receiptsRoot":"{zero}","logsBloom":"0x{bloom}","difficulty":"0x0",
+                    "number":"0x7","gasLimit":"0x1","gasUsed":"0x0","timestamp":"0x64",
+                    "extraData":"0x","mixHash":"{zero}","nonce":"0x0000000000000000",
+                    "baseFeePerGas":"0x1","transactions":[],"uncles":[]}}"#,
+                    hash = "11".repeat(32),
+                    miner = "00".repeat(20),
+                    bloom = "00".repeat(256),
+                ))
+            } else {
+                None
+            };
+            let Some(result) = result else {
+                held.push(stream);
+                continue;
+            };
+            let id: String = request
+                .split_once(r#""id":"#)
+                .unwrap()
+                .1
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let body = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hanging_primary_leaves_time_for_the_backup() {
+        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+        let bind = || tokio::net::TcpListener::bind("127.0.0.1:0");
+        let (primary, backup) = (bind().await.unwrap(), bind().await.unwrap());
+        let url = |l: &tokio::net::TcpListener| format!("http://{}", l.local_addr().unwrap());
+        let (primary_url, backup_url) = (url(&primary), url(&backup));
+        // The backup is down when the client connects.
+        drop(backup);
+        let primary_hangs = Arc::new(AtomicBool::new(false));
+        tokio::spawn(mock_source(primary, false, primary_hangs.clone()));
+        let mut client =
+            eth::Client::new_with_fallbacks(&primary_url, std::slice::from_ref(&backup_url), None)
+                .await
+                .unwrap()
+                .with_call_timeout(super::SOURCE_CALL_TIMEOUT);
+
+        primary_hangs.store(true, Ordering::SeqCst);
+        let backup = tokio::net::TcpListener::bind(backup_url.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        tokio::spawn(mock_source(backup, true, Arc::new(AtomicBool::new(false))));
+
+        // Nothing serves the block yet, but the reconnect gets past the primary to the backup,
+        assert_eq!(current_source_hash(&mut client, 7).await, None);
+        // so the next check is answered although the primary still hangs.
+        assert_eq!(
+            current_source_hash(&mut client, 7).await,
+            Some(Digest::from([0x11; 32]))
+        );
+    }
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::time::Duration;
