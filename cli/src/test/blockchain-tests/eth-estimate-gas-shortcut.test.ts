@@ -1,4 +1,5 @@
-import { WebSocketProvider, ethers } from 'ethers';
+import { ethers } from 'ethers';
+import { WebSocketProvider } from '../webSocketProvider';
 
 // `eth_estimateGas` answers a flat 21,000 for a plain transfer without simulating it. That shortcut
 // must only apply when nothing else costs gas: no access list, no authorization list and no

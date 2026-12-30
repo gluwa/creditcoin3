@@ -260,7 +260,7 @@ jobs:
           ./target/release/creditcoin3-node benchmark pallet --chain dev --steps=20 --repeat=10 \
             --pallet evm_block --wasm-execution=compiled --heap-pages=10000 \
             --template .github/ethereum-weights.hbs \
-            --extrinsic=evm_block_transfers,evm_block_log0,evm_block_log4,evm_block_sstore_new,evm_block_sstore_change,evm_block_calldata,evm_block_modexp \
+            --extrinsic=evm_block_transfers,evm_block_log0,evm_block_log4,evm_block_sstore_new,evm_block_sstore_change,evm_block_calldata,evm_block_modexp,evm_block_ed25519 \
             --output "$OUT/evm_block.rs"
           ./target/release/creditcoin3-node benchmark pallet --chain dev --steps=10 --repeat=5 \
             --pallet evm_block --wasm-execution=compiled --heap-pages=10000 \

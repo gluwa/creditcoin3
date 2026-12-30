@@ -347,6 +347,54 @@ impl<T: frame_system::Config> WeightInfo<T> {
 			.saturating_add(T::DbWeight::get().reads(19))
 			.saturating_add(T::DbWeight::get().writes(11))
 	}
+	/// From the 2026-12-23 run on the reference machine, not the run named in the header.
+	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)
+	/// Proof: `BaseFee::BaseFeePerGas` (`max_values`: Some(1), `max_size`: Some(32), added: 527, mode: `MaxEncodedLen`)
+	/// Storage: `System::Digest` (r:1 w:1)
+	/// Proof: `System::Digest` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `EVM::AccountCodesMetadata` (r:3 w:0)
+	/// Proof: `EVM::AccountCodesMetadata` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `System::Account` (r:3 w:1)
+	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+	/// Storage: `System::Number` (r:1 w:0)
+	/// Proof: `System::Number` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `System::ExecutionPhase` (r:1 w:0)
+	/// Proof: `System::ExecutionPhase` (`max_values`: Some(1), `max_size`: Some(5), added: 500, mode: `MaxEncodedLen`)
+	/// Storage: `System::EventCount` (r:1 w:1)
+	/// Proof: `System::EventCount` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `System::Events` (r:1 w:1)
+	/// Proof: `System::Events` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `EVM::AccountCodes` (r:2 w:0)
+	/// Proof: `EVM::AccountCodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Balances::TotalIssuance` (r:1 w:1)
+	/// Proof: `Balances::TotalIssuance` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+	/// Storage: `Ethereum::CounterForPending` (r:1 w:1)
+	/// Proof: `Ethereum::CounterForPending` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+	/// Storage: `Ethereum::Pending` (r:1 w:1)
+	/// Proof: `Ethereum::Pending` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Ethereum::BlockHash` (r:1 w:1)
+	/// Proof: `Ethereum::BlockHash` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `Ethereum::CurrentTransactionStatuses` (r:0 w:1)
+	/// Proof: `Ethereum::CurrentTransactionStatuses` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Ethereum::CurrentReceipts` (r:0 w:1)
+	/// Proof: `Ethereum::CurrentReceipts` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// Storage: `Ethereum::CurrentBlock` (r:0 w:1)
+	/// Proof: `Ethereum::CurrentBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+	/// The range of component `i` is `[1, 100]`.
+	pub fn evm_block_ed25519(i: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `2659`
+		//  Estimated: `11074`
+		// Minimum execution time: 8_326_248_000 picoseconds.
+		Weight::from_parts(8_499_888_000, 0)
+			.saturating_add(Weight::from_parts(0, 11074))
+			// Standard Error: 37_194_617
+			.saturating_add(Weight::from_parts(5_610_794_543, 0).saturating_mul(i.into()))
+			.saturating_add(T::DbWeight::get().reads(19))
+			.saturating_add(T::DbWeight::get().writes(11))
+	}
 	// The `evm_block_bls_*` shapes below were measured on the same reference machine on 2026-12-28,
 	// with `--steps=10 --repeat=5`.
 	/// Storage: `BaseFee::BaseFeePerGas` (r:1 w:0)

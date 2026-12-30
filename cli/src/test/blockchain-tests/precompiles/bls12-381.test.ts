@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { WebSocketProvider, ethers } from 'ethers';
+import { ethers } from 'ethers';
+import { WebSocketProvider } from '../../webSocketProvider';
 
 // The EIP-2537 test vectors the precompile crate's unit tests also run.
 const VECTORS_DIR = resolve(__dirname, '../../../../../precompiles/bls12-381/testdata');

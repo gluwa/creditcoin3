@@ -648,6 +648,77 @@ fn register_attestor_requires_funds_for_bond_and_controller_funding() {
 }
 
 #[test]
+fn balance_locked_by_another_pallet_cannot_back_a_bond() {
+    use frame_support::traits::{LockableCurrency, WithdrawReasons};
+
+    ExtBuilder.build_and_execute(|| {
+        let free = Balances::free_balance(STASH_3);
+        let before = Attestation::get_free_balance(&STASH_3);
+
+        // Another pallet (staking, say) locks the whole stash.
+        Balances::set_lock(*b"otherlck", &STASH_3, free, WithdrawReasons::all());
+        assert_eq!(Attestation::get_free_balance(&STASH_3), 0);
+
+        let att = Attestor::new(STASH_3, ATTESTOR_1);
+        assert_noop!(
+            Attestation::register_attestor(att.stash, SUPPORTED_CHAIN_KEY, att.attestor_id),
+            Error::<Test>::InsufficientBalance
+        );
+
+        // With half of it locked elsewhere, only the other half can back bonds, and the
+        // bond's own lock does not hide the foreign one from the next registration.
+        Balances::set_lock(*b"otherlck", &STASH_3, free / 2, WithdrawReasons::all());
+        assert_eq!(Attestation::get_free_balance(&STASH_3), before - free / 2);
+        assert_ok!(Attestation::set_min_bond_requirement(
+            RuntimeOrigin::root(),
+            SUPPORTED_CHAIN_KEY,
+            free / 4
+        ));
+        let att = Attestor::new(STASH_3, ATTESTOR_1);
+        assert_ok!(Attestation::register_attestor(
+            att.stash,
+            SUPPORTED_CHAIN_KEY,
+            att.attestor_id
+        ));
+        assert_noop!(
+            Attestation::bond_extra(SUPPORTED_CHAIN_KEY, &STASH_3),
+            Error::<Test>::InsufficientBalance
+        );
+    })
+}
+
+/// A stake bonded before staking moved to holds keeps its old lock, and the next staking update adds
+/// the hold. The hold already covers the lock, so the stake must not be subtracted twice.
+#[test]
+fn a_lock_covered_by_a_hold_does_not_reduce_the_balance_for_a_bond() {
+    use frame_support::traits::{tokens::Precision, LockableCurrency, WithdrawReasons};
+
+    ExtBuilder.build_and_execute(|| {
+        let hold = RuntimeHoldReason::Staking(pallet_staking::HoldReason::Staking);
+        let before = Attestation::get_free_balance(&STASH_3);
+        let stake = before / 2;
+        assert_ok!(Staking::bond(
+            RuntimeOrigin::signed(STASH_3),
+            stake,
+            pallet_staking::RewardDestination::Staked
+        ));
+        // Same steps as `pallet_staking::testing_utils::migrate_to_old_currency`.
+        Balances::set_lock(*b"staking ", &STASH_3, stake, WithdrawReasons::all());
+        assert_ok!(<Balances as frame_support::traits::fungible::MutateHold<
+            AccountId,
+        >>::release_all(
+            &hold, &STASH_3, Precision::BestEffort
+        ));
+        assert_ok!(System::inc_consumers(&STASH_3));
+        assert_eq!(Attestation::get_free_balance(&STASH_3), before - stake);
+
+        assert_ok!(Staking::unbond(RuntimeOrigin::signed(STASH_3), 1));
+        assert_eq!(Balances::reserved_balance(STASH_3), stake);
+        assert_eq!(Attestation::get_free_balance(&STASH_3), before - stake);
+    })
+}
+
+#[test]
 fn bond_extra_never_records_a_partial_bond() {
     ExtBuilder.build_and_execute(|| {
         let att = Attestor::new(STASH_3, ATTESTOR_1);
@@ -11087,6 +11158,150 @@ mod force_apply_updates {
     }
 }
 
+#[test]
+fn an_attestor_without_a_recorded_bond_cannot_be_settled() {
+    ExtBuilder.build_and_execute(|| {
+        let att = Attestor::new(STASH_1, ATTESTOR_1);
+        assert_ok!(Attestation::register_attestor(
+            att.stash.clone(),
+            SUPPORTED_CHAIN_KEY,
+            att.attestor_id,
+        ));
+        AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+
+        assert_noop!(
+            Attestation::unregister_attestor(att.stash, SUPPORTED_CHAIN_KEY, att.attestor_id),
+            sp_runtime::DispatchError::Corruption
+        );
+    })
+}
+
+#[cfg(test)]
+mod backfill_attestor_collateral_v2_to_v3 {
+    use super::*;
+    use crate::migrations::BackfillAttestorCollateralV2ToV3;
+    use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+
+    fn register(stash: AccountId, attestor_id: AccountId) -> Attestor {
+        let attestor = Attestor::new(stash, attestor_id);
+        assert_ok!(Attestation::register_attestor(
+            attestor.stash.clone(),
+            SUPPORTED_CHAIN_KEY,
+            attestor.attestor_id,
+        ));
+        attestor
+    }
+
+    fn set_min_bond(bond: u128) {
+        assert_ok!(Attestation::set_min_bond_requirement(
+            RuntimeOrigin::root(),
+            SUPPORTED_CHAIN_KEY,
+            bond
+        ));
+    }
+
+    fn recorded(attestor_id: AccountId) -> Option<u128> {
+        Attestation::attestor_collateral(SUPPORTED_CHAIN_KEY, attestor_id)
+    }
+
+    #[test]
+    fn unrecorded_attestors_share_the_stake_the_records_do_not_cover() {
+        ExtBuilder.build_and_execute(|| {
+            let bond = Attestation::min_bond_requirement(SUPPORTED_CHAIN_KEY);
+            // Odd total for the two unrecorded attestors, so the split has a remainder.
+            let first = register(STASH_1, ATTESTOR_1);
+            set_min_bond(bond + 1);
+            register(STASH_1, ATTESTOR_2);
+            set_min_bond(bond * 3);
+            register(STASH_1, ATTESTOR_3);
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_2);
+            StorageVersion::new(2).put::<Pallet<Test>>();
+
+            BackfillAttestorCollateralV2ToV3::<Test>::on_runtime_upgrade();
+
+            assert_eq!(recorded(ATTESTOR_3), Some(bond * 3));
+            let shares = [ATTESTOR_1, ATTESTOR_2].map(|id| recorded(id).unwrap());
+            assert_eq!(shares.iter().sum::<u128>(), bond * 2 + 1);
+            assert!(shares.iter().all(|share| *share >= bond));
+            assert_eq!(
+                Pallet::<Test>::on_chain_storage_version(),
+                StorageVersion::new(3)
+            );
+
+            // Unregistering releases the recorded amount.
+            assert_ok!(Attestation::unregister_attestor(
+                first.stash,
+                SUPPORTED_CHAIN_KEY,
+                first.attestor_id,
+            ));
+            let ledger = Ledger::<Test>::get(STASH_1).unwrap();
+            assert_eq!(ledger.active, bond * 5 + 1 - shares[0]);
+        })
+    }
+
+    #[test]
+    fn each_attestor_is_recorded_with_the_bond_its_chain_requires() {
+        ExtBuilder.build_and_execute(|| {
+            assert_ok!(SupportedChains::register_chain(
+                RuntimeOrigin::root(),
+                SOURCE_CHAIN_ID + 1,
+                "Other".to_string(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                ChainEncodingVersion::V1,
+                None,
+                crate::AttestorElectionPolicy::OpenToAny,
+            ));
+            let other =
+                <<Test as Config>::SupportedChains as SupportedChainsProvider>::supported_chains()
+                    .into_iter()
+                    .find(|k| *k != SUPPORTED_CHAIN_KEY)
+                    .expect("second chain registered");
+            let bond = Attestation::min_bond_requirement(SUPPORTED_CHAIN_KEY);
+            assert_ok!(Attestation::set_min_bond_requirement(
+                RuntimeOrigin::root(),
+                other,
+                bond * 3
+            ));
+            register(STASH_1, ATTESTOR_1);
+            assert_ok!(Attestation::register_attestor(
+                RuntimeOrigin::signed(STASH_1),
+                other,
+                ATTESTOR_2
+            ));
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+            AttestorCollateral::<Test>::remove(other, ATTESTOR_2);
+            StorageVersion::new(2).put::<Pallet<Test>>();
+
+            BackfillAttestorCollateralV2ToV3::<Test>::on_runtime_upgrade();
+
+            assert_eq!(recorded(ATTESTOR_1), Some(bond));
+            assert_eq!(
+                Attestation::attestor_collateral(other, ATTESTOR_2),
+                Some(bond * 3)
+            );
+        })
+    }
+
+    #[test]
+    fn runs_once() {
+        ExtBuilder.build_and_execute(|| {
+            register(STASH_1, ATTESTOR_1);
+            AttestorCollateral::<Test>::remove(SUPPORTED_CHAIN_KEY, ATTESTOR_1);
+            StorageVersion::new(3).put::<Pallet<Test>>();
+
+            BackfillAttestorCollateralV2ToV3::<Test>::on_runtime_upgrade();
+
+            assert_eq!(recorded(ATTESTOR_1), None);
+        })
+    }
+}
+
 #[cfg(test)]
 mod migrate_attestors_count_v1_to_v2 {
     use super::*;
@@ -11739,6 +11954,39 @@ mod prevalidate_attestation_commit_extension {
                     .all(|tag| !squatter.provides.contains(tag)),
                 "an invalid submission must not conflict with the honest attestation's slot"
             );
+        })
+    }
+
+    /// The extensions' priorities add up saturating, so every tagged commit has the same one.
+    #[test]
+    fn prevalidate_gives_only_the_tagged_commit_the_highest_priority() {
+        ExtBuilder.build_and_execute(|| {
+            let attestor = Attestor::new(STASH_1, ATTESTOR_1);
+            activate(&attestor);
+            assert_ok!(Attestation::force_election(
+                RuntimeOrigin::root(),
+                SUPPORTED_CHAIN_KEY
+            ));
+            let (valid, forged) = valid_and_same_digest_forgery(vec![attestor.clone()]);
+            let other = ValidTransaction {
+                priority: 1_000_000,
+                ..Default::default()
+            };
+
+            let tagged = prevalidate(attestor.attestor_id, &valid);
+            assert_eq!(tagged.priority, u64::MAX);
+            assert_eq!(other.clone().combine_with(tagged).priority, u64::MAX);
+
+            // Without the tag the extension adds no priority.
+            for untagged in [
+                prevalidate(attestor.attestor_id, &forged),
+                prevalidate(ATTESTOR_2, &valid),
+            ] {
+                assert_eq!(
+                    other.clone().combine_with(untagged).priority,
+                    other.priority
+                );
+            }
         })
     }
 

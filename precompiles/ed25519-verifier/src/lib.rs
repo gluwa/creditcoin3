@@ -30,9 +30,9 @@ type MaxMessageSize = ConstU32<1_700_000>;
 type ED25519SignatureBytes = ConstU32<64>;
 
 // Gas costs for signature verification
-// Base cost comparable to ECRECOVER (3000 gas) which does ECDSA verification + recovery
-// ED25519 verification is similar in computational cost to ECDSA verification, so 3500 gas
-const GAS_BASE_VERIFY: u64 = 3_500; // Base cost for cryptographic signature verification
+// The base cost is fitted to timings of the wasm runtime, where the verification runs, with
+// production's weight per gas; see `evm_block_ed25519` in the runtime's EVM block benchmarks.
+const GAS_BASE_VERIFY: u64 = 7_000; // Base cost for cryptographic signature verification
 const GAS_PER_MESSAGE_BYTE: u64 = 3; // Per-byte cost of the call input (message included)
 
 #[precompile_utils::precompile]

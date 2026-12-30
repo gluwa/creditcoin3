@@ -32,6 +32,36 @@ async fn attestation_ready_simple(
     assert!(attestation.continuity_proof.is_empty());
 }
 
+/// Catching up from an anchor off the interval grid produces targets off the grid too. They must
+/// stay on the schedule peers use to decide which early votes to hold.
+#[rstest::rstest]
+#[tokio::test]
+async fn catchup_from_off_grid_anchor_stays_on_schedule(
+    #[future]
+    #[with(5, nonzero!(10), nonzero!(20))]
+    attestations: (mock::RootSender, mock::TipSender, crate::StreamAttestation),
+) {
+    let (mut roots, mut tip, mut stream_attestation) = attestations.await;
+
+    // The tip is far ahead, so the catch-up bound (5 + 20) decides where production stops.
+    for _ in 5..=40 {
+        tip.send_ready();
+    }
+    assert!(poll!(stream_attestation).is_pending());
+    for _ in 5..=25 {
+        roots.send_ready();
+    }
+
+    for expected in [25, 15] {
+        let std::task::Poll::Ready(Some(attestation)) = poll!(stream_attestation) else {
+            panic!("Failed to generate attestation");
+        };
+
+        assert_eq!(attestation.header_number(), expected);
+        assert!(crate::on_schedule(expected, 5, 10));
+    }
+}
+
 /// `note_attestation_finalization` should set `computed` to a valid range. Values like 1..0 are
 /// invalid as the end of the range is used is assumed to be strictly greater than its start.
 #[rstest::rstest]

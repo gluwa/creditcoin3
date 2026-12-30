@@ -276,6 +276,28 @@ jobs:
             --previous-tag "${{ needs.setup.outputs.previous_release }}" \
             --changelog changelog.md
 
+      - name: Append runtime info to changelog
+        shell: bash
+        run: |
+          # download-artifact does not preserve the executable bit
+          chmod a+x artifact/subwasm
+          WASM="artifact/creditcoin-${{ needs.sanity-check.outputs.TAG_NAME }}-runtime.wasm"
+          # The Docker images are already public at this point, so a subwasm failure must not block the
+          # release. b2sum gives the same Blake2-256 hash; a missing wasm still fails the step.
+          if ! artifact/subwasm info "$WASM" > runtime-info.txt; then
+            echo "::warning::subwasm could not read $WASM, release notes only have its hash"
+            HASH=$(b2sum -l 256 "$WASM" | cut -d' ' -f1)
+            echo "Blake2-256 hash: 0x$HASH" > runtime-info.txt
+          fi
+          {
+            printf '\n## Runtime info\n\n'
+            # subwasm's own "authorizeUpgrade hash" is for a parachain call, which this chain does not have
+            printf 'To authorize this upgrade, pass the **Blake2-256 hash** to system.authorizeUpgrade, not the "authorizeUpgrade hash".\n\n'
+            printf '```\n'
+            cat runtime-info.txt
+            printf '```\n'
+          } >> changelog.md
+
       - name: Compress native binaries
         shell: bash
         working-directory: artifact/

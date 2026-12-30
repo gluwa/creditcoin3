@@ -10,7 +10,7 @@
 USED_FORKS=$(find ./ -name Cargo.toml -print0 | xargs --null grep git |
 # whitelist begin
     grep -v "repository =" |
-    grep -v "homepage =" |
+    grep -vE "Cargo.toml:homepage =" |
     # frontier doesn't publish to crates.io and depends on polkadot-sdk
     grep -v github.com/paritytech/frontier |
     grep -v github.com/paritytech/polkadot-sdk |
