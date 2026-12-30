@@ -793,8 +793,8 @@ enum Outcome {
     /// the height if it still hasn't finalized after the bounded wait, so future votes and
     /// quorums aren't rejected forever behind a stale validation lock.
     Unresolved,
-    /// The retry window ran out before the txpool took our commit. Like `Unresolved`, but most of
-    /// the wait for the height to finalize is already behind us.
+    /// The pool slot was still taken when the retry window ran out. Like `Unresolved`, but we were
+    /// already watching for the height to finalize during the window.
     RetryWindowClosed,
 }
 
@@ -1239,7 +1239,7 @@ async fn submit_one(
                         height,
                         "⏰ retry window closed while re-checking the quorum"
                     );
-                    return OutcomeInternal::RetryWindowClosed;
+                    return OutcomeInternal::Unresolved;
                 }
             };
             agg = fresh;
@@ -1363,7 +1363,7 @@ async fn submit_one(
                         "⏰ submit retry window exhausted without txpool acceptance — \
                          releasing the pipeline (height unlocked for a later quorum)"
                     );
-                    return OutcomeInternal::RetryWindowClosed;
+                    return OutcomeInternal::Unresolved;
                 }
             }
         }
