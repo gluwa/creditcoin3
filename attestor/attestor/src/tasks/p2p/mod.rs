@@ -228,9 +228,8 @@ pub async fn run(
     // reached that height. Drained when `shared.local_produced_rx` changes.
     //
     // Keyed by attestor within each height so a peer flooding garbage votes that *claim* active
-    // attestor identities can occupy at most one slot per claimed attestor — it can no longer
-    // push legitimate early votes out of a shared per-height queue (one-vote-per-attestor holds
-    // even before BLS verification is possible).
+    // attestor identities can occupy at most `MAX_PENDING_DIGESTS` entries per claimed attestor —
+    // it can no longer push legitimate early votes out of a shared per-height queue.
     //
     // The per-height cap must cover the *whole* committee: a lagging node can receive every peer's
     // vote for a height before it produces local data, and quorum for a full committee is well
@@ -616,15 +615,21 @@ fn apply_peer_registry(
 }
 
 /// Pending buffer for votes that arrived before local production reached their height:
-/// `height -> (attestor -> vote)`. See the construction site in [`run`] for the admission rules.
+/// `height -> (attestor -> votes, oldest first)`. See the construction site in [`run`] for the
+/// admission rules.
 type PendingVotes = std::collections::HashMap<
     attestor_primitives::Height,
-    std::collections::HashMap<AttestorId, Vote>,
+    std::collections::HashMap<AttestorId, Vec<Vote>>,
 >;
 
+/// Votes with different digests kept per `(height, attestor)`. After a source reorg an attestor's
+/// votes for the replaced and the new block can both arrive, in any order, and only local data
+/// tells which one counts.
+const MAX_PENDING_DIGESTS: usize = 2;
+
 /// Buffer the votes of a failed submission until their height has local data again. Votes whose
-/// local data is already back are returned for verification. A vote that arrived meanwhile keeps
-/// its attestor's slot: it is newer.
+/// local data is already back are returned for verification. A held vote counts as its attestor's
+/// oldest and displaces nothing.
 fn hold_votes(
     pending_votes: &mut PendingVotes,
     votes: Vec<Vote>,
@@ -634,11 +639,14 @@ fn hold_votes(
         .into_iter()
         .partition(|vote| has_local_data(vote.height));
     for vote in held {
-        pending_votes
+        let slot = pending_votes
             .entry(vote.height)
             .or_default()
             .entry(vote.attestor.clone())
-            .or_insert(vote);
+            .or_default();
+        if slot.len() < MAX_PENDING_DIGESTS && slot.iter().all(|v| v.digest != vote.digest) {
+            slot.insert(0, vote);
+        }
     }
     ready
 }
@@ -664,7 +672,7 @@ fn drain_pending_votes(
             continue;
         };
         if has_local_data(height) {
-            ready.extend(queued.into_values());
+            ready.extend(queued.into_values().flatten());
         }
     }
 
@@ -1507,7 +1515,7 @@ async fn handle_vote_msg(
             //     `propagation_source`) to match it; a mismatch is a spoofed claim and is
             //     rejected. Without a binding yet we can't authenticate, so we admit
             //     first-come per `(height, attestor)` — the per-attestor keying still bounds
-            //     the damage to one contested slot per claimed identity.
+            //     the damage to the few contested entries of a claimed identity.
             if pubkey.is_none() {
                 // Ignore, NOT Reject: "unknown" means *our* bls_store has no pubkey for the
                 // claimed attestor — which is just as often our own staleness (an election we
@@ -1624,12 +1632,12 @@ fn duplicate_relay(
     }
 }
 
-/// Admit a `NoLocal` vote into the pending buffer, enforcing one slot per `(height, attestor)`
-/// and — when we've already learned the claimed attestor's peer id — that the authenticated
-/// gossipsub publisher matches it. Always `Ignore`: we never propagate a vote we haven't
-/// BLS-verified yet. A publisher that does not match the binding is dropped without taking the
-/// slot, but not Rejected: the vote may be a genuine one re-published under another identity, and
-/// Reject would penalize the honest neighbour that relayed it.
+/// Admit a `NoLocal` vote into the pending buffer, enforcing one vote per digest and at most
+/// [`MAX_PENDING_DIGESTS`] per `(height, attestor)`, and — when we've already learned the claimed
+/// attestor's peer id — that the authenticated gossipsub publisher matches it. Always `Ignore`: we
+/// never propagate a vote we haven't BLS-verified yet. A publisher that does not match the binding
+/// is dropped without taking the slot, but not Rejected: the vote may be a genuine one re-published
+/// under another identity, and Reject would penalize the honest neighbour that relayed it.
 fn admit_pending_vote(
     pending_votes: &mut PendingVotes,
     max_pending_per_height: usize,
@@ -1659,12 +1667,20 @@ fn admit_pending_vote(
     };
 
     let entry = pending_votes.entry(vote.height).or_default();
-    if entry.contains_key(&vote.attestor) {
-        // An authenticated vote replaces whatever occupied the slot (e.g. an earlier spoof
-        // that raced in before we had the binding). An unauthenticated one never displaces
-        // an existing entry — first-come wins so a flooder can't overwrite a real vote.
+    if let Some(slot) = entry.get_mut(&vote.attestor) {
+        // An authenticated vote replaces the one with its digest (e.g. an earlier spoof that raced
+        // in before we had the binding), or the oldest when there is no room. An unauthenticated
+        // one never displaces an existing entry — first-come wins so a flooder can't overwrite a
+        // real vote.
+        let same_digest = slot.iter().position(|v| v.digest == vote.digest);
+        let full = slot.len() >= MAX_PENDING_DIGESTS;
         if authenticated {
-            entry.insert(vote.attestor.clone(), vote);
+            if let Some(replaced) = same_digest.or(full.then_some(0)) {
+                slot.remove(replaced);
+            }
+            slot.push(vote);
+        } else if same_digest.is_none() && !full {
+            slot.push(vote);
         } else {
             tracing::debug!(
                 digest = ?vote.digest,
@@ -1679,7 +1695,7 @@ fn admit_pending_vote(
             queued = entry.len() + 1,
             "🕳️ no local data yet — queuing vote"
         );
-        entry.insert(vote.attestor.clone(), vote);
+        entry.insert(vote.attestor.clone(), vec![vote]);
     } else {
         tracing::warn!(
             digest = ?vote.digest,
@@ -3192,10 +3208,22 @@ mod tests {
     #[test]
     fn coalesced_local_production_drains_every_ready_height() {
         let mut pending = PendingVotes::new();
-        pending.entry(100).or_default().insert(att(1), vote_at(100));
-        pending.entry(110).or_default().insert(att(1), vote_at(110));
-        pending.entry(120).or_default().insert(att(1), vote_at(120));
-        pending.entry(130).or_default().insert(att(1), vote_at(130));
+        pending
+            .entry(100)
+            .or_default()
+            .insert(att(1), vec![vote_at(100)]);
+        pending
+            .entry(110)
+            .or_default()
+            .insert(att(1), vec![vote_at(110)]);
+        pending
+            .entry(120)
+            .or_default()
+            .insert(att(1), vec![vote_at(120)]);
+        pending
+            .entry(130)
+            .or_default()
+            .insert(att(1), vec![vote_at(130)]);
 
         // Simulate watch coalescing: p2p observes only the latest production update (120), while
         // proof data for 100 and 120 is already cached. Height 110 was skipped locally and is
@@ -3219,12 +3247,13 @@ mod tests {
             digest: digest(0xBB),
             ..vote_at(110)
         };
-        pending.entry(110).or_default().insert(att(1), newer);
+        pending.entry(110).or_default().insert(att(1), vec![newer]);
 
-        // Nothing local yet: both are kept, and the newer vote keeps its slot.
+        // Nothing local yet: all are kept, the held vote as the older of the two at 110.
         let held = vec![vote_at(100), vote_at(110)];
         assert!(hold_votes(&mut pending, held, |_| false).is_empty());
-        assert_eq!(pending[&110][&att(1)].digest, digest(0xBB));
+        let digests: Vec<_> = pending[&110][&att(1)].iter().map(|v| v.digest).collect();
+        assert_eq!(digests, vec![digest(0xAA), digest(0xBB)]);
 
         // The rebuild announces the finalized height first; that must not drop them.
         assert!(drain_pending_votes(&mut pending, 90, |_| false).is_empty());
@@ -3533,6 +3562,43 @@ mod tests {
             Acceptance::Ignore
         ));
         assert!(pending[&100].contains_key(&attestor));
+    }
+
+    // During a rebuild the votes for the replaced and the new block arrive in any order. Neither may
+    // push out the other, from a bound attestor or from one without a binding yet.
+    #[test]
+    fn pending_votes_for_a_replaced_and_a_new_block_are_both_kept() {
+        use super::{admit_pending_vote, hold_votes, PendingVotes};
+        let attestor = attestor_primitives::AttestorId::from_public([7; 32]);
+        let author = libp2p::PeerId::random();
+        let bound = vec![(attestor.clone(), author)];
+        let digest = |n| attestor_primitives::Digest::from([n; 32]);
+        let vote = |n| attestor_pool::Vote {
+            digest: digest(n),
+            ..copy_test_vote(&attestor)
+        };
+        let digests = |pending: &PendingVotes| -> Vec<_> {
+            pending[&100][&attestor].iter().map(|v| v.digest).collect()
+        };
+
+        // Bound: the replaced block's vote is gossiped again after the new one.
+        let mut pending = PendingVotes::new();
+        for n in [2, 1, 1] {
+            admit_pending_vote(&mut pending, 8, &bound, Some(author), vote(n));
+        }
+        assert_eq!(digests(&pending), vec![digest(2), digest(1)]);
+        // A third digest from the author takes the place of the oldest.
+        admit_pending_vote(&mut pending, 8, &bound, Some(author), vote(3));
+        assert_eq!(digests(&pending), vec![digest(1), digest(3)]);
+
+        // Not bound: a held vote of a failed submission does not block the new one, and nothing
+        // unauthenticated displaces either.
+        let mut pending = PendingVotes::new();
+        assert!(hold_votes(&mut pending, vec![vote(1)], |_| false).is_empty());
+        for n in [2, 3] {
+            admit_pending_vote(&mut pending, 8, &[], Some(author), vote(n));
+        }
+        assert_eq!(digests(&pending), vec![digest(1), digest(2)]);
     }
 
     #[test]
