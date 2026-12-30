@@ -149,6 +149,40 @@ const MODEXP_CALL: &[u8] = &[
     0x50,
 ];
 
+/// Input to the ed25519 verifier: RFC 8032's first test vector. The signature is valid, so the
+/// whole verification runs, and the message is empty, so the call buys the most work per gas.
+fn ed25519_input() -> Vec<u8> {
+    pallet_evm_precompile_ed25519_verifier::Ed25519VerifierPrecompileCall::<crate::Runtime>::verify {
+        message: Vec::new().into(),
+        signature: ED25519_SIGNATURE.to_vec().into(),
+        public_key: H256(ED25519_PUBLIC_KEY),
+    }
+    .into()
+}
+
+const ED25519_PUBLIC_KEY: [u8; 32] =
+    hex_literal::hex!("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+const ED25519_SIGNATURE: [u8; 64] = hex_literal::hex!(
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+);
+
+/// How many verifier calls one iteration of `ed25519_code` makes.
+const ED25519_UNROLL: usize = 16;
+
+/// Code that copies the verifier input, which follows the iteration count in calldata, to memory
+/// and then calls the verifier on it in a loop.
+fn ed25519_code() -> Vec<u8> {
+    let len = u8::try_from(ed25519_input().len()).expect("short input; qed");
+    // PUSH1 <len> PUSH1 32 PUSH0 CALLDATACOPY
+    let prefix = [0x60, len, 0x60, 0x20, 0x5f, 0x37];
+    // STATICCALL(GAS, 5050, 0, <len>, 0, 0) POP
+    let call = [
+        0x5f, 0x5f, 0x60, len, 0x5f, 0x61, 0x13, 0xba, 0x5a, 0xfa, 0x50,
+    ];
+    looped_after(&prefix, &call, ED25519_UNROLL)
+}
+
 fn transaction<T: Config>(
     nonce: u32,
     gas_limit: u64,
@@ -238,6 +272,8 @@ pub mod shapes {
     pub const SSTORE_CHANGE_MAX: u32 = 14_400;
     pub const CALLDATA_MAX_KIB: u32 = 5_000;
     pub const MODEXP_MAX: u32 = 150;
+    /// Not a full block: the cost is linear, and native debug builds verify slowly.
+    pub const ED25519_MAX: u32 = 100;
 
     /// `n` plain value transfers, each from its own sender to a new account.
     /// 75M gas / 21k gas caps a block at 3571.
@@ -296,6 +332,21 @@ pub mod shapes {
     pub fn modexp_run<T: Config>(i: u32) {
         let mut input = U256::from(i).to_big_endian().to_vec();
         input.extend_from_slice(&modexp_input());
+        T::transact(
+            SENDER,
+            transaction::<T>(0, BLOCK_GAS_LIMIT, CONTRACT, U256::zero(), input),
+        );
+    }
+
+    pub fn ed25519_setup<T: Config>() {
+        prepare::<T>();
+        deploy::<T>(ed25519_code());
+    }
+
+    /// One transaction making `i * ED25519_UNROLL` verifier calls on `ed25519_input`.
+    pub fn ed25519_run<T: Config>(i: u32) {
+        let mut input = U256::from(i).to_big_endian().to_vec();
+        input.extend_from_slice(&ed25519_input());
         T::transact(
             SENDER,
             transaction::<T>(0, BLOCK_GAS_LIMIT, CONTRACT, U256::zero(), input),
@@ -439,6 +490,20 @@ mod benchmarks {
         block_gas::<T>();
     }
 
+    /// `i` iterations of 16 ed25519 verifications, ~127k gas each, so 100 is ~13M gas.
+    #[benchmark]
+    fn evm_block_ed25519(i: Linear<1, ED25519_MAX>) {
+        ed25519_setup::<T>();
+
+        #[block]
+        {
+            ed25519_run::<T>(i);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
     impl_benchmark_test_suite!(
         Pallet,
         crate::evm_block_benchmarking::new_test_ext(),
@@ -485,11 +550,28 @@ mod tests {
                     modexp_setup::<Runtime>();
                     modexp_run::<Runtime>(x)
                 }
+                "ed25519" => {
+                    ed25519_setup::<Runtime>();
+                    ed25519_run::<Runtime>(x)
+                }
                 _ => unreachable!(),
             }
             finalize::<Runtime>();
             block_gas::<Runtime>()
         })
+    }
+
+    /// The verifier shape measures a successful verification, not an early exit.
+    #[test]
+    fn ed25519_shape_verifies_a_valid_signature() {
+        assert!(sp_io::crypto::ed25519_verify(
+            &sp_core::ed25519::Signature::from_raw(ED25519_SIGNATURE),
+            &[],
+            &sp_core::ed25519::Public::from_raw(ED25519_PUBLIC_KEY),
+        ));
+        // A failing call would burn all the gas it is given instead.
+        let per_call = (shape_gas("ed25519", 2) - shape_gas("ed25519", 1)) / ED25519_UNROLL as u64;
+        assert!(per_call < 10_000, "{per_call} gas per verifier call");
     }
 
     /// Every benchmarked block shape costs less ref_time, executing and
@@ -505,7 +587,7 @@ mod tests {
 
         let per_gas = crate::WeightPerGas::get().ref_time();
 
-        let shapes: [Shape; 7] = [
+        let shapes: [Shape; 8] = [
             ("transfers", TRANSFERS_MAX, W::evm_block_transfers),
             ("log0", LOG0_MAX, W::evm_block_log0),
             ("log4", LOG4_MAX, W::evm_block_log4),
@@ -517,6 +599,7 @@ mod tests {
             ),
             ("calldata", CALLDATA_MAX_KIB, W::evm_block_calldata),
             ("modexp", MODEXP_MAX, W::evm_block_modexp),
+            ("ed25519", ED25519_MAX, W::evm_block_ed25519),
         ];
         for (shape, max, weight) in shapes {
             let (gas_low, gas_high) = (shape_gas(shape, 1), shape_gas(shape, max));
