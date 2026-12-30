@@ -438,7 +438,16 @@ async fn handle_submission_result(
             .map(|info| info.height >= height)
             .unwrap_or(false);
         if !finalized && take_reinject_budget(reinject_budget, height) {
-            reinject_votes(shared, height, &votes);
+            reinject_votes(
+                &shared.pool_send,
+                &shared.gossip_tx,
+                shared
+                    .proof_cache
+                    .local_data(height)
+                    .map(|data| data.digest),
+                height,
+                votes,
+            );
         }
     }
 }
@@ -988,10 +997,29 @@ fn take_reinject_budget(state: &mut Option<(Height, u8)>, height: Height) -> boo
 /// `Sender::send` path, so the active-set check, height-admissibility window (its lower bound
 /// just dropped when the lock cleared), and `invalid` tombstones all still apply — a tombstoned
 /// (bad) fork's votes are rejected here rather than re-forming the quorum we already lost.
-fn reinject_votes(shared: &Arc<Shared>, height: Height, votes: &[Vote]) {
+///
+/// After a rebuild the held votes may be for replaced blocks, so only those matching `local`, the
+/// attestor's own current digest for the height, go back. While the rebuild has not reached the
+/// height again there is nothing to compare with: the p2p task keeps them until it has.
+fn reinject_votes(
+    pool: &attestor_pool::Sender,
+    gossip: &tokio::sync::mpsc::UnboundedSender<crate::vote::Gossip>,
+    local: Option<Digest>,
+    height: Height,
+    votes: Vec<Vote>,
+) {
+    let Some(local) = local else {
+        tracing::info!(
+            height,
+            held = votes.len(),
+            "♻️ no local data after a rebuild; keeping held votes until it is back"
+        );
+        let _ = gossip.send(crate::vote::Gossip::Held(votes));
+        return;
+    };
     let mut accepted = 0usize;
-    for vote in votes {
-        if let Some(Ok(())) = shared.pool_send.send(vote.clone()) {
+    for vote in votes.iter().filter(|vote| vote.digest == local) {
+        if let Some(Ok(())) = pool.send(vote.clone()) {
             accepted += 1;
         }
     }
@@ -1740,6 +1768,49 @@ mod tests {
             ),
             continuity_proof: Default::default(),
         }
+    }
+
+    #[test]
+    fn held_votes_wait_while_a_rebuild_has_no_local_data() {
+        use super::reinject_votes;
+        let account = |n| cc_client::AccountId32::from([n; 32]);
+        let (pool, _rx) = attestor_pool::attestation_pool(attestor_pool::Config {
+            attestors: (1..4).map(account).collect(),
+            quorum: std::num::NonZero::new(3).unwrap(),
+            attestation_interval: std::num::NonZero::new(1).unwrap(),
+            start_height: 0,
+            max_catchup: std::num::NonZero::new(1_000).unwrap(),
+            start_digest: None,
+            start_height_finalized: None,
+            metrics: Box::new(attestor_pool::NoMetrics),
+        });
+        let (gossip, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let vote = |n: u8| attestor_pool::Vote {
+            chain_key: 1,
+            height: 7,
+            digest: Digest::from([0xAA; 32]),
+            attestor: attestor_primitives::AttestorId::from_public([n; 32]),
+            signature_bls: attestor_primitives::bls::WrapEncode(
+                bls_signatures::PrivateKey::new([n; 32]).sign([0u8; 1]),
+            ),
+        };
+        let votes = || vec![vote(1), vote(2)];
+
+        // Cleared by a rebuild: nothing to compare with, so every vote is kept.
+        reinject_votes(&pool, &gossip, None, 7, votes());
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(crate::vote::Gossip::Held(held)) if held.len() == 2
+        ));
+
+        // The rebuild came to another digest: the votes are for replaced blocks.
+        reinject_votes(&pool, &gossip, Some(Digest::from([0xBB; 32])), 7, votes());
+        assert!(sent.try_recv().is_err());
+
+        // Same digest: back into the pool, which now knows them.
+        reinject_votes(&pool, &gossip, Some(Digest::from([0xAA; 32])), 7, votes());
+        assert!(sent.try_recv().is_err());
+        assert!(matches!(pool.send(vote(1)), Some(Err(_))));
     }
 
     #[test]

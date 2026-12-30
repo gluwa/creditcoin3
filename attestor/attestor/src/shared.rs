@@ -65,7 +65,7 @@ pub struct Shared {
     /// p2p retry queue only covers votes that reached it), and production must never block on
     /// p2p backpressure. The p2p task drains this unconditionally, so memory stays bounded by
     /// its processing rate; a closed channel means p2p exited and the supervisor restarts us.
-    pub gossip_tx: mpsc::UnboundedSender<crate::vote::Vote>,
+    pub gossip_tx: mpsc::UnboundedSender<crate::vote::Gossip>,
 
     /// Signals the p2p task that an attestor was chilled/kicked on-chain, so it can evict that
     /// attestor's libp2p peer (if known) from the routing table and drop the connection. Sent by

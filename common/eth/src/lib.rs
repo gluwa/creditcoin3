@@ -1258,7 +1258,7 @@ const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Default bound on re-dialling the primary in [`Client::reconnect`].
 pub const DEFAULT_PRIMARY_DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Bound on re-dialling one fallback during [`Client::reconnect_with_deadline`]. Fallbacks are
+/// Longest re-dial of one fallback during [`Client::reconnect_with_deadline`]. Fallbacks are
 /// best-effort there; a slow one must not hold a repaired primary hostage.
 pub const FALLBACK_DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1597,8 +1597,8 @@ impl Client {
             .await
     }
 
-    /// Re-dial the primary under `primary_deadline`, then each fallback under its own
-    /// [`FALLBACK_DIAL_TIMEOUT`].
+    /// Re-dial the primary under `primary_deadline`, then each fallback under the same deadline or
+    /// [`FALLBACK_DIAL_TIMEOUT`], whichever is shorter.
     ///
     /// Success means the client can serve again: the primary came back, or at least one
     /// fallback is connected. A fallback that hangs or fails keeps its previous provider (if
@@ -1655,17 +1655,18 @@ impl Client {
         // Re-dial from the *configured* list, not from the providers currently held: a
         // fallback that was unreachable at startup (and therefore never became a provider) is
         // retried here instead of being lost for the life of the process.
+        let fallback_deadline = primary_deadline.min(FALLBACK_DIAL_TIMEOUT);
         let mut new_fallbacks = Vec::with_capacity(self.fallback_urls.len());
         for (idx, raw_url) in self.fallback_urls.iter().enumerate() {
             let previous = self
                 .fallback_providers
                 .iter()
                 .find(|fp| same_endpoint(raw_url, &fp.url));
-            let dialed = tokio::time::timeout(FALLBACK_DIAL_TIMEOUT, Self::init_rpc(raw_url))
+            let dialed = tokio::time::timeout(fallback_deadline, Self::init_rpc(raw_url))
                 .await
                 .map_err(|_| {
                     Error::ClientError(anyhow::anyhow!(
-                        "fallback dial timed out after {FALLBACK_DIAL_TIMEOUT:?}"
+                        "fallback dial timed out after {fallback_deadline:?}"
                     ))
                 })
                 .and_then(|r| r);
@@ -2343,26 +2344,31 @@ impl Client {
         Err(primary_err)
     }
 
-    /// Whether any provider serves the header of block `number`, tried on the primary first and
-    /// then on each fallback, each bounded by [`Client::call_timeout`]. This is the cheap check
+    /// Whether any provider serves the header of block `number`. This is the cheap check
     /// that a reported head is real before it moves a fixed-lag maturity bound: a head number
     /// alone is just a claim, and one inflated report would otherwise release immature blocks.
-    /// `Ok(false)` when a provider answered "no such block" and none served it; an error only
-    /// when every provider failed.
+    /// See [`block_hash`](Self::block_hash).
     pub async fn serves_block(&self, number: u64) -> Result<bool, Error> {
+        Ok(self.block_hash(number).await?.is_some())
+    }
+
+    /// Hash of block `number`, from the first provider that serves its header: the primary, then
+    /// each fallback, each bounded by [`Client::call_timeout`]. `Ok(None)` when a provider
+    /// answered "no such block" and none served it; an error only when every provider failed.
+    pub async fn block_hash(&self, number: u64) -> Result<Option<BlockHash>, Error> {
         let mut got_definitive_none = false;
         let mut errors: Vec<(String, Error)> = Vec::new();
         for (label, provider) in self.providers_with_labels() {
             self.pacer.acquire().await;
             let header = provider.get_block(BlockId::Number(BlockNumberOrTag::Number(number)));
             match timed(self.call_timeout, header).await {
-                Ok(Some(_)) => return Ok(true),
+                Ok(Some(block)) => return Ok(Some(block.header.hash)),
                 Ok(None) => got_definitive_none = true,
                 Err(err) => errors.push((label, err)),
             }
         }
         match merge_provider_lookup(got_definitive_none, errors) {
-            LookupOutcome::NotFound { .. } => Ok(false),
+            LookupOutcome::NotFound { .. } => Ok(None),
             LookupOutcome::AllErrored { first, .. } => Err(first.1),
         }
     }
