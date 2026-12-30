@@ -265,6 +265,9 @@ impl frame_system::Config for Runtime {
         // pallet's storage version differs. Remove once every network runs a runtime that
         // includes it.
         pallet_supported_chains::chains_count::InitSupportedChainsCount<Runtime>,
+        // Records the bond of attestors registered before `AttestorCollateral` existed. Remove
+        // once every network runs a runtime that includes it (attestation storage version 3).
+        pallet_attestation::migrations::BackfillAttestorCollateralV2ToV3<Runtime>,
         // NOTE: all other historical migrations are intentionally NOT registered:
         // - pallet_attestation::MigrateAttestationContinuityProofV0ToV1 and
         //   MigrateAttestorsCountV1ToV2: executed everywhere (on-chain storage version 2

@@ -305,10 +305,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::AttestorNotIdle
         );
 
-        // Settle the bond recorded at registration; attestors registered before it was
-        // recorded fall back to the current minimum.
+        // Settle the bond recorded at registration; every registered attestor has a record.
         let bond = AttestorCollateral::<T>::take(chain_key, &attestor_id)
-            .unwrap_or_else(|| Self::min_bond_requirement(chain_key));
+            .ok_or(DispatchError::Corruption)?;
 
         let mut ledger = Self::ledger(&stash).ok_or(Error::<T>::NotStash)?;
         // Value is the minimum of the bond and the active amount
