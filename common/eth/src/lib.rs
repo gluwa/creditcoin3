@@ -1118,6 +1118,10 @@ pub type AlloyB256 = BlockHash;
 /// minutes old on Ethereum. Must be below the normal `safe` lag of the chain.
 const MIN_TAG_AGE_SECS: u64 = 2 * 60;
 
+/// A provider that lacks the candidate block and whose own tagged block is older than this has
+/// stopped syncing: its tag must not hold the others back.
+const MAX_LOWER_TAG_AGE_SECS: u64 = 60 * 60;
+
 /// What one provider said about the candidate block in [`Client::get_block_by_tag`].
 enum Confirmation {
     /// It has the candidate height; this is the hash it has there.
@@ -2401,7 +2405,8 @@ impl Client {
     /// deployment change that gives this check its teeth.
     ///
     /// The exception is a candidate younger than [`MIN_TAG_AGE_SECS`]: that is the chain head, not a
-    /// settled block, so a lower tag from a provider that does not have it yet counts too.
+    /// settled block, so a lower tag from a provider that does not have it yet counts too, unless
+    /// that tag is older than [`MAX_LOWER_TAG_AGE_SECS`].
     pub async fn get_block_by_tag(&self, tag: BlockTag) -> Result<TaggedBlock, Error> {
         use futures::future::join_all;
 
@@ -2510,6 +2515,7 @@ impl Client {
                         Confirmation::Hash(hash) => *hash == candidate.hash,
                         Confirmation::Behind(_) | Confirmation::Failed(_) => {
                             now.saturating_sub(times[&candidate_label]) < MIN_TAG_AGE_SECS
+                                && now.saturating_sub(times[label]) < MAX_LOWER_TAG_AGE_SECS
                         }
                         Confirmation::Missing => false,
                     };

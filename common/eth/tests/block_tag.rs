@@ -477,6 +477,30 @@ async fn an_over_reporting_primary_is_bounded_by_a_fallback_without_its_head() {
     }
 }
 
+/// On a chain that finalizes within seconds every tagged block is young, so a fallback that stopped
+/// syncing long ago must not count as one that is merely a block behind.
+#[tokio::test]
+async fn a_long_stopped_fallback_cannot_pin_a_fast_finalizing_chain() {
+    let primary = Mock::start(Some(100), Some(100), false);
+    let stopped = Mock::start_with(Some(30), Some(30), false, 0, 35);
+    let healthy = Mock::start_with(Some(99), Some(99), false, 0, 99);
+    for (fallbacks, expected) in [
+        (vec![stopped.url.clone()], 100),
+        (vec![stopped.url.clone(), healthy.url.clone()], 99),
+    ] {
+        let client = Client::new_with_fallbacks(&primary.url, &fallbacks, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .get_block_number_by_tag(BlockTag::Finalized)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+}
+
 /// A fallback that stopped syncing keeps answering the same tag height forever, its block at that
 /// height hashes identically to the canonical chain, and it has nothing at the candidate height.
 /// It must neither pin the boundary nor veto it.
