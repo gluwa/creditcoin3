@@ -5,9 +5,10 @@
 use crate::Runtime;
 use frame_support::weights::Weight;
 
-/// Whole EVM blocks, executed and finalized. Only the production-pricing
-/// tests read them.
-#[cfg(all(test, not(any(feature = "devnet", feature = "fast-runtime"))))]
+/// Whole EVM blocks, executed and finalized. Only the per-gas tests read them,
+/// which outside production pricing check the BLS12-381 shapes alone.
+#[cfg(test)]
+#[cfg_attr(any(feature = "devnet", feature = "fast-runtime"), allow(dead_code))]
 pub mod evm_block;
 /// `pallet_ethereum`'s `on_finalize`, from `ethereum_finalize_benchmarking`.
 #[allow(dead_code)]

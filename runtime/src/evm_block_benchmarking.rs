@@ -373,6 +373,193 @@ pub mod shapes {
     }
 }
 
+/// Blocks of calls to the BLS12-381 precompiles of EIP-2537, one kind of call
+/// per shape. Ethereum's gas for them assumes a native implementation, so each
+/// shape's time per gas is what tells whether `BLS_GAS_MULTIPLIER` covers the
+/// wasm one. Change a multiplier and the `max` sizes below have to follow.
+pub mod bls {
+    use super::*;
+    use pallet_evm::Runner;
+
+    const MAP_FP_TO_G1: u8 = 0x10;
+    const MAP_FP2_TO_G2: u8 = 0x11;
+    /// Makes the calls that build the inputs, so `SENDER`'s nonce stays at 0.
+    const BUILDER: H160 = H160::repeat_byte(0xbb);
+
+    /// What every call in a block is given. The numbers are pairs per call.
+    #[derive(Clone, Copy)]
+    pub enum Call {
+        G1Add,
+        G1Msm(u32),
+        G2Add,
+        G2Msm(u32),
+        Pairing(u32),
+        MapFpToG1,
+        MapFp2ToG2,
+    }
+
+    /// A block shape: `unroll` calls per loop iteration, up to `max` iterations.
+    ///
+    /// `max` fills a block. Devnet and fast-runtime multiply the gas of these calls by more
+    /// (see `BLS_GAS_MULTIPLIER`), so fewer of them fit there.
+    pub struct Shape {
+        pub call: Call,
+        pub unroll: usize,
+        pub max: u32,
+    }
+
+    pub const G1_ADD: Shape = shape(Call::G1Add, 1, 29_000, 5_000);
+    pub const G1_MSM_1: Shape = shape(Call::G1Msm(1), 1, 484, 163);
+    pub const G1_MSM_128: Shape = shape(Call::G1Msm(128), 1, 7, 2);
+    pub const G2_ADD: Shape = shape(Call::G2Add, 1, 20_000, 3_100);
+    pub const G2_MSM_1: Shape = shape(Call::G2Msm(1), 1, 256, 88);
+    pub const G2_MSM_128: Shape = shape(Call::G2Msm(128), 1, 4, 1);
+    pub const PAIRING_1: Shape = shape(Call::Pairing(1), 1, 82, 27);
+    pub const PAIRING_16: Shape = shape(Call::Pairing(16), 1, 10, 3);
+    pub const MAP_FP_TO_G1_SHAPE: Shape = shape(Call::MapFpToG1, 4, 262, 88);
+    pub const MAP_FP2_TO_G2_SHAPE: Shape = shape(Call::MapFp2ToG2, 1, 244, 81);
+
+    /// `max` in production, `small_max` in devnet and fast-runtime.
+    const fn shape(call: Call, unroll: usize, max: u32, small_max: u32) -> Shape {
+        let max = if cfg!(any(feature = "devnet", feature = "fast-runtime")) {
+            small_max
+        } else {
+            max
+        };
+        Shape { call, unroll, max }
+    }
+
+    impl Call {
+        fn address(self) -> u8 {
+            match self {
+                Call::G1Add => 0x0b,
+                Call::G1Msm(_) => 0x0c,
+                Call::G2Add => 0x0d,
+                Call::G2Msm(_) => 0x0e,
+                Call::Pairing(_) => 0x0f,
+                Call::MapFpToG1 => MAP_FP_TO_G1,
+                Call::MapFp2ToG2 => MAP_FP2_TO_G2,
+            }
+        }
+
+        fn output_len(self) -> u16 {
+            match self {
+                Call::G1Add | Call::G1Msm(_) | Call::MapFpToG1 => 128,
+                Call::G2Add | Call::G2Msm(_) | Call::MapFp2ToG2 => 256,
+                Call::Pairing(_) => 32,
+            }
+        }
+
+        /// The input every call gets: distinct points of the right subgroups
+        /// and scalars with most bits set.
+        fn input<T: Config>(self) -> Vec<u8> {
+            let pairs = |k: u32, pair: &dyn Fn(u32) -> Vec<u8>| (0..k).flat_map(pair).collect();
+            match self {
+                Call::G1Add => [g1::<T>(0), g1::<T>(1)].concat(),
+                Call::G2Add => [g2::<T>(0), g2::<T>(1)].concat(),
+                Call::G1Msm(k) => pairs(k, &|i| [g1::<T>(i), scalar(i)].concat()),
+                Call::G2Msm(k) => pairs(k, &|i| [g2::<T>(i), scalar(i)].concat()),
+                Call::Pairing(k) => pairs(k, &|i| [g1::<T>(i), g2::<T>(i)].concat()),
+                Call::MapFpToG1 => fp(0),
+                Call::MapFp2ToG2 => [fp(0), fp(1)].concat(),
+            }
+        }
+    }
+
+    /// A field element that differs for every `i`.
+    fn fp(i: u32) -> Vec<u8> {
+        let mut element = vec![0; 64];
+        element[60..].copy_from_slice(&(i + 1).to_be_bytes());
+        element
+    }
+
+    fn scalar(i: u32) -> Vec<u8> {
+        let mut scalar = vec![0xff; 32];
+        scalar[28..].copy_from_slice(&i.to_be_bytes());
+        scalar
+    }
+
+    fn g1<T: Config>(i: u32) -> Vec<u8> {
+        output::<T>(MAP_FP_TO_G1, fp(i))
+    }
+
+    fn g2<T: Config>(i: u32) -> Vec<u8> {
+        output::<T>(MAP_FP2_TO_G2, [fp(i), fp(i + 1_000)].concat())
+    }
+
+    /// What the precompile at `address` returns for `input`.
+    fn output<T: Config>(address: u8, input: Vec<u8>) -> Vec<u8> {
+        let info = <T as pallet_evm::Config>::Runner::call(
+            BUILDER,
+            H160::from_low_u64_be(address.into()),
+            input,
+            U256::zero(),
+            1_000_000,
+            None,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
+            None,
+            None,
+            <T as pallet_evm::Config>::config(),
+        )
+        .unwrap_or_else(|_| panic!("building a benchmark input failed"));
+        assert!(info.exit_reason.is_succeed(), "a map precompile failed");
+        info.value
+    }
+
+    /// Code that copies the input, which follows the iteration count in
+    /// calldata, to memory once, then calls the precompile on it in a loop.
+    fn code(shape: &Shape, input_len: usize) -> Vec<u8> {
+        let [len_high, len_low] = u16::try_from(input_len)
+            .expect("inputs are shorter than 64 KiB; qed")
+            .to_be_bytes();
+        let [out_high, out_low] = shape.call.output_len().to_be_bytes();
+        // PUSH2 <len> PUSH1 32 PUSH0 CALLDATACOPY
+        let prefix = [0x61, len_high, len_low, 0x60, 0x20, 0x5f, 0x37];
+        // STATICCALL(GAS, <address>, 0, <len>, <len>, <output len>) POP
+        let call = [
+            0x61,
+            out_high,
+            out_low,
+            0x61,
+            len_high,
+            len_low,
+            0x61,
+            len_high,
+            len_low,
+            0x5f,
+            0x60,
+            shape.call.address(),
+            0x5a,
+            0xfa,
+            0x50,
+        ];
+        looped_after(&prefix, &call, shape.unroll)
+    }
+
+    /// Installs the shape's contract and returns the input its calls take.
+    pub fn setup<T: Config>(shape: &Shape) -> Vec<u8> {
+        prepare::<T>();
+        let input = shape.call.input::<T>();
+        deploy::<T>(code(shape, input.len()));
+        input
+    }
+
+    /// One transaction running `i` iterations of the shape's calls on `input`.
+    pub fn run<T: Config>(i: u32, input: Vec<u8>) {
+        let mut data = U256::from(i).to_big_endian().to_vec();
+        data.extend_from_slice(&input);
+        T::transact(
+            SENDER,
+            transaction::<T>(0, BLOCK_GAS_LIMIT, CONTRACT, U256::zero(), data),
+        );
+    }
+}
+
 #[cfg(test)]
 pub fn new_test_ext() -> sp_io::TestExternalities {
     use sp_runtime::BuildStorage;
@@ -504,6 +691,136 @@ mod benchmarks {
         block_gas::<T>();
     }
 
+    #[benchmark]
+    fn evm_block_bls_g1_add(i: Linear<1, { bls::G1_ADD.max }>) {
+        let input = bls::setup::<T>(&bls::G1_ADD);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_g1_msm_1(i: Linear<1, { bls::G1_MSM_1.max }>) {
+        let input = bls::setup::<T>(&bls::G1_MSM_1);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_g1_msm_128(i: Linear<1, { bls::G1_MSM_128.max }>) {
+        let input = bls::setup::<T>(&bls::G1_MSM_128);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_g2_add(i: Linear<1, { bls::G2_ADD.max }>) {
+        let input = bls::setup::<T>(&bls::G2_ADD);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_g2_msm_1(i: Linear<1, { bls::G2_MSM_1.max }>) {
+        let input = bls::setup::<T>(&bls::G2_MSM_1);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_g2_msm_128(i: Linear<1, { bls::G2_MSM_128.max }>) {
+        let input = bls::setup::<T>(&bls::G2_MSM_128);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_pairing_1(i: Linear<1, { bls::PAIRING_1.max }>) {
+        let input = bls::setup::<T>(&bls::PAIRING_1);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_pairing_16(i: Linear<1, { bls::PAIRING_16.max }>) {
+        let input = bls::setup::<T>(&bls::PAIRING_16);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_map_fp_to_g1(i: Linear<1, { bls::MAP_FP_TO_G1_SHAPE.max }>) {
+        let input = bls::setup::<T>(&bls::MAP_FP_TO_G1_SHAPE);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
+    #[benchmark]
+    fn evm_block_bls_map_fp2_to_g2(i: Linear<1, { bls::MAP_FP2_TO_G2_SHAPE.max }>) {
+        let input = bls::setup::<T>(&bls::MAP_FP2_TO_G2_SHAPE);
+
+        #[block]
+        {
+            bls::run::<T>(i, input);
+            finalize::<T>();
+        }
+
+        block_gas::<T>();
+    }
+
     impl_benchmark_test_suite!(
         Pallet,
         crate::evm_block_benchmarking::new_test_ext(),
@@ -511,18 +828,44 @@ mod benchmarks {
     );
 }
 
-/// Only production pricing is checked. Devnet and fast-runtime fit 75M gas into
-/// a third of the weight, which underprices EVM execution itself; with nothing
-/// of value at stake there, that is accepted, and these tests are not built.
-#[cfg(all(test, not(any(feature = "devnet", feature = "fast-runtime"))))]
+/// For the EVM's own shapes only production pricing is checked. Devnet and
+/// fast-runtime fit 75M gas into a third of the weight, which underprices EVM
+/// execution itself; with nothing of value at stake there, that is accepted,
+/// and that test is not built. The BLS12-381 precompiles are priced per profile
+/// (see `BLS_GAS_MULTIPLIER`), so theirs is built in every one.
+#[cfg(test)]
 mod tests {
-    use super::shapes::*;
     use super::*;
     use crate::Runtime;
     use frame_support::weights::Weight;
 
+    type W = crate::weights::evm_block::WeightInfo<Runtime>;
+
+    /// Checks that a shape, benchmarked at `weight`, costs no more ref_time per
+    /// gas than `WeightPerGas` charges: both for each further unit of it and
+    /// for a block full of it.
+    fn check(shape: &str, max: u32, gas: &dyn Fn(u32) -> u64, weight: fn(u32) -> Weight) {
+        let per_gas = crate::WeightPerGas::get().ref_time();
+        let (gas_low, gas_high) = (gas(1), gas(max));
+        let (low, high) = (weight(1).ref_time(), weight(max).ref_time());
+
+        let full = high / gas_high;
+        // A shape that fits a block only once has no further unit to price.
+        let marginal = if max > 1 {
+            (high - low) / (gas_high - gas_low)
+        } else {
+            full
+        };
+        println!("{shape}: {marginal} marginal, {full} full block, {per_gas} charged ref_time/gas");
+        assert!(
+            marginal <= per_gas && full <= per_gas,
+            "{shape} costs more ref_time per gas than WeightPerGas charges"
+        );
+    }
+
     /// Gas each shape uses at size `x`, in a fresh block.
     fn shape_gas(shape: &str, x: u32) -> u64 {
+        use super::shapes::*;
         new_test_ext().execute_with(|| {
             match shape {
                 "transfers" => transfers_run::<Runtime>(transfers_setup::<Runtime>(x)),
@@ -578,14 +921,12 @@ mod tests {
     /// finalizing, than the weight its gas is charged. `on_initialize` reserves
     /// only the fixed part of `on_finalize`, so this is what keeps the rest of
     /// it inside the block's normal budget.
+    #[cfg(not(any(feature = "devnet", feature = "fast-runtime")))]
     #[test]
     fn per_gas_charge_covers_execution_and_finalize() {
-        use crate::weights::evm_block::WeightInfo as Bench;
-        type W = Bench<Runtime>;
+        use super::shapes::*;
         /// A block shape, its largest size and its benchmarked weight function.
         type Shape = (&'static str, u32, fn(u32) -> Weight);
-
-        let per_gas = crate::WeightPerGas::get().ref_time();
 
         let shapes: [Shape; 8] = [
             ("transfers", TRANSFERS_MAX, W::evm_block_transfers),
@@ -602,18 +943,59 @@ mod tests {
             ("ed25519", ED25519_MAX, W::evm_block_ed25519),
         ];
         for (shape, max, weight) in shapes {
-            let (gas_low, gas_high) = (shape_gas(shape, 1), shape_gas(shape, max));
-            let (low, high) = (weight(1).ref_time(), weight(max).ref_time());
+            check(shape, max, &|x| shape_gas(shape, x), weight);
+        }
+    }
 
-            let marginal = (high - low) / (gas_high - gas_low);
-            let full = high / gas_high;
-            println!(
-                "{shape}: {marginal} marginal, {full} full block, {per_gas} charged ref_time/gas"
-            );
-            assert!(
-                marginal <= per_gas && full <= per_gas,
-                "{shape} costs more ref_time per gas than WeightPerGas charges"
-            );
+    /// The same for blocks of BLS12-381 precompile calls, in every profile: the
+    /// multipliers on their gas differ between profiles, as `WeightPerGas` does.
+    #[test]
+    fn per_gas_charge_covers_the_bls12_381_precompiles() {
+        /// A block of BLS12-381 precompile calls and its benchmarked weight function.
+        type BlsShape = (&'static str, &'static bls::Shape, fn(u32) -> Weight);
+
+        let bls_shapes: [BlsShape; 10] = [
+            ("bls_g1_add", &bls::G1_ADD, W::evm_block_bls_g1_add),
+            ("bls_g1_msm_1", &bls::G1_MSM_1, W::evm_block_bls_g1_msm_1),
+            (
+                "bls_g1_msm_128",
+                &bls::G1_MSM_128,
+                W::evm_block_bls_g1_msm_128,
+            ),
+            ("bls_g2_add", &bls::G2_ADD, W::evm_block_bls_g2_add),
+            ("bls_g2_msm_1", &bls::G2_MSM_1, W::evm_block_bls_g2_msm_1),
+            (
+                "bls_g2_msm_128",
+                &bls::G2_MSM_128,
+                W::evm_block_bls_g2_msm_128,
+            ),
+            ("bls_pairing_1", &bls::PAIRING_1, W::evm_block_bls_pairing_1),
+            (
+                "bls_pairing_16",
+                &bls::PAIRING_16,
+                W::evm_block_bls_pairing_16,
+            ),
+            (
+                "bls_map_fp_to_g1",
+                &bls::MAP_FP_TO_G1_SHAPE,
+                W::evm_block_bls_map_fp_to_g1,
+            ),
+            (
+                "bls_map_fp2_to_g2",
+                &bls::MAP_FP2_TO_G2_SHAPE,
+                W::evm_block_bls_map_fp2_to_g2,
+            ),
+        ];
+        for (name, shape, weight) in bls_shapes {
+            let gas = |x: u32| {
+                new_test_ext().execute_with(|| {
+                    let input = bls::setup::<Runtime>(shape);
+                    bls::run::<Runtime>(x, input);
+                    finalize::<Runtime>();
+                    block_gas::<Runtime>()
+                })
+            };
+            check(name, shape.max, &gas, weight);
         }
     }
 }

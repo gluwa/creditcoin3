@@ -18,6 +18,7 @@ members = [
     "precompiles/substrate-transfer",
     "precompiles/block-prover",
     "precompiles/attestor-stash",
+    "precompiles/bls12-381",
     "common/cc-client",
     "common/continuity",
     "common/eth",
@@ -77,6 +78,11 @@ tokio-test = "0.4.4"
 # Substrate Client
 affix = "0.1"
 anyhow = { version = "1.0.68", default-features = false }
+ark-bls12-381 = { version = "0.4.0", default-features = false, features = [
+    "curve",
+] }
+ark-ec = { version = "0.4.2", default-features = false }
+ark-ff = { version = "0.4.2", default-features = false }
 async-stream = { version = "0.3.6" }
 async-trait = { version = "0.1.42" }
 axum = { version = "0.8" }
@@ -298,6 +304,7 @@ ethabi = { version = "18.0.0", default-features = false }
 # Usc
 pallet-evm-precompile-attestor-stash = { path = "precompiles/attestor-stash", default-features = false }
 pallet-evm-precompile-block-prover = { path = "precompiles/block-prover", default-features = false }
+pallet-evm-precompile-bls12-381 = { path = "precompiles/bls12-381", default-features = false }
 pallet-evm-precompile-chain-info = { path = "precompiles/chain-info", default-features = false }
 # Signature verifier
 pallet-evm-precompile-ed25519-verifier = { path = "precompiles/ed25519-verifier", default-features = false }

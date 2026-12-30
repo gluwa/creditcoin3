@@ -1,0 +1,26 @@
+[package]
+authors = { workspace = true }
+description = "EIP-2537 precompiles for operations on the BLS12-381 curve"
+edition = "2021"
+name = "pallet-evm-precompile-bls12-381"
+rust-version = { workspace = true }
+version = "0.1.0"
+
+[dependencies]
+# Arkworks
+ark-bls12-381 = { workspace = true }
+ark-ec = { workspace = true }
+ark-ff = { workspace = true }
+
+# Frontier
+fp-evm = { workspace = true }
+
+[dev-dependencies]
+hex = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+sp-core = { workspace = true, features = ["std"] }
+
+[features]
+default = ["std"]
+std = ["ark-bls12-381/std", "ark-ec/std", "ark-ff/std", "fp-evm/std"]

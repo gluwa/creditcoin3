@@ -249,16 +249,25 @@ jobs:
 
       # Whole EVM blocks, executed and finalized, one transaction shape per benchmark. Their
       # weight per gas is checked against WeightPerGas, so these are the numbers to commit.
+      # The shapes are listed by name, so a new one has to be added here. The BLS12-381 ones
+      # get fewer steps: at 20 steps and 10 repeats they add over two hours, and the job then
+      # outlives its runner VM, which the Linode cleaner removes after five hours.
       - name: Benchmark EVM blocks
         if: ${{ needs.should-run.outputs.ethereum == 'true' }}
         run: |
           OUT="$RUNNER_TEMP/pallet-ethereum-weights"
           mkdir -p "$OUT"
           ./target/release/creditcoin3-node benchmark pallet --chain dev --steps=20 --repeat=10 \
-            --pallet evm_block --extrinsic='*' --wasm-execution=compiled --heap-pages=10000 \
+            --pallet evm_block --wasm-execution=compiled --heap-pages=10000 \
             --template .github/ethereum-weights.hbs \
+            --extrinsic=evm_block_transfers,evm_block_log0,evm_block_log4,evm_block_sstore_new,evm_block_sstore_change,evm_block_calldata,evm_block_modexp,evm_block_ed25519 \
             --output "$OUT/evm_block.rs"
-          cat "$OUT/evm_block.rs"
+          ./target/release/creditcoin3-node benchmark pallet --chain dev --steps=10 --repeat=5 \
+            --pallet evm_block --wasm-execution=compiled --heap-pages=10000 \
+            --template .github/ethereum-weights.hbs \
+            --extrinsic=evm_block_bls_g1_add,evm_block_bls_g1_msm_1,evm_block_bls_g1_msm_128,evm_block_bls_g2_add,evm_block_bls_g2_msm_1,evm_block_bls_g2_msm_128,evm_block_bls_pairing_1,evm_block_bls_pairing_16,evm_block_bls_map_fp_to_g1,evm_block_bls_map_fp2_to_g2 \
+            --output "$OUT/evm_block_bls.rs"
+          cat "$OUT"/evm_block*.rs
 
       - name: Upload pallet_ethereum weights
         if: ${{ needs.should-run.outputs.ethereum == 'true' }}

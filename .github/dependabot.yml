@@ -74,6 +74,7 @@ updates:
       - "/precompiles/attestor-stash"
       - "/precompiles/chain-info"
       - "/precompiles/block-prover"
+      - "/precompiles/bls12-381"
       - "/precompiles/ed25519-verifier"
       - "/precompiles/sr25519-verifier"
       - "/precompiles/substrate-transfer"
