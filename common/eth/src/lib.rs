@@ -1118,9 +1118,10 @@ pub type AlloyB256 = BlockHash;
 /// minutes old on Ethereum. Must be below the normal `safe` lag of the chain.
 const MIN_TAG_AGE_SECS: u64 = 2 * 60;
 
-/// A provider that lacks the candidate block and whose own tagged block is older than this has
-/// stopped syncing: its tag must not hold the others back.
-const MAX_LOWER_TAG_AGE_SECS: u64 = 60 * 60;
+/// A provider that lacks the candidate block and whose newest block is older than this has stopped
+/// syncing: its tag must not hold the others back. The age of its tagged block would not tell, since
+/// that also grows when the chain itself is slow to finalize.
+const MAX_HEAD_AGE_SECS: u64 = 60 * 60;
 
 /// What one provider said about the candidate block in [`Client::get_block_by_tag`].
 enum Confirmation {
@@ -2406,7 +2407,7 @@ impl Client {
     ///
     /// The exception is a candidate younger than [`MIN_TAG_AGE_SECS`]: that is the chain head, not a
     /// settled block, so a lower tag from a provider that does not have it yet counts too, unless
-    /// that tag is older than [`MAX_LOWER_TAG_AGE_SECS`].
+    /// that provider's newest block is older than [`MAX_HEAD_AGE_SECS`].
     pub async fn get_block_by_tag(&self, tag: BlockTag) -> Result<TaggedBlock, Error> {
         use futures::future::join_all;
 
@@ -2471,6 +2472,7 @@ impl Client {
                 // The highest tag answer among providers that hold the candidate block but report
                 // the tag below it.
                 let mut lower: Option<(String, TaggedBlock)> = None;
+                let too_fresh = now.saturating_sub(times[&candidate_label]) < MIN_TAG_AGE_SECS;
                 let checks = reported
                     .iter()
                     .filter(|(label, _)| *label != candidate_label)
@@ -2482,7 +2484,7 @@ impl Client {
                             .expect("label came from this provider list");
                         async move {
                             if block.number == candidate.number {
-                                return (label, block, Confirmation::Hash(block.hash));
+                                return (label, block, Confirmation::Hash(block.hash), false);
                             }
                             // A different tag height says nothing about whether this provider holds
                             // the candidate block: `safe` and `finalized` trail the head by dozens of
@@ -2507,16 +2509,31 @@ impl Client {
                                 Ok(None) => Confirmation::Missing,
                                 Err(e) => Confirmation::Failed(e),
                             };
-                            (label, block, confirmation)
+                            // Only a too fresh candidate lets these providers bound it. A head that
+                            // cannot be read counts as synced: that costs a delay, not a wrong block.
+                            let unconfirmed = matches!(
+                                confirmation,
+                                Confirmation::Behind(_) | Confirmation::Failed(_)
+                            );
+                            let stopped = if too_fresh && unconfirmed {
+                                pacer.acquire().await;
+                                let head = timed(
+                                    timeout,
+                                    provider.get_block(BlockId::Number(BlockNumberOrTag::Latest)),
+                                )
+                                .await;
+                                matches!(head, Ok(Some(b))
+                                    if now.saturating_sub(b.header.timestamp) >= MAX_HEAD_AGE_SECS)
+                            } else {
+                                false
+                            };
+                            (label, block, confirmation, stopped)
                         }
                     });
-                for (label, block, confirmation) in join_all(checks).await {
+                for (label, block, confirmation, stopped) in join_all(checks).await {
                     let usable = match &confirmation {
                         Confirmation::Hash(hash) => *hash == candidate.hash,
-                        Confirmation::Behind(_) | Confirmation::Failed(_) => {
-                            now.saturating_sub(times[&candidate_label]) < MIN_TAG_AGE_SECS
-                                && now.saturating_sub(times[label]) < MAX_LOWER_TAG_AGE_SECS
-                        }
+                        Confirmation::Behind(_) | Confirmation::Failed(_) => too_fresh && !stopped,
                         Confirmation::Missing => false,
                     };
                     if usable

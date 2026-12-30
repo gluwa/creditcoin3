@@ -477,6 +477,28 @@ async fn an_over_reporting_primary_is_bounded_by_a_fallback_without_its_head() {
     }
 }
 
+/// When the chain itself is slow to finalize, an honest tag is old too. A synced fallback with such a
+/// tag must still bound a primary that reports its head.
+#[tokio::test]
+async fn an_old_tag_of_a_synced_fallback_still_bounds_an_over_reporting_primary() {
+    let over_reporting = Mock::start(Some(100), Some(100), false);
+    let one_block_behind = Mock::start_with(Some(30), Some(30), false, 0, 99);
+    let client = Client::new_with_fallbacks(
+        &over_reporting.url,
+        std::slice::from_ref(&one_block_behind.url),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        client
+            .get_block_number_by_tag(BlockTag::Finalized)
+            .await
+            .unwrap(),
+        30
+    );
+}
+
 /// On a chain that finalizes within seconds every tagged block is young, so a fallback that stopped
 /// syncing long ago must not count as one that is merely a block behind.
 #[tokio::test]
