@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alloy::primitives::{Address, FixedBytes, B256, U256};
-use alloy::providers::{Provider, ProviderBuilder};
+use alloy::providers::Provider;
 use tokio_util::sync::CancellationToken;
 use write_ability::hash::{
     MessageVoteDomain, MESSAGE_VOTE_DOMAIN_NAME, MESSAGE_VOTE_DOMAIN_VERSION,
@@ -400,8 +400,7 @@ pub(super) async fn fetch_destination_view(
     u64,
     anyhow::Result<Result<MessageVoteDomain, String>>,
 )> {
-    let provider = ProviderBuilder::new()
-        .connect(dest_rpc_url)
+    let provider = eth::connect_provider(dest_rpc_url)
         .await
         .map_err(|err| anyhow::anyhow!("connect destination chain RPC: {err}"))?;
     let set = read_attestors(&provider, validator).await?;

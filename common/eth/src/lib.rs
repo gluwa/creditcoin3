@@ -20,7 +20,7 @@ use alloy::{
             WalletFiller,
         },
         network::TransactionResponse,
-        Identity, Provider, ProviderBuilder, RootProvider,
+        DynProvider, Identity, Provider, ProviderBuilder, RootProvider,
     },
     rlp::{Decodable, Header as RlpHeader},
     rpc::{
@@ -1700,28 +1700,30 @@ fn capped_http_client(url: Url) -> Result<AlloyRpcClient, Error> {
     Ok(AlloyRpcClient::new(transport, is_local))
 }
 
+/// An RPC client for an `http(s)` or `ws(s)` URL whose errors never contain the URL, which can
+/// carry an API key.
+async fn rpc_client(url: &Url) -> Result<AlloyRpcClient, Error> {
+    match url.scheme() {
+        "http" | "https" => capped_http_client(url.clone()),
+        "ws" | "wss" => Ok(AlloyRpcClient::connect_pubsub(ws_connect(url.clone())).await?),
+        _ => Err(Error::UnsupportedUrl(redact_url_query(url.as_str()))),
+    }
+}
+
+/// A plain Ethereum provider on the transports [`Client`] uses: bounded replies, HTTP timeouts,
+/// and errors without the URL. Use it instead of `ProviderBuilder::connect`, whose reqwest errors
+/// print the full URL.
+pub async fn connect_provider(url: &str) -> Result<DynProvider, Error> {
+    let client = rpc_client(&Url::parse(url)?).await?;
+    Ok(ProviderBuilder::new().connect_client(client).erased())
+}
+
 impl Client {
     async fn init_rpc(url: &str) -> Result<(Url, AlloyProvider, u64), Error> {
         let url = Url::parse(url)?;
-        let url_scheme = url.scheme();
-
-        let rpc_provider = match url_scheme {
-            "http" | "https" => ProviderBuilder::new()
-                .network::<AnyNetwork>()
-                .connect_client(capped_http_client(url.clone())?),
-
-            "ws" | "wss" => {
-                let ws = ws_connect(url.clone());
-                ProviderBuilder::new()
-                    .network::<AnyNetwork>()
-                    .connect_ws(ws)
-                    .await?
-            }
-
-            _ => {
-                return Err(Error::UnsupportedUrl(url.to_string()));
-            }
-        };
+        let rpc_provider = ProviderBuilder::new()
+            .network::<AnyNetwork>()
+            .connect_client(rpc_client(&url).await?);
 
         info!(
             "🚀 🌐 Connecting to Ethereum node at {}",
@@ -5079,6 +5081,30 @@ mod raw_rlp_tests {
         let err = Error::from(err);
         for text in [format!("{err}"), format!("{err:?}"), format!("{err:#}")] {
             assert!(!text.contains("secret"), "URL leaked into {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_provider_errors_do_not_carry_the_url() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let path = format!("127.0.0.1:{port}/v2/s3cret0api0key0value?key=s3cret");
+
+        let provider = super::connect_provider(&format!("http://{path}"))
+            .await
+            .unwrap();
+        // The way callers wrap it: raw, and as an anyhow chain.
+        let err = provider.get_block_number().await.unwrap_err();
+        let mut texts = vec![format!("{err}"), format!("{err:?}")];
+        let err = anyhow::Error::from(err).context("read destination block number");
+        texts.extend([format!("{err}"), format!("{err:?}"), format!("{err:#}")]);
+        for url in [format!("ws://{path}"), format!("ftp://{path}")] {
+            let err = super::connect_provider(&url).await.unwrap_err();
+            texts.extend([format!("{err}"), format!("{err:?}")]);
+        }
+        for text in texts {
+            assert!(!text.contains("s3cret"), "URL leaked into {text}");
         }
     }
 
