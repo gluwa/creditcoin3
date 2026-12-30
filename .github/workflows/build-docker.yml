@@ -110,6 +110,33 @@ jobs:
             docker run --rm --entrypoint "/bin/$binary" "$IMAGE" --help > /dev/null
           done
 
+      # DO-3022: the node image carries a CycloneDX SBOM of Cargo.lock (the cargo-sbom stage of
+      # the Dockerfile), because scanners cannot see the crates inside the Rust binaries. Copy it
+      # out of the image that was just built, so the artifact is the very file a scanner reads,
+      # and fail when it does not list every package of this commit's Cargo.lock.
+      - name: Extract the Cargo.lock SBOM from the image
+        if: ${{ inputs.build-node-image }}
+        env:
+          IMAGE: ${{ github.repository }}:${{ inputs.version-string }}
+          SBOM: ${{ runner.temp }}/creditcoin3-cargo-${{ inputs.version-string }}.cdx.json
+        run: |
+          container=$(docker create "$IMAGE")
+          docker cp "$container:/usr/share/sbom/creditcoin3-cargo.cdx.json" "$SBOM"
+          docker rm "$container" > /dev/null
+
+          expected=$(grep -c '^\[\[package\]\]$' Cargo.lock)
+          actual=$(grep -o '"type":"library"' "$SBOM" | wc -l)
+          echo "INFO: $actual crates in the image SBOM, $expected packages in Cargo.lock"
+          test "$actual" -eq "$expected"
+
+      - name: Upload the Cargo.lock SBOM
+        if: ${{ inputs.build-node-image }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cargo-sbom
+          path: ${{ runner.temp }}/creditcoin3-cargo-${{ inputs.version-string }}.cdx.json
+          if-no-files-found: error
+
       - name: Build ${{ github.repository }}:proof-gen-stress-test-for-${{ inputs.version-string }} docker image
         run: |
           docker build -f scripts/stress-test/Dockerfile -t ${{ github.repository }}:proof-gen-stress-test-for-${{ inputs.version-string }} --sbom=true --provenance=mode=max .
