@@ -1,1 +1,1 @@
-linode-cli==5.70.0
+linode-cli==5.72.0
